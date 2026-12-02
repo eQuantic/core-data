@@ -37,6 +37,25 @@ public sealed class EnumTypeAttribute : Attribute
         GetCustomAttribute(enumType, typeof(EnumTypeAttribute)) as EnumTypeAttribute;
 }
 
+/// <summary>
+///     Marks the member of an enum stored as its labels (<see cref="EnumTypeAttribute" />) that a stored label the enum
+///     does not declare reads as, instead of failing the read. A label a newer version of the application added is in
+///     the store before every reader knows it: during a rolling update, and after a rollback, the previous version reads
+///     rows the new one wrote. With this member, such a row reads; without it, the read fails, as it always did.
+///     <para>
+///         The member stands for a label, so it has none of its own: it is not part of the stored type, a migration
+///         does not create it, and a drift check does not look for it. Writing it, or comparing a member with it in a
+///         filter, is refused, since there is no label to write or to compare with. One member at most carries it, and
+///         never with <c>[StoredAs]</c>.
+///     </para>
+///     <para>
+///         A label it stands for has no rank among the members: no ordered comparison matches it, an order puts it where
+///         null goes, and a minimum or a maximum leaves it out, on every engine.
+///     </para>
+/// </summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class UnknownLabelAttribute : Attribute;
+
 /// <summary>What the store assigns to a store-generated member on insert.</summary>
 public enum StoreValue
 {
@@ -115,34 +134,68 @@ public sealed class StoreGeneratedAttribute : Attribute
     }
 }
 
-/// <summary>The labels an enum declared with <see cref="EnumTypeAttribute" /> is stored as, both ways.</summary>
+/// <summary>
+///     The labels an enum declared with <see cref="EnumTypeAttribute" /> is stored as, both ways, and the member a label
+///     it does not declare reads as (<see cref="UnknownLabelAttribute" />), when it has one.
+/// </summary>
 public static class EnumLabels
 {
-    private static readonly ConcurrentDictionary<Type, (IReadOnlyDictionary<string, string> ByMember, IReadOnlyDictionary<string, object> ByLabel)> Cache = new();
+    private static readonly ConcurrentDictionary<Type, Description> Cache = new();
 
-    /// <summary>Each member name and its label (its <c>[StoredAs]</c> name, or its own), in declaration order.</summary>
+    /// <summary>
+    ///     Each member name and its label (its <c>[StoredAs]</c> name, or its own), in declaration order. The member
+    ///     marked <see cref="UnknownLabelAttribute" /> is not among them: it has no label.
+    /// </summary>
     /// <param name="enumType">The enum.</param>
     public static IReadOnlyDictionary<string, string> Of(Type enumType) => Describe(enumType).ByMember;
 
-    /// <summary>The label <paramref name="value" /> is stored as.</summary>
+    /// <summary>The member marked <see cref="UnknownLabelAttribute" />, or <c>null</c> when the enum has none.</summary>
+    /// <param name="enumType">The enum.</param>
+    public static Enum? Unknown(Type enumType) => Describe(enumType).Unknown;
+
+    /// <summary>Whether <paramref name="value" /> is the member marked <see cref="UnknownLabelAttribute" />.</summary>
+    /// <param name="value">An enum value.</param>
+    public static bool IsUnknown(Enum value) => Describe(value.GetType()).Unknown is { } unknown && unknown.Equals(value);
+
+    /// <summary>
+    ///     The label <paramref name="value" /> is stored as; throws for a value that is not a member and for the member
+    ///     marked <see cref="UnknownLabelAttribute" />, which has no label to be written or compared with.
+    /// </summary>
     /// <param name="value">An enum value.</param>
     public static string Label(Enum value)
     {
-        var name = Enum.GetName(value.GetType(), value)
+        var type = value.GetType();
+        var name = Enum.GetName(type, value)
                    ?? throw new InvalidOperationException(
-                       $"{value} is not a member of '{value.GetType().Name}', so it has no label to be stored as.");
-        return Describe(value.GetType()).ByMember[name];
+                       $"{value} is not a member of '{type.Name}', so it has no label to be stored as.");
+        return Describe(type).ByMember.TryGetValue(name, out var label)
+            ? label
+            : throw new InvalidOperationException(
+                $"'{type.Name}.{name}' stands for a label this version of '{type.Name}' does not declare, so it has no " +
+                "label to write or to compare with.");
     }
 
-    /// <summary>The member of <paramref name="enumType" /> a stored label names; throws on a label it does not have.</summary>
+    /// <summary>
+    ///     The member of <paramref name="enumType" /> a stored label names. A label the enum does not declare reads as its
+    ///     member marked <see cref="UnknownLabelAttribute" />, and throws when it has none.
+    /// </summary>
     /// <param name="enumType">The enum.</param>
     /// <param name="label">The stored label.</param>
-    public static object Parse(Type enumType, string label) =>
-        Describe(enumType).ByLabel.TryGetValue(label, out var member)
-            ? member
-            : throw new InvalidOperationException($"'{label}' is not a label of '{enumType.Name}'.");
+    public static object Parse(Type enumType, string label)
+    {
+        var description = Describe(enumType);
+        if (description.ByLabel.TryGetValue(label, out var member))
+        {
+            return member;
+        }
 
-    private static (IReadOnlyDictionary<string, string> ByMember, IReadOnlyDictionary<string, object> ByLabel) Describe(Type enumType) =>
+        return description.Unknown
+               ?? throw new InvalidOperationException(
+                   $"'{label}' is not a label of '{enumType.Name}'. A label a newer version added reads as the member marked " +
+                   "[UnknownLabel], when the enum has one.");
+    }
+
+    private static Description Describe(Type enumType) =>
         Cache.GetOrAdd(enumType, type =>
         {
             if (!type.IsEnum)
@@ -153,6 +206,7 @@ public static class EnumLabels
             var byMember = new Dictionary<string, string>(StringComparer.Ordinal);
             var byLabel = new Dictionary<string, object>(StringComparer.Ordinal);
             var byValue = new Dictionary<object, string>();
+            FieldInfo? unknown = null;
             foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Static))
             {
                 // Two members of one value are one value to C#: which name Enum.GetName gives it is not specified, so the
@@ -165,7 +219,28 @@ public static class EnumLabels
                         "that value is stored as is not defined; each member of an enum stored as its labels needs a value of its own.");
                 }
 
-                var label = field.GetCustomAttribute<StoredAsAttribute>()?.Name ?? field.Name;
+                var storedAs = field.GetCustomAttribute<StoredAsAttribute>();
+                if (field.IsDefined(typeof(UnknownLabelAttribute)))
+                {
+                    if (unknown is not null)
+                    {
+                        throw new InvalidOperationException(
+                            $"'{type.Name}.{unknown.Name}' and '{type.Name}.{field.Name}' are both marked [UnknownLabel]; a label " +
+                            "the enum does not declare reads as one member.");
+                    }
+
+                    if (storedAs is not null)
+                    {
+                        throw new InvalidOperationException(
+                            $"'{type.Name}.{field.Name}' is marked [UnknownLabel] and [StoredAs(\"{storedAs.Name}\")]: the member " +
+                            "unknown labels read as has no label of its own.");
+                    }
+
+                    unknown = field;
+                    continue;
+                }
+
+                var label = storedAs?.Name ?? field.Name;
                 if (string.IsNullOrWhiteSpace(label))
                 {
                     throw new InvalidOperationException($"The member '{type.Name}.{field.Name}' has an empty stored label.");
@@ -181,8 +256,13 @@ public static class EnumLabels
                 byLabel[label] = field.GetValue(null)!;
             }
 
-            return (byMember, byLabel);
+            return new Description(byMember, byLabel, (Enum?)unknown?.GetValue(null));
         });
+
+    private sealed record Description(
+        IReadOnlyDictionary<string, string> ByMember,
+        IReadOnlyDictionary<string, object> ByLabel,
+        Enum? Unknown);
 }
 
 /// <summary>

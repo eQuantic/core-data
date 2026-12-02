@@ -631,12 +631,15 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
                 members.Reverse();
             }
 
-            values = members.Select(member => IsMember(first.Key, member)).ToList();
-            if (Nullable.GetUnderlyingType(keyType) is null)
-            {
-                // A member that is not nullable is never null: the members' rows are all there is.
-                return values;
-            }
+            values = members.Select(member => IsMember(first.Key, [member])).ToList();
+
+            // The rows whose key is none of the members' labels: null, or a label this version does not declare (a newer
+            // version wrote it, and the member marked [UnknownLabel] reads it). Such a label has no value to be ordered
+            // by, so its rows go where nulls go, as an ORDER BY of the labels' ranks places them, and are never left out.
+            var anyMember = IsMember(first.Key, members);
+            var unranked = Expression.Lambda<Func<TEntity, bool>>(Expression.OrElse(isNull.Body,
+                Expression.Not(new ParameterSwap(anyMember.Parameters[0], isNull.Parameters[0]).Visit(anyMember.Body))), isNull.Parameters);
+            return nullsFirst ? [unranked, .. values] : [.. values, unranked];
         }
         else
         {
@@ -653,13 +656,17 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     private bool SplitsRead(MemorySort sort) =>
         !ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending) || UnitOfWork.EntityModel.IsLabelEnum(Unconverted(sort.Key).Body.Type);
 
-    /// <summary><c>x =&gt; new[] { member }.Contains(x.Key)</c>: the rows holding one member's label.</summary>
-    private static Expression<Func<TEntity, bool>> IsMember(LambdaExpression key, Enum member)
+    /// <summary><c>x =&gt; new[] { member, … }.Contains(x.Key)</c>: the rows holding one of the members' labels.</summary>
+    private static Expression<Func<TEntity, bool>> IsMember(LambdaExpression key, IReadOnlyList<Enum> members)
     {
         var parameter = Expression.Parameter(typeof(TEntity), "x");
         var body = new ParameterSwap(key.Parameters[0], parameter).Visit(Unconverted(key).Body);
-        var array = Array.CreateInstance(body.Type, 1);
-        array.SetValue(member, 0);
+        var array = Array.CreateInstance(body.Type, members.Count);
+        for (var index = 0; index < members.Count; index++)
+        {
+            array.SetValue(members[index], index);
+        }
+
         var contains = Expression.Call(typeof(Enumerable), nameof(Enumerable.Contains), [body.Type], Expression.Constant(array), body);
         return Expression.Lambda<Func<TEntity, bool>>(contains, parameter);
     }

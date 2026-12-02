@@ -51,6 +51,12 @@ public static class EnumOrder
     /// <param name="value">The compared value.</param>
     public static IReadOnlyList<Enum> Satisfying(Type enumType, ComparisonOperator op, object value)
     {
+        if (value is Enum member && EnumLabels.IsUnknown(member))
+        {
+            // The same refusal an equality with it meets: it stands for labels this version does not declare.
+            EnumLabels.Label(member);
+        }
+
         var bound = Number(value);
         return Members(enumType)
             .Where(member => op switch
@@ -114,7 +120,8 @@ public static class EnumOrder
     /// <param name="largest">Whether the largest is asked for.</param>
     public static decimal? Extreme(IEnumerable<object?> members, bool largest)
     {
-        var values = members.OfType<Enum>().Select(Number).ToList();
+        // A row whose label this version does not declare has no value to compare: it reads as [UnknownLabel].
+        var values = members.OfType<Enum>().Where(member => !EnumLabels.IsUnknown(member)).Select(Number).ToList();
         return values.Count == 0 ? null : largest ? values.Max() : values.Min();
     }
 
@@ -168,7 +175,8 @@ public static class EnumOrder
     ///     on a nullable member too, and under a negation) rewritten into membership in the members that satisfy it
     ///     (<c>new[] { Priority.Medium, Priority.High }.Contains(x.Priority)</c>), the shape a document store's LINQ translation
     ///     renders as an <c>$in</c> or an <c>ARRAY_CONTAINS</c> over the labels. A comparison with <c>null</c> is false, as in C#.
-    ///     The same instance when there is none.
+    ///     A comparison with the member marked <c>[UnknownLabel]</c>, equality included, is refused: it stands for a label this
+    ///     version does not declare, and has none to compare with. The same instance when there is nothing to rewrite.
     /// </summary>
     /// <typeparam name="TExpression">The expression's type.</typeparam>
     /// <param name="expression">A predicate, or a whole query.</param>
@@ -184,6 +192,13 @@ public static class EnumOrder
 
         protected override Expression VisitBinary(BinaryExpression node)
         {
+            if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual)
+            {
+                RefuseUnknownLabel(node.Left, node.Right);
+                RefuseUnknownLabel(node.Right, node.Left);
+                return base.VisitBinary(node);
+            }
+
             if (Operator(node.NodeType) is not { } op)
             {
                 return base.VisitBinary(node);
@@ -213,6 +228,25 @@ public static class EnumOrder
             }
 
             return Expression.Call(Contains.MakeGenericMethod(member.Type), Expression.Constant(array), member);
+        }
+
+        /// <summary>
+        ///     Refuses <c>member == value</c> when the value is the member marked <c>[UnknownLabel]</c> (C# compiles the enum
+        ///     comparison into one of numbers, so the value may be the member's number).
+        /// </summary>
+        private void RefuseUnknownLabel(Expression memberSide, Expression valueSide)
+        {
+            if (Member(memberSide) is not { } member || !Value(valueSide, out var value) || value is null)
+            {
+                return;
+            }
+
+            var enumType = Nullable.GetUnderlyingType(member.Type) ?? member.Type;
+            var compared = value as Enum ?? (Enum)Enum.ToObject(enumType, value);
+            if (Modeling.EnumLabels.IsUnknown(compared))
+            {
+                Modeling.EnumLabels.Label(compared);
+            }
         }
 
         /// <summary>The member a side reads (its compiler-inserted conversions stripped) when the store keeps its enum as labels.</summary>
@@ -295,9 +329,11 @@ public static class EnumOrder
                 throw new ArgumentException($"'{type.Name}' is not an enum.", nameof(enumType));
             }
 
+            // The member a label the enum does not declare reads as has no label, so it has no place in the order.
             var labels = EnumLabels.Of(type);
             return type.GetFields(BindingFlags.Public | BindingFlags.Static)
                 .Select((field, index) => (Field: field, Index: index, Member: (Enum)field.GetValue(null)!))
+                .Where(entry => labels.ContainsKey(entry.Field.Name))
                 .Select(entry => (Label: labels[entry.Field.Name], entry.Member, Value: Number(entry.Member), entry.Index))
                 .OrderBy(entry => entry.Value)
                 .ThenBy(entry => entry.Index)

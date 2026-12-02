@@ -23,6 +23,7 @@ mechanism**; annotations outside a store's vocabulary are ignored, never errors.
 | `[Facet(Required = true)]` | the column is `NOT NULL`, the store refuses a row without it, and the drift check expects it so | — ignored (no column nullability; `Explain()` says it is not enforced) | — ignored (no `NOT NULL` outside the key; `Explain()` says so) | — ignored (no column nullability; `Explain()` says so) |
 | `[DateStorage]` (`WithoutZone`, `Precision`) | the UTC wall time: `timestamp(p) without time zone` (PG), `datetime(p)` (MySQL/MariaDB), `datetime2(p)` (SQL Server); written as UTC whatever the session's time zone, rounded to the precision, read back as UTC | an ISO 8601 string in UTC, rounded | a `timestamp` in UTC, rounded (milliseconds at most) | a BSON date in UTC, rounded (milliseconds at most) |
 | `[EnumType]` (enum; `[StoredAs]` on its members) | stored as its **labels**: a PostgreSQL enum type, a MySQL/MariaDB `ENUM(…)`, SQL Server text held to the labels by a `CHECK` | the label as a JSON string (documents **and** queries) | the label as `text` | the label as a BSON string |
+| `[UnknownLabel]` (one member of an `[EnumType]` enum) | what a label this version does not declare reads as; no label of its own, so it is not in the enum type, the `ENUM(…)` or the `CHECK` | what a label this version does not declare reads as | what a label this version does not declare reads as | what a label this version does not declare reads as |
 | `[StoreGenerated]` (+`StoreValue`) | the store assigns it on insert: an identity or a sequence object (`Sequence`), a clock default (`Clock`); read back by `RETURNING` / `OUTPUT INSERTED` / the row by its key (MySQL); never written by an update | an atomic `Increment` patch on a counter item; `GetCurrentDateTime()` read once per commit | a sequence advanced by lightweight transactions; `toTimestamp(now())` | an atomic `$inc` on a counter document, majority-acknowledged and outside the open transaction (a rollback leaves a gap); the server's `hello` clock read once per commit |
 
 “— ignored” always means *the store has no such concept*, which is the honest interpretation. When
@@ -79,7 +80,7 @@ message — instead of at model build:
 | `EQD011` | an empty or whitespace-only storage name on `[Entity]` / `[StoredAs]` / `[EnumType]` |
 | `EQD012` | `[StoreGenerated]` on a member no store generates in that kind (a sequence numbers an `int`, `long` or `short`; the clock stamps a `DateTime` or `DateTimeOffset`) |
 | `EQD013` | `[StoreGenerated]` on the key (declare `[EntityKey(Generated = true)]`) or on the concurrency token |
-| `EQD014` | an `[EnumType]` enum with an empty label, or a label naming two members |
+| `EQD014` | an `[EnumType]` enum with an empty label, a label naming two members, two `[UnknownLabel]` members, or an `[UnknownLabel]` member with `[StoredAs]` |
 | `EQD015` | `[DateStorage]` on a member that is not a `DateTime` or `DateTimeOffset`, or with a `Precision` outside 0 to 6 |
 
 Provider-*relative* rules (what one store supports and another does not) deliberately stay at
@@ -119,6 +120,18 @@ build to refuse.
   wide-column engines the label is a plain string, so the guarantee is the provider's. Switching an
   existing enum from numbers to labels is a data migration, and `eqdata migrations add` says what to
   write instead of generating it (see [Migrations](../migrations/index.md)).
+- **`[UnknownLabel]` is what a label this version does not declare reads as.** During a rolling update,
+  or after a rollback, a newer version may have written a label this one does not know: it added a member,
+  and its migration added the label. Without the marker, that read fails and names the label and the enum
+  (`'paused' is not a label of 'RunState'`). With one member marked `[UnknownLabel]`, the row reads, and that
+  member stands for the label. The marked member has no label of its own. It is left out of the enum type,
+  the `ENUM(…)`, the `CHECK` and the drift check, and writing it, filtering by it or comparing with it is
+  refused (`'RunState.Unrecognized' stands for a label this version does not declare`), so a row read with
+  it is never written back whole. A label it stands for matches no filter by a member and has no rank: no
+  ordered comparison matches it, an order puts it where nulls go, a minimum or a maximum leaves it out, and
+  a `HAVING` on its group's key (the marked member) ranks it nowhere. A set-based update of other members
+  keeps the label the row holds. An enum has one such member at most, and it takes no `[StoredAs]`
+  (`EQD014`).
 - **`[StoreGenerated]` means "the store, not the application, gives this value".** The insert leaves it
   out and reads it back onto the entity; no update, staged or set-based, ever writes it; a bulk insert
   leaves it to the store. `Sequence` hands out each number once and they grow; `Clock` is the store's own

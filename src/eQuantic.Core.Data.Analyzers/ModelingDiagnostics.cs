@@ -94,10 +94,13 @@ public static class ModelingDiagnostics
         "Store-generated member is a key or a concurrency token",
         "[StoreGenerated] on '{0}', which is also its type's [{1}]; a key the store generates is [EntityKey(Generated = true)], and a concurrency token is the engine's to bump");
 
-    /// <summary>EQD014 — an enum stored as labels whose labels are empty or name two members.</summary>
+    /// <summary>
+    ///     EQD014 — an enum stored as labels whose labels are empty or name two members, or whose member for unknown labels
+    ///     is not one member without a label.
+    /// </summary>
     public static readonly DiagnosticDescriptor EnumLabels = Rule(
         "EQD014",
-        "Enum labels are empty or repeated",
+        "Enum labels are empty or repeated, or [UnknownLabel] is misused",
         "The enum '{0}' is stored as its labels, and {1}");
 
     /// <summary>EQD015 — a date storage declaration on a member that is not a date, or with a precision no store keeps.</summary>

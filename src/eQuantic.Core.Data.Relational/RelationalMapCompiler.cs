@@ -203,6 +203,6 @@ internal static class RelationalMapCompiler
         public object? Read(DbDataReader reader) =>
             reader.IsDBNull(ordinal)
                 ? _nullValue
-                : RelationalMaterializer.Cell(column, reader.GetValue(ordinal), memberType);
+                : RelationalMaterializer.Cell(column, RelationalMaterializer.Read(reader, ordinal), memberType);
     }
 }

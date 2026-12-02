@@ -47,6 +47,22 @@ public sealed class MySqlNativeTypesTests : MySqlIntegrationTest
     }
 
     [Test]
+    public async Task A_label_a_newer_version_added_reads_as_the_unknown_label_member()
+    {
+        using var db = await NewSchemaAsync();
+        await NativeTypesScenarios.ALabelANewerVersionAddedReadsAsTheUnknownLabelMember(Runs(db), () => Uow(db).CommitAsync(),
+            Scalar(db), NativeTypesScenarios.Allowing(Scalar(db)));
+    }
+
+    [Test]
+    public async Task Without_an_unknown_label_member_a_label_the_enum_does_not_declare_fails_the_read_in_its_own_words()
+    {
+        using var db = await NewSchemaAsync();
+        await NativeTypesScenarios.WithoutAnUnknownLabelMemberALabelTheEnumDoesNotDeclareFailsTheRead(Runs(db),
+            () => Uow(db).CommitAsync(), Scalar(db), NativeTypesScenarios.Allowing(Scalar(db)));
+    }
+
+    [Test]
     public async Task Json_members_round_trip()
     {
         using var db = await NewSchemaAsync();

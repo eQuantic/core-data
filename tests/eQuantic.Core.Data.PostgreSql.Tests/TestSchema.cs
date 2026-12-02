@@ -238,6 +238,9 @@ public enum RunState
     [Modeling.StoredAs("in_progress")]
     InProgress,
     Completed,
+    /// <summary>A label a newer version added, which this one does not declare.</summary>
+    [Modeling.UnknownLabel]
+    Unrecognized,
 }
 
 /// <summary>A delivery channel, stored as the native enum type <c>channel</c> (the convention's name).</summary>

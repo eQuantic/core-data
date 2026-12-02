@@ -50,6 +50,10 @@ public enum RunState
     [Modeling.StoredAs("in_progress")]
     InProgress,
     Completed,
+
+    /// <summary>A label a newer version added, which this one does not declare.</summary>
+    [Modeling.UnknownLabel]
+    Unrecognized,
 }
 
 /// <summary>A delivery channel, stored as its labels by the model builder's <c>Enum&lt;Channel&gt;()</c>.</summary>

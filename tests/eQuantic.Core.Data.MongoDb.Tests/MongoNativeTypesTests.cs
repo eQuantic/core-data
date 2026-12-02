@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using eQuantic.Core.Data.Modeling;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Read;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
@@ -16,6 +18,10 @@ public enum RunState
     [StoredAs("in_progress")]
     InProgress,
     Completed,
+
+    /// <summary>A label a newer version added, which this one does not declare.</summary>
+    [UnknownLabel]
+    Unrecognized,
 }
 
 /// <summary>A delivery channel, stored as its labels by the model builder's <c>Enum&lt;Channel&gt;()</c>.</summary>
@@ -164,6 +170,72 @@ public sealed class MongoNativeTypesTests : MongoIntegrationTest
         Assert.That(removed, Is.EqualTo(1L), "a set-based delete filters by the label");
         Assert.That(await repo.GetAsync(done.Id), Is.Null);
     }
+
+    [Test]
+    public async Task A_label_a_newer_version_added_reads_as_the_unknown_label_member()
+    {
+        using var db = NewDatabase();
+        var repo = Runs(db);
+        var record = new RunRecord { State = RunState.Queued, Previous = RunState.Queued, Channel = Channel.Email };
+        var other = new RunRecord { State = RunState.Completed, Channel = Channel.Sms };
+        await repo.AddAsync(record);
+        await repo.AddAsync(other);
+        await Uow(db).CommitAsync();
+
+        // What a newer version writes, for this one to read during a rolling update or after a rollback.
+        await db.Database.GetCollection<BsonDocument>("RunRecord").UpdateOneAsync(new BsonDocument("_id", record.Id),
+            new BsonDocument("$set", new BsonDocument { { "State", "paused" }, { "Previous", "paused" } }));
+
+        var loaded = (await repo.GetAsync(record.Id))!;
+        Assert.That(loaded.State, Is.EqualTo(RunState.Unrecognized));
+        Assert.That(loaded.Previous, Is.EqualTo(RunState.Unrecognized), "a nullable member too");
+        var ids = new[] { record.Id, other.Id };
+        Assert.That(await repo.GetFilteredAsync(x => ids.Contains(x.Id) && x.State == RunState.Queued), Is.Empty,
+            "the document matches none of the labels this version declares");
+        Assert.That((await repo.GetFilteredAsync(x => ids.Contains(x.Id) && x.State >= RunState.Queued)).Select(x => x.Id),
+            Is.EqualTo(new[] { other.Id }), "nor any ordered comparison");
+
+        var both = new QueryOptions<RunRecord>().Where(x => ids.Contains(x.Id));
+        Assert.That((await repo.GetAllAsync(both.OrderBy(x => x.State))).Select(x => x.Id), Is.EqualTo(new[] { record.Id, other.Id }),
+            "a label with no rank sorts where null sorts");
+        var aggregates = (IAggregateReadRepository<RunRecord>)repo;
+        Assert.That(await aggregates.MinAsync(x => x.State, new QueryOptions<RunRecord>().Where(x => ids.Contains(x.Id))),
+            Is.EqualTo(RunState.Completed), "and takes no part in a minimum");
+
+        Assert.That(await repo.UpdateManyAsync(x => x.Id == record.Id, x => new RunRecord { Day = Weekday.Tuesday }), Is.EqualTo(1L));
+        Assert.That((await Raw(db, "RunRecord", record.Id))["State"], Is.EqualTo(new BsonString("paused")),
+            "a write of other members keeps the label");
+
+        loaded.Day = Weekday.Monday;
+        var replace = Assert.CatchAsync(async () =>
+        {
+            await repo.ModifyAsync(loaded);
+            await Uow(db).CommitAsync();
+        });
+        Assert.That(Messages(replace!), Does.Contain("'RunState.Unrecognized' stands for a label"),
+            "a whole-document write would replace the label with one this version cannot name");
+        Assert.That(Messages(Assert.CatchAsync(() => repo.GetFilteredAsync(x => x.State == RunState.Unrecognized))!),
+            Does.Contain("no label to write or to compare with"));
+        Assert.That((await Raw(db, "RunRecord", record.Id))["State"], Is.EqualTo(new BsonString("paused")));
+    }
+
+    [Test]
+    public async Task Without_an_unknown_label_member_a_label_the_enum_does_not_declare_fails_the_read_in_its_own_words()
+    {
+        using var db = NewDatabase();
+        var repo = Runs(db);
+        var record = new RunRecord { Channel = Channel.Email };
+        await repo.AddAsync(record);
+        await Uow(db).CommitAsync();
+        await db.Database.GetCollection<BsonDocument>("RunRecord").UpdateOneAsync(new BsonDocument("_id", record.Id),
+            new BsonDocument("$set", new BsonDocument("Channel", "push")));
+
+        Assert.That(Messages(Assert.CatchAsync(() => repo.GetAsync(record.Id))!), Does.Contain("'push' is not a label of 'Channel'"));
+    }
+
+    /// <summary>An exception's message and its inner exceptions' (the driver wraps what a serializer throws).</summary>
+    private static string Messages(Exception exception) =>
+        exception.InnerException is { } inner ? exception.Message + " | " + Messages(inner) : exception.Message;
 
     [Test]
     public async Task A_json_member_reads_a_decimal_another_client_stored_past_the_range_of_a_dotnet_decimal()

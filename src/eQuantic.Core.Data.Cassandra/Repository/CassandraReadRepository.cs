@@ -203,15 +203,23 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     public async Task<TResult?> MinAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await CqlAggregateAsync(selector, options, cancellationToken,
             column => $"MIN({column})", row => row.GetValue<TResult?>(0),
-            rows => rows.Count == 0 ? default : rows.Min(selector.Compile()),
+            rows => Ranked(rows, selector).DefaultIfEmpty().Min(),
             values => values.Min()).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<TResult?> MaxAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await CqlAggregateAsync(selector, options, cancellationToken,
             column => $"MAX({column})", row => row.GetValue<TResult?>(0),
-            rows => rows.Count == 0 ? default : rows.Max(selector.Compile()),
+            rows => Ranked(rows, selector).DefaultIfEmpty().Max(),
             values => values.Max()).ConfigureAwait(false);
+
+    /// <summary>
+    ///     The values a minimum or a maximum read in memory compares: every row's, except the member marked
+    ///     <c>[UnknownLabel]</c>, which stands for a label this version does not declare and has no value to compare, as an
+    ///     aggregate of the labels' ranks leaves it out on the other engines.
+    /// </summary>
+    private static IEnumerable<TResult> Ranked<TResult>(List<TEntity> rows, Expression<Func<TEntity, TResult>> selector) =>
+        rows.Select(selector.Compile()).Where(value => value is not Enum member || !Modeling.EnumLabels.IsUnknown(member));
 
     /// <inheritdoc />
     public async Task<double> AverageAsync<TValue>(Expression<Func<TEntity, TValue>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
@@ -572,7 +580,22 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     {
         if (labelEnum is not null && value is string label && comparison.Value is not null)
         {
-            value = Convert.ToDecimal(Convert.ChangeType(Modeling.EnumLabels.Parse(labelEnum, label), Enum.GetUnderlyingType(labelEnum),
+            // The member marked [UnknownLabel] has no label to compare with: refused, as a filter refuses it. C# compiles the
+            // comparison of an enum into one of numbers, so the value may be the member's number.
+            var compared = comparison.Value as Enum ?? (Enum)Enum.ToObject(labelEnum, comparison.Value);
+            if (Modeling.EnumLabels.IsUnknown(compared))
+            {
+                Modeling.EnumLabels.Label(compared);
+            }
+
+            var keyMember = (Enum)Modeling.EnumLabels.Parse(labelEnum, label);
+            if (Modeling.EnumLabels.IsUnknown(keyMember))
+            {
+                // A label this version does not declare is none of its members and has no rank among them.
+                return comparison.Operator == ComparisonOperator.NotEqual;
+            }
+
+            value = Convert.ToDecimal(Convert.ChangeType(keyMember, Enum.GetUnderlyingType(labelEnum),
                 System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
             comparison = new GroupComparison(null, comparison.Member, comparison.Operator, Convert.ToDecimal(
                 comparison.Value is Enum member ? Convert.ChangeType(member, Enum.GetUnderlyingType(labelEnum), System.Globalization.CultureInfo.InvariantCulture) : comparison.Value,

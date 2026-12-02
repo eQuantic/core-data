@@ -263,8 +263,10 @@ public sealed class RelationalModel
         var report = new System.Text.StringBuilder();
         foreach (var native in dialect.NativeEnums.OrderBy(entry => entry.EnumType.Name))
         {
+            var unknown = Data.Modeling.EnumLabels.Unknown(native.EnumType);
             report.AppendLine($"{native.EnumType.Name} -> stored as labels, {dialect.EnumSqlType(native)} (" +
-                              string.Join(", ", native.Labels.Select(label => label.Key == label.Value ? label.Key : $"{label.Key} '{label.Value}'")) + ")");
+                              string.Join(", ", native.Labels.Select(label => label.Key == label.Value ? label.Key : $"{label.Key} '{label.Value}'")) + ")" +
+                              (unknown is null ? "" : $", a label it does not declare reads as {unknown}"));
         }
 
         foreach (var configuration in _configurations.Values.OrderBy(entry => entry.EntityType.Name))
