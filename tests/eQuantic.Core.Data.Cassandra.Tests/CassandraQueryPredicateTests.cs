@@ -863,6 +863,18 @@ public sealed class CassandraQueryPredicateTests : CassandraIntegrationTest
             Assert.That(() => grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
                     g => g.Key.Priority == RelPriority.Unrecognized, options),
                 Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
+            Assert.That(() => grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority == RelPriority.Unrecognized, new QueryOptions<RelTicket>().Where(x => x.Board == Guid.NewGuid())),
+                Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"),
+                "refused before the statement runs, with no group to compare");
+            var client = new QueryOptions<RelTicket>().Where(x => x.Board == board && x.Title.StartsWith("t"))
+                .AllowFiltering().AllowClientEvaluation();
+            Assert.That((await grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority >= RelPriority.High, client)).Select(g => g.Priority).Order(),
+                Is.EqualTo(new[] { RelPriority.High, RelPriority.Urgent }), "nor in a group read client-side");
+            Assert.That(() => grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority == RelPriority.Unrecognized, client),
+                Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
             Assert.That(() => TicketTitles(board, x => x.Escalation == RelPriority.Unrecognized),
                 Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
         }
