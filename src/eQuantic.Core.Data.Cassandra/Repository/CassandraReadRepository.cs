@@ -218,8 +218,22 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     ///     <c>[UnknownLabel]</c>, which stands for a label this version does not declare and has no value to compare, as an
     ///     aggregate of the labels' ranks leaves it out on the other engines.
     /// </summary>
-    private static IEnumerable<TResult> Ranked<TResult>(List<TEntity> rows, Expression<Func<TEntity, TResult>> selector) =>
-        rows.Select(selector.Compile()).Where(value => value is not Enum member || !Modeling.EnumLabels.IsUnknown(member));
+    /// <remarks>
+    ///     The row is judged by the member the selector reads, its conversions stripped: <c>x =&gt; (int)x.Priority</c> hands
+    ///     over a number, which no longer says it was the marked member.
+    /// </remarks>
+    private static IEnumerable<TResult> Ranked<TResult>(List<TEntity> rows, Expression<Func<TEntity, TResult>> selector)
+    {
+        var read = selector.Body;
+        while (read is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion)
+        {
+            read = conversion.Operand;
+        }
+
+        var member = Expression.Lambda<Func<TEntity, object?>>(Expression.Convert(read, typeof(object)), selector.Parameters).Compile();
+        var project = selector.Compile();
+        return rows.Where(row => member(row) is not Enum value || !Modeling.EnumLabels.IsUnknown(value)).Select(project);
+    }
 
     /// <inheritdoc />
     public async Task<double> AverageAsync<TValue>(Expression<Func<TEntity, TValue>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
