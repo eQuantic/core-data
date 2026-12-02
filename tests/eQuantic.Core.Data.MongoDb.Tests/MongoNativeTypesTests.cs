@@ -199,8 +199,8 @@ public sealed class MongoNativeTypesTests : MongoIntegrationTest
         Assert.That((await repo.GetAllAsync(both.OrderBy(x => x.State))).Select(x => x.Id), Is.EqualTo(new[] { record.Id, other.Id }),
             "a label with no rank sorts where null sorts");
         var aggregates = (IAggregateReadRepository<RunRecord>)repo;
-        Assert.That(await aggregates.MinAsync(x => x.State, new QueryOptions<RunRecord>().Where(x => ids.Contains(x.Id))),
-            Is.EqualTo(RunState.Completed), "and takes no part in a minimum");
+        Assert.That(await aggregates.MaxAsync(x => x.State, new QueryOptions<RunRecord>().Where(x => ids.Contains(x.Id))),
+            Is.EqualTo(RunState.Completed), "and takes no part in a maximum, though its number is the largest");
 
         Assert.That(await repo.UpdateManyAsync(x => x.Id == record.Id, x => new RunRecord { Day = Weekday.Tuesday }), Is.EqualTo(1L));
         Assert.That((await Raw(db, "RunRecord", record.Id))["State"], Is.EqualTo(new BsonString("paused")),

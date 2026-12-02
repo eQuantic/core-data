@@ -141,6 +141,7 @@ public sealed class StoreGeneratedAttribute : Attribute
 public static class EnumLabels
 {
     private static readonly ConcurrentDictionary<Type, Description> Cache = new();
+    private static readonly ConcurrentDictionary<Type, Enum?> UnknownMembers = new();
 
     /// <summary>
     ///     Each member name and its label (its <c>[StoredAs]</c> name, or its own), in declaration order. The member
@@ -149,13 +150,30 @@ public static class EnumLabels
     /// <param name="enumType">The enum.</param>
     public static IReadOnlyDictionary<string, string> Of(Type enumType) => Describe(enumType).ByMember;
 
-    /// <summary>The member marked <see cref="UnknownLabelAttribute" />, or <c>null</c> when the enum has none.</summary>
+    /// <summary>
+    ///     The member marked <see cref="UnknownLabelAttribute" />, or <c>null</c> when the enum has none. Any enum may be
+    ///     asked, one stored as its number included: an enum with no mark is not held to the rules of an enum stored as its
+    ///     labels (two members may share a value, as <c>None = 0, Default = 0</c> do), and is answered <c>null</c>.
+    /// </summary>
     /// <param name="enumType">The enum.</param>
-    public static Enum? Unknown(Type enumType) => Describe(enumType).Unknown;
+    public static Enum? Unknown(Type enumType) =>
+        UnknownMembers.GetOrAdd(enumType, static type =>
+        {
+            if (!type.IsEnum)
+            {
+                throw new ArgumentException($"'{type.Name}' is not an enum.", nameof(enumType));
+            }
 
-    /// <summary>Whether <paramref name="value" /> is the member marked <see cref="UnknownLabelAttribute" />.</summary>
+            var marked = type.GetFields(BindingFlags.Public | BindingFlags.Static)
+                .Where(field => field.IsDefined(typeof(UnknownLabelAttribute)))
+                .ToList();
+            // A marked enum is one stored as its labels, and its description checks the mark (one member, with no label).
+            return marked.Count == 0 ? null : Describe(type).Unknown;
+        });
+
+    /// <summary>Whether <paramref name="value" /> is the member marked <see cref="UnknownLabelAttribute" />; any enum may be asked.</summary>
     /// <param name="value">An enum value.</param>
-    public static bool IsUnknown(Enum value) => Describe(value.GetType()).Unknown is { } unknown && unknown.Equals(value);
+    public static bool IsUnknown(Enum value) => Unknown(value.GetType()) is { } unknown && unknown.Equals(value);
 
     /// <summary>
     ///     The label <paramref name="value" /> is stored as; throws for a value that is not a member and for the member
