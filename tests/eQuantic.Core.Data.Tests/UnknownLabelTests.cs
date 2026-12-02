@@ -17,6 +17,24 @@ public enum BuildState
     Unrecognized = 3,
 }
 
+/// <summary>An enum stored as its number whose members share a value, as flags often do.</summary>
+[Flags]
+public enum Access
+{
+    None = 0,
+    Default = 0,
+    Read = 1,
+    Write = 2,
+}
+
+/// <summary>A row whose enum is stored as its number.</summary>
+public sealed class Grant
+{
+    public string Name { get; set; } = "";
+
+    public Access Access { get; set; }
+}
+
 /// <summary>Two members marked [UnknownLabel]: a label the enum does not declare would read as either.</summary>
 [EnumType]
 public enum TwoUnknowns
@@ -91,9 +109,33 @@ public sealed class UnknownLabelTests
             Is.EqualTo(new Enum[] { BuildState.Queued, BuildState.Running }), "a row whose label is unknown satisfies no comparison");
         Assert.That(() => EnumOrder.Satisfying(typeof(BuildState), ComparisonOperator.LessThan, BuildState.Unrecognized),
             Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
+        Assert.That(() => EnumOrder.Satisfying(typeof(BuildState), ComparisonOperator.GreaterThanOrEqual, 3),
+            Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"),
+            "nor as the number C# compiles x.State >= BuildState.Unrecognized into");
         Assert.That(EnumOrder.Extreme([BuildState.Queued, BuildState.Unrecognized, null], largest: true), Is.EqualTo(1m),
             "the largest of what was read leaves out a label it cannot place");
         Assert.That(EnumOrder.Extreme([BuildState.Unrecognized], largest: false), Is.Null);
+    }
+
+    [Test]
+    public void An_enum_with_no_mark_is_asked_without_the_rules_an_enum_stored_as_labels_follows()
+    {
+        Assert.That(EnumLabels.Unknown(typeof(Access)), Is.Null);
+        Assert.That(EnumLabels.IsUnknown(Access.Read), Is.False);
+        Assert.That(EnumLabels.Unknown(typeof(System.Net.HttpStatusCode)), Is.Null, "whose members share values too");
+
+        var rows = new[]
+        {
+            new Grant { Name = "write", Access = Access.Write },
+            new Grant { Name = "none", Access = Access.None },
+            new Grant { Name = "read", Access = Access.Read },
+        };
+        System.Linq.Expressions.Expression<Func<Grant, Access>> key = x => x.Access;
+        Assert.That(ReadShapes.Order(rows, [new MemorySort(key, false, Repository.Options.NullsOrder.Default)]).Select(x => x.Name),
+            Is.EqualTo(new[] { "none", "read", "write" }), "an order in memory");
+        System.Linq.Expressions.Expression<Func<Grant, bool>> predicate = x => x.Access >= Access.Read;
+        Assert.That(rows.Where(PredicateNormalizer.CompileResidual<Grant>(predicate)).Select(x => x.Name),
+            Is.EqualTo(new[] { "write", "read" }), "and a filter evaluated in memory");
     }
 
     [Test]

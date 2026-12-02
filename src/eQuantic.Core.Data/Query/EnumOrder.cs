@@ -51,13 +51,14 @@ public static class EnumOrder
     /// <param name="value">The compared value.</param>
     public static IReadOnlyList<Enum> Satisfying(Type enumType, ComparisonOperator op, object value)
     {
-        if (value is Enum member && EnumLabels.IsUnknown(member))
+        var bound = Number(value);
+        if (EnumLabels.Unknown(enumType) is { } unknown && Number(unknown) == bound)
         {
-            // The same refusal an equality with it meets: it stands for labels this version does not declare.
-            EnumLabels.Label(member);
+            // The same refusal an equality with it meets: it stands for labels this version does not declare. The bound
+            // is compared as a number, since C# hands the member over as one.
+            EnumLabels.Label(unknown);
         }
 
-        var bound = Number(value);
         return Members(enumType)
             .Where(member => op switch
             {
