@@ -160,6 +160,8 @@ public sealed class PostgreSqlNativeTypesTests : PostgreSqlIntegrationTest
             Is.EqualTo(new[] { record.Id, other.Id }));
         Assert.That(await ((IAggregateReadRepository<RunRecord>)repo).MaxAsync(x => x.State), Is.EqualTo(RunState.Completed),
             "and takes no part in a maximum");
+        Assert.That(await ((IAggregateReadRepository<RunRecord>)repo).MaxAsync(x => (int)x.State), Is.EqualTo((int)RunState.Completed),
+            "nor in one of the member's number");
 
         const string sql = "SELECT * FROM run_record WHERE id = @p0";
         var raw = (await ((RelationalReadRepository<RunRecord, Guid>)repo).FromSqlAsync(sql, [record.Id])).Single();

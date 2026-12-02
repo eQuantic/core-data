@@ -846,6 +846,8 @@ public sealed class CassandraQueryPredicateTests : CassandraIntegrationTest
             var options = new QueryOptions<RelTicket>().Where(x => x.Board == board);
             Assert.That(await ((IAggregateReadRepository<RelTicket>)repo).MaxAsync(x => x.Priority, options), Is.EqualTo(RelPriority.Urgent),
                 "no part in a maximum");
+            Assert.That(await ((IAggregateReadRepository<RelTicket>)repo).MaxAsync(x => (int)x.Priority, options), Is.EqualTo(4),
+                "nor in one of the member's number, though its own is the largest");
 
             var grouped = (IGroupedReadRepository<RelTicket>)repo;
             Assert.That((await grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() }, null, options))
