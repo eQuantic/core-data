@@ -29,12 +29,17 @@ public static class PredicateNormalizer
     ///     tests read as the stores read them: a member that is null fails a text test (<c>x.Name.Equals(v, comparison)</c>,
     ///     <c>StartsWith</c>, <c>EndsWith</c>, <c>Contains</c>) and stays null when folded (<c>x.Name.ToLower()</c>), instead of
     ///     throwing. So <c>x.Name.ToLower() != v</c> keeps the rows whose member is null on a store that evaluates it in memory,
-    ///     as <c>x.Name != v</c> does and as the stores that push it down do.
+    ///     as <c>x.Name != v</c> does and as the stores that push it down do. An ordered comparison of an enum with a member
+    ///     marked <c>[UnknownLabel]</c> compares by the members that satisfy it (<see cref="EnumOrder.RewriteComparisons" />):
+    ///     that member stands for a label this version does not declare, which has no rank, so no ordered comparison matches it
+    ///     in memory either, and a comparison with it is refused.
     /// </summary>
     /// <typeparam name="T">The row type.</typeparam>
     /// <param name="predicate">The residual conjunct.</param>
     public static Func<T, bool> CompileResidual<T>(LambdaExpression predicate) =>
-        ((Expression<Func<T, bool>>)new NullSafeText().Visit(predicate)).Compile();
+        ((Expression<Func<T, bool>>)new NullSafeText().Visit(EnumOrder.RewriteComparisons(predicate, HasUnknownLabel))).Compile();
+
+    private static bool HasUnknownLabel(Type enumType) => Modeling.EnumLabels.Unknown(enumType) is not null;
 
     private sealed class NullSafeText : ExpressionVisitor
     {

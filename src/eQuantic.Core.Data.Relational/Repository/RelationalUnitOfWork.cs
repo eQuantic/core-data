@@ -142,7 +142,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
                 for (var index = 0; index < values.Length; index++)
                 {
                     values[index] = RelationalMaterializer.ChangeValue(
-                        reader.IsDBNull(index) ? null : reader.GetValue(index), projector.TargetType(index));
+                        reader.IsDBNull(index) ? null : RelationalMaterializer.Read(reader, index), projector.TargetType(index));
                 }
 
                 results.Add(projector.Create(values));
@@ -892,7 +892,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
             var column = columns[ordinal];
             var value = reader.IsDBNull(ordinal)
                 ? null
-                : RelationalMaterializer.Cell(column, reader.GetValue(ordinal), column.Property.PropertyType);
+                : RelationalMaterializer.Cell(column, RelationalMaterializer.Read(reader, ordinal), column.Property.PropertyType);
             column.Property.SetValue(write.Entity, value);
         }
     }

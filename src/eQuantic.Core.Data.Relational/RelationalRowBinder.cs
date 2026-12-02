@@ -81,7 +81,7 @@ internal sealed class RelationalRowBinder<TResult> where TResult : new()
             // A NULL is written too, so a member the result type initializes reads what the row holds.
             var value = reader.IsDBNull(ordinal)
                 ? RelationalMaterializer.NullFor(property.PropertyType)
-                : RelationalMaterializer.ChangeValue(reader.GetValue(ordinal), property.PropertyType);
+                : RelationalMaterializer.ChangeValue(RelationalMaterializer.Read(reader, ordinal), property.PropertyType);
             if (_accessor is not null)
             {
                 _accessor.Set(result!, property.Name, value);
