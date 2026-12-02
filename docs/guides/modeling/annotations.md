@@ -1,6 +1,6 @@
 # The annotation vocabulary
 
-Thirteen annotations in `eQuantic.Core.Data.Modeling` declare the portable middle layer of the model.
+Fifteen annotations in `eQuantic.Core.Data.Modeling` declare the portable middle layer of the model.
 They are deliberately named apart from `System.ComponentModel.DataAnnotations`, so both can coexist
 without ambiguity. Each provider honours the subset that maps to its store **as the store's native
 mechanism**; annotations outside a store's vocabulary are ignored, never errors.
