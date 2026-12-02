@@ -32,7 +32,7 @@ internal static class RelationalMaterializer
             var column = selected[ordinal];
             var value = reader.IsDBNull(ordinal)
                 ? NullFor(column.Property.PropertyType)
-                : Cell(column, reader.GetValue(ordinal), column.Property.PropertyType);
+                : Cell(column, Read(reader, ordinal), column.Property.PropertyType);
             if (accessor is not null)
             {
                 accessor.Set(entity, column.Property.Name, value);
@@ -69,7 +69,7 @@ internal static class RelationalMaterializer
             }
             else
             {
-                Assign(entity, column, reader.GetValue(ordinal));
+                Assign(entity, column, Read(reader, ordinal));
             }
         }
 
@@ -82,6 +82,57 @@ internal static class RelationalMaterializer
     /// </summary>
     internal static object? NullFor(Type memberType) =>
         memberType.IsValueType && Nullable.GetUnderlyingType(memberType) is null ? Activator.CreateInstance(memberType) : null;
+
+    /// <summary>
+    ///     A cell's value as the driver hands it, except where the driver converts a stored label into a CLR enum itself
+    ///     (Npgsql does, for an enum type the data source maps). The driver fails on a label the enum does not declare,
+    ///     which a newer version wrote during a rolling update or before a rollback, so that cell is read as its label
+    ///     text and <see cref="Modeling.EnumLabels.Parse" /> names the member: the one marked <c>[UnknownLabel]</c> for a
+    ///     label it does not declare. Every engine then reads a label the same way.
+    /// </summary>
+    /// <remarks>
+    ///     A single enum cell says so in its field type, and is read as text at once. An array cell does not (Npgsql reports
+    ///     every array as <see cref="Array" />, whatever its elements are, and an enum array may hold its labels or its
+    ///     numbers), so it is read as the driver hands it, and as its labels only when the driver refuses one of them.
+    /// </remarks>
+    /// <param name="reader">The reader, positioned on a row.</param>
+    /// <param name="ordinal">The cell, which is not NULL.</param>
+    internal static object Read(DbDataReader reader, int ordinal)
+    {
+        var type = reader.GetFieldType(ordinal);
+        if (type.IsEnum)
+        {
+            return reader.GetFieldValue<string>(ordinal);
+        }
+
+        if (type != typeof(Array) && type.GetElementType() is not { IsEnum: true })
+        {
+            return reader.GetValue(ordinal);
+        }
+
+        try
+        {
+            return reader.GetValue(ordinal);
+        }
+        catch (InvalidCastException refused)
+        {
+            return Labels(reader, ordinal, refused);
+        }
+    }
+
+    private static string?[] Labels(DbDataReader reader, int ordinal, InvalidCastException refused)
+    {
+        try
+        {
+            return reader.GetFieldValue<string?[]>(ordinal);
+        }
+        catch (InvalidCastException)
+        {
+            // Not an array of labels after all: the driver's own refusal says what is wrong.
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(refused);
+            throw;
+        }
+    }
 
     /// <summary>Converts a reader value into a target CLR type (nullable unwrap, enum and numeric coercions).</summary>
     internal static object? ChangeValue(object? value, Type target)
@@ -105,6 +156,13 @@ internal static class RelationalMaterializer
         if (type.IsEnum && value is string label)
         {
             return Modeling.EnumLabels.Parse(type, label);
+        }
+
+        // An enum the driver read from its labels reads into a string as the label it was stored as, as the label
+        // text read from a single cell does, never as the member's name.
+        if (type == typeof(string) && value is Enum member)
+        {
+            return Modeling.EnumLabels.Label(member);
         }
 
         // A driver may read a date or a time of day as DateOnly or TimeOnly (Npgsql from 10 does, for `date` and
@@ -162,6 +220,18 @@ internal static class RelationalMaterializer
         if (value is string json && typeof(System.Collections.IDictionary).IsAssignableFrom(target))
         {
             return System.Text.Json.JsonSerializer.Deserialize(json, target);
+        }
+
+        // An array of another element type (an enum array read as its labels) converts element by element.
+        if (value is Array source && target.IsArray && target.GetElementType() is { } elementType)
+        {
+            var converted = Array.CreateInstance(elementType, source.Length);
+            for (var index = 0; index < source.Length; index++)
+            {
+                converted.SetValue(ChangeValue(source.GetValue(index), elementType), index);
+            }
+
+            return converted;
         }
 
         // A driver hands collections back as arrays; shape them into the member's List<T>.
