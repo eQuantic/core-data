@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.2.0](https://github.com/eQuantic/core-data/compare/v7.1.1...v7.2.0) (2026-12-08)
+
+### Features
+
+* a label an enum does not declare reads as the member marked [UnknownLabel] ([#20](https://github.com/eQuantic/core-data/issues/20)) ([463a9fb](https://github.com/eQuantic/core-data/commit/463a9fbca238fb4df0185415cc2f52a820c7bb96)), closes [#19](https://github.com/eQuantic/core-data/issues/19)
+
 ## [7.1.1](https://github.com/eQuantic/core-data/compare/v7.1.0...v7.1.1) (2026-11-18)
 
 ### Bug Fixes
