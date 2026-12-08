@@ -434,10 +434,46 @@ public sealed class PostgreSqlDialect : SqlDialect
         // timestamptz demands a UTC kind; an Unspecified value is taken as UTC (matching the storage semantics).
         DateTime { Kind: DateTimeKind.Unspecified } dateTime => DateTime.SpecifyKind(dateTime, DateTimeKind.Utc),
         // An enum stored as its labels goes as itself: the data source maps it to its PostgreSQL type and sends
-        // the label. A JSON member goes as itself too, into a jsonb parameter (ConfigureParameter).
-        Enum enumValue when NativeEnumOf(enumValue.GetType()) is not null => value,
+        // the label. A JSON member goes as itself too, into a jsonb parameter (ConfigureParameter). The member a label
+        // this version does not declare reads as ([UnknownLabel]) has no label, so it is refused here, in its own words,
+        // alone or in an array, rather than sent for the server to refuse.
+        Enum enumValue when NativeEnumOf(enumValue.GetType()) is not null => Labelled(enumValue),
         Enum enumValue => Convert.ToInt32(enumValue),
         _ when JsonMembers.IsValue(value) => value,
+        System.Collections.IList { Count: > 0 } items when FirstEnum(items) is { } first && NativeEnumOf(first.GetType()) is not null =>
+            Labelled(items),
         _ => value,
     };
+
+    private static object Labelled(Enum value)
+    {
+        EnumLabels.Label(value);
+        return value;
+    }
+
+    private static object Labelled(System.Collections.IList items)
+    {
+        foreach (var item in items)
+        {
+            if (item is Enum member)
+            {
+                EnumLabels.Label(member);
+            }
+        }
+
+        return items;
+    }
+
+    private static Enum? FirstEnum(System.Collections.IList items)
+    {
+        foreach (var item in items)
+        {
+            if (item is not null)
+            {
+                return item as Enum;
+            }
+        }
+
+        return null;
+    }
 }

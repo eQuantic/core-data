@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using eQuantic.Core.Data.Modeling;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Read;
 using eQuantic.Core.Data.Repository.Write;
 using Microsoft.Azure.Cosmos;
 
@@ -15,6 +17,10 @@ public enum RunState
     [StoredAs("in_progress")]
     InProgress,
     Completed,
+
+    /// <summary>A label a newer version added, which this one does not declare.</summary>
+    [UnknownLabel]
+    Unrecognized,
 }
 
 /// <summary>A delivery channel, stored as its labels by the model builder's <c>Enum&lt;Channel&gt;()</c>.</summary>
@@ -108,6 +114,70 @@ public sealed class CosmosNativeTypesTests : CosmosIntegrationTest
 
     private async Task<JsonNode> Raw(string id) =>
         (await Database.GetContainer(CosmosTestServer.ContainerName).ReadItemAsync<JsonNode>(id, new PartitionKey(Partition))).Resource;
+
+    [Test]
+    public async Task A_label_a_newer_version_added_reads_as_the_unknown_label_member()
+    {
+        var record = new RunRecord { Category = Partition, State = RunState.Queued, Previous = RunState.Queued, Channel = Channel.Email };
+        var other = new RunRecord { Category = Partition, State = RunState.Completed, Channel = Channel.Sms };
+        await Runs.AddAsync(record);
+        await Runs.AddAsync(other);
+        await Uow.CommitAsync();
+
+        // What a newer version writes, for this one to read during a rolling update or after a rollback.
+        await Database.GetContainer(CosmosTestServer.ContainerName).PatchItemAsync<JsonNode>(record.Id, new PartitionKey(Partition),
+            [PatchOperation.Set("/state", "paused"), PatchOperation.Set("/previous", "paused")]);
+
+        var loaded = (await Runs.GetAsync(record.Id))!;
+        Assert.That(loaded.State, Is.EqualTo(RunState.Unrecognized));
+        Assert.That(loaded.Previous, Is.EqualTo(RunState.Unrecognized), "a nullable member too");
+        var ids = new List<string> { record.Id, other.Id };
+        Assert.That(await Runs.GetFilteredAsync(x => ids.Contains(x.Id) && x.State == RunState.Queued), Is.Empty,
+            "the document matches none of the labels this version declares");
+        Assert.That((await Runs.GetFilteredAsync(x => ids.Contains(x.Id) && x.State >= RunState.Queued)).Select(x => x.Id),
+            Is.EqualTo(new[] { other.Id }), "nor any ordered comparison");
+
+        // An order by labels reads one query per member: the documents of a label no member declares are read too, where
+        // the documents whose key is null go, never left out.
+        QueryOptions<RunRecord> Both() => new QueryOptions<RunRecord>().Where(x => ids.Contains(x.Id));
+        Assert.That((await Runs.GetAllAsync(Both().OrderBy(x => x.State))).Select(x => x.Id), Is.EqualTo(new[] { record.Id, other.Id }));
+        Assert.That((await Runs.GetAllAsync(Both().OrderByDescending(x => x.State))).Select(x => x.Id), Is.EqualTo(new[] { other.Id, record.Id }));
+        Assert.That((await Runs.GetAllAsync(Both().OrderBy(x => x.Previous))).Select(x => x.Id), Is.EquivalentTo(new[] { record.Id, other.Id }),
+            "a nullable member: with its nulls");
+        Assert.That(await ((IAggregateReadRepository<RunRecord>)Runs).MaxAsync(x => x.State, Both()), Is.EqualTo(RunState.Completed),
+            "and takes no part in a maximum");
+
+        Assert.That(await Runs.UpdateManyAsync(x => x.Id == record.Id, x => new RunRecord { Day = Weekday.Tuesday }), Is.EqualTo(1L));
+        Assert.That((await Raw(record.Id))["state"]?.GetValue<string>(), Is.EqualTo("paused"), "a write of other members keeps the label");
+
+        loaded.Day = Weekday.Monday;
+        var replace = Assert.CatchAsync(async () =>
+        {
+            await Runs.ModifyAsync(loaded);
+            await Uow.CommitAsync();
+        });
+        Assert.That(Messages(replace!), Does.Contain("'RunState.Unrecognized' stands for a label"),
+            "a whole-document write would replace the label with one this version cannot name");
+        Assert.That(Messages(Assert.CatchAsync(() => Runs.GetFilteredAsync(x => x.State == RunState.Unrecognized))!),
+            Does.Contain("no label to write or to compare with"));
+        Assert.That((await Raw(record.Id))["state"]?.GetValue<string>(), Is.EqualTo("paused"));
+    }
+
+    [Test]
+    public async Task Without_an_unknown_label_member_a_label_the_enum_does_not_declare_fails_the_read_in_its_own_words()
+    {
+        var record = new RunRecord { Category = Partition, Channel = Channel.Email };
+        await Runs.AddAsync(record);
+        await Uow.CommitAsync();
+        await Database.GetContainer(CosmosTestServer.ContainerName).PatchItemAsync<JsonNode>(record.Id, new PartitionKey(Partition),
+            [PatchOperation.Set("/channel", "push")]);
+
+        Assert.That(Messages(Assert.CatchAsync(() => Runs.GetAsync(record.Id))!), Does.Contain("'push' is not a label of 'Channel'"));
+    }
+
+    /// <summary>An exception's message and its inner exceptions'.</summary>
+    private static string Messages(Exception exception) =>
+        exception.InnerException is { } inner ? exception.Message + " | " + Messages(inner) : exception.Message;
 
     [Test]
     public async Task Enums_are_stored_as_labels()

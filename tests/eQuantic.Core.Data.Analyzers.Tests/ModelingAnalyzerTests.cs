@@ -29,6 +29,7 @@ public sealed class ModelingAnalyzerTests
 
             [AttributeUsage(AttributeTargets.Enum)]
             public sealed class EnumTypeAttribute : Attribute { public EnumTypeAttribute() { } public EnumTypeAttribute(string name) { } }
+            public sealed class UnknownLabelAttribute : Attribute { }
 
             public enum StoreValue { Inferred, Sequence, Clock }
 
@@ -337,6 +338,30 @@ public sealed class ModelingAnalyzerTests
             "'Waiting' is stored as 'Queued', which already names 'Queued'"),
         new DiagnosticResult(ModelingDiagnostics.EnumLabels).WithLocation(2).WithArguments("RunState", "'Lost' has an empty label"),
         new DiagnosticResult(ModelingDiagnostics.EmptyStorageName).WithLocation(3).WithArguments("Channel", "EnumType"));
+
+    [Test]
+    public Task EQD014_reports_a_misused_unknown_label_member() => Verify("""
+        using eQuantic.Core.Data.Modeling;
+
+        [EnumType]
+        public enum RunState
+        {
+            Queued,
+            [StoredAs("Lost")] Missing,
+            [UnknownLabel] Lost,
+            [{|#0:UnknownLabel|}] Stray,
+        }
+
+        [EnumType]
+        public enum Channel { Email, [UnknownLabel, {|#1:StoredAs("other")|}] Other }
+
+        [EnumType]
+        public enum Weekday { Monday, [UnknownLabel] Unrecognized }
+        """,
+        new DiagnosticResult(ModelingDiagnostics.EnumLabels).WithLocation(0).WithArguments("RunState",
+            "'Stray' and 'Lost' are both marked [UnknownLabel]"),
+        new DiagnosticResult(ModelingDiagnostics.EnumLabels).WithLocation(1).WithArguments("Channel",
+            "'Other' is marked [UnknownLabel], which has no label of its own"));
 
     [Test]
     public Task EQD006_takes_a_facet_that_declares_only_required() => Verify("""
