@@ -154,6 +154,10 @@ public enum RelPriority
 
     [Modeling.StoredAs("medium")]
     Medium = 2,
+
+    /// <summary>A label a newer version added, which this one does not declare.</summary>
+    [Modeling.UnknownLabel]
+    Unrecognized = 5,
 }
 
 /// <summary>
@@ -817,6 +821,67 @@ public sealed class CassandraQueryPredicateTests : CassandraIntegrationTest
 
         Assert.That(Assert.ThrowsAsync<NotSupportedException>(() => repo.SumAsync(x => (int)x.Priority, Scoped()))!.Message, Does.Contain("labels"));
         Assert.That(Assert.ThrowsAsync<NotSupportedException>(() => aggregates.AverageAsync(x => x.Priority, Scoped()))!.Message, Does.Contain("labels"));
+    }
+
+    [Test]
+    public async Task A_label_a_newer_version_added_has_no_rank_in_a_filter_an_order_an_aggregate_or_a_group()
+    {
+        var board = await SeedTicketsAsync();
+        // What a newer version writes: a ticket whose priority this version does not declare.
+        await _db.Session.ExecuteAsync(new global::Cassandra.SimpleStatement(
+            "INSERT INTO RelTicket (board, priority, id, title, points) VALUES (?, 'blocker', ?, 't5', 5)", board, Guid.NewGuid()));
+        try
+        {
+            Assert.That(await TicketTitles(board, x => x.Priority >= RelPriority.Medium), Is.EqualTo(new[] { "t2", "t3", "t4" }),
+                "an IN over the labels whose member satisfies it, on the clustering key");
+            Assert.That(await TicketTitles(board, x => x.Priority != RelPriority.Medium), Is.EqualTo(new[] { "t1", "t3", "t4", "t5" }),
+                "though it is none of the members");
+            Assert.That(await OrderedTitles(board, options => options.OrderBy(x => x.Priority)), Is.EqualTo(new[] { "t5", "t1", "t2", "t3", "t4" }),
+                "sorted client-side, where null sorts");
+            Assert.That(await OrderedTitles(board, options => options.OrderByDescending(x => x.Priority)),
+                Is.EqualTo(new[] { "t4", "t3", "t2", "t1", "t5" }));
+
+            using var scope = NewScope();
+            var repo = Repo<RelTicket>(scope);
+            var options = new QueryOptions<RelTicket>().Where(x => x.Board == board);
+            Assert.That(await ((IAggregateReadRepository<RelTicket>)repo).MaxAsync(x => x.Priority, options), Is.EqualTo(RelPriority.Urgent),
+                "no part in a maximum");
+            Assert.That(await ((IAggregateReadRepository<RelTicket>)repo).MaxAsync(x => (int)x.Priority, options), Is.EqualTo(4),
+                "nor in one of the member's number, though its own is the largest");
+
+            var grouped = (IGroupedReadRepository<RelTicket>)repo;
+            Assert.That((await grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() }, null, options))
+                    .Select(g => g.Priority),
+                Is.EquivalentTo(new[] { RelPriority.Low, RelPriority.Medium, RelPriority.High, RelPriority.Urgent, RelPriority.Unrecognized }),
+                "its group is keyed by the member marked [UnknownLabel]");
+            Assert.That((await grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority >= RelPriority.High, options)).Select(g => g.Priority).Order(),
+                Is.EqualTo(new[] { RelPriority.High, RelPriority.Urgent }), "and has no rank there");
+            Assert.That((await grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority != RelPriority.Medium, options)).Select(g => g.Priority).Order(),
+                Is.EqualTo(new[] { RelPriority.Low, RelPriority.High, RelPriority.Urgent, RelPriority.Unrecognized }));
+            Assert.That(() => grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority == RelPriority.Unrecognized, options),
+                Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
+            Assert.That(() => grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority == RelPriority.Unrecognized, new QueryOptions<RelTicket>().Where(x => x.Board == Guid.NewGuid())),
+                Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"),
+                "refused before the statement runs, with no group to compare");
+            var client = new QueryOptions<RelTicket>().Where(x => x.Board == board && x.Title.StartsWith("t"))
+                .AllowFiltering().AllowClientEvaluation();
+            Assert.That((await grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority >= RelPriority.High, client)).Select(g => g.Priority).Order(),
+                Is.EqualTo(new[] { RelPriority.High, RelPriority.Urgent }), "nor in a group read client-side");
+            Assert.That(() => grouped.GroupByAsync(x => new { x.Board, x.Priority }, g => new { g.Key.Priority, Count = g.Count() },
+                    g => g.Key.Priority == RelPriority.Unrecognized, client),
+                Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
+            Assert.That(() => TicketTitles(board, x => x.Escalation == RelPriority.Unrecognized),
+                Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
+        }
+        finally
+        {
+            await _db.Session.ExecuteAsync(new global::Cassandra.SimpleStatement("DELETE FROM RelTicket WHERE board = ?", board));
+        }
     }
 
     [Test]

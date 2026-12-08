@@ -269,6 +269,45 @@ public sealed class MariaDbTests
     public Task Enums_are_stored_as_labels() => NativeTypesScenarios.EnumsAreStoredAsLabels(Runs, Commit, Scalar);
 
     [Test]
+    public Task A_label_a_newer_version_added_reads_as_the_unknown_label_member() =>
+        WithLabelsANewerVersionAdded((repo, commit) => NativeTypesScenarios.ALabelANewerVersionAddedReadsAsTheUnknownLabelMember(
+            repo, commit, Scalar, NativeTypesScenarios.Allowing(Scalar)));
+
+    [Test]
+    public Task Without_an_unknown_label_member_a_label_the_enum_does_not_declare_fails_the_read_in_its_own_words() =>
+        WithLabelsANewerVersionAdded((repo, commit) => NativeTypesScenarios.WithoutAnUnknownLabelMemberALabelTheEnumDoesNotDeclareFailsTheRead(
+            repo, commit, Scalar, NativeTypesScenarios.Allowing(Scalar)));
+
+    /// <summary>
+    ///     Runs a scenario that widens <c>run_record</c>'s enum columns on a scope of its own, and then puts the rows and the
+    ///     columns back: every test here shares one database, and the drift check reads those columns.
+    /// </summary>
+    private async Task WithLabelsANewerVersionAdded(Func<IAsyncRepository<RunRecord, Guid>, Func<Task>, Task> scenario)
+    {
+        string[] columns = ["state", "previous", "channel"];
+        var definitions = new Dictionary<string, string>();
+        foreach (var column in columns)
+        {
+            definitions[column] = await NativeTypesScenarios.ColumnDefinition(Scalar, column);
+        }
+
+        using var scope = NewScope();
+        try
+        {
+            await scenario(scope.ServiceProvider.GetRequiredService<IAsyncRepository<RunRecord, Guid>>(),
+                () => scope.ServiceProvider.GetRequiredService<MySqlDefaultUnitOfWork>().CommitAsync());
+        }
+        finally
+        {
+            await Scalar("DELETE FROM run_record WHERE state = 'paused' OR previous = 'paused' OR channel = 'push'");
+            foreach (var column in columns)
+            {
+                await Scalar($"ALTER TABLE run_record MODIFY {column} {definitions[column]}");
+            }
+        }
+    }
+
+    [Test]
     public Task Json_members_round_trip() => NativeTypesScenarios.JsonMembersRoundTrip(Runs, Commit);
 
     [Test]

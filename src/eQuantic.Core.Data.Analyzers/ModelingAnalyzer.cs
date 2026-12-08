@@ -213,9 +213,29 @@ public sealed class ModelingAnalyzer : DiagnosticAnalyzer
         }
 
         var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? unknown = null;
         foreach (var field in type.GetMembers().OfType<IFieldSymbol>().Where(field => field.HasConstantValue))
         {
             var storedAs = field.GetAttributes().FirstOrDefault(attribute => Name(attribute) == "StoredAsAttribute");
+            var marker = field.GetAttributes().FirstOrDefault(attribute => Name(attribute) == "UnknownLabelAttribute");
+            if (marker is not null)
+            {
+                // The member a label the enum does not declare reads as has no label of its own, and there is one.
+                if (unknown is not null)
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(ModelingDiagnostics.EnumLabels, Location(marker, field), type.Name,
+                        $"'{field.Name}' and '{unknown}' are both marked [UnknownLabel]"));
+                }
+                else if (storedAs is not null)
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(ModelingDiagnostics.EnumLabels, Location(storedAs, field), type.Name,
+                        $"'{field.Name}' is marked [UnknownLabel], which has no label of its own"));
+                }
+
+                unknown ??= field.Name;
+                continue;
+            }
+
             var label = storedAs is null ? field.Name : Text(storedAs, 0) ?? field.Name;
             var location = storedAs is null ? field.Locations.FirstOrDefault() ?? type.Locations[0] : Location(storedAs, field);
             if (string.IsNullOrWhiteSpace(label))

@@ -104,7 +104,9 @@ public static class ReadShapes
     ///     text and MongoDB compares it; ordinal UTF-16 would put a character past U+FFFF, a surrogate pair, before
     ///     U+E000–U+FFFF), the rest by its own ordering, and nulls go
     ///     where each sort says (first when ascending and last when descending by default, as nulls sort as the
-    ///     smallest value). The sort is stable.
+    ///     smallest value). The member marked <c>[UnknownLabel]</c>, which reads a label this version does not declare,
+    ///     has no value to be ordered by and sorts where null sorts, as an <c>ORDER BY</c> of the labels' ranks places it.
+    ///     The sort is stable.
     /// </summary>
     /// <typeparam name="T">The row type.</typeparam>
     /// <param name="rows">The rows.</param>
@@ -118,10 +120,13 @@ public static class ReadShapes
 
         var keys = sorts.Select(sort => Boxed<T>(sort.Key)).ToArray();
         return rows
-            .Select(row => (Row: row, Keys: keys.Select(key => key(row)).ToArray()))
+            .Select(row => (Row: row, Keys: keys.Select(key => Ranked(key(row))).ToArray()))
             .OrderBy(entry => entry.Keys, new KeysComparer(sorts))
             .Select(entry => entry.Row);
     }
+
+    private static object? Ranked(object? key) =>
+        key is Enum member && Modeling.EnumLabels.IsUnknown(member) ? null : key;
 
     /// <summary>Applies an include's order, skip and limit to one parent's related rows (already filtered).</summary>
     /// <typeparam name="T">The related row type.</typeparam>

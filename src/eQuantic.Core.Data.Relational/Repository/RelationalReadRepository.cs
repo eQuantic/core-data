@@ -468,7 +468,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var keyValues = new object?[group.Key.Count];
             for (var ordinal = 0; ordinal < keyValues.Length; ordinal++)
             {
-                keyValues[ordinal] = reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal);
+                keyValues[ordinal] = reader.IsDBNull(ordinal) ? null : RelationalMaterializer.Read(reader, ordinal);
             }
 
             var values = new object?[group.Bindings.Count];
@@ -484,7 +484,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                     GroupKeyBinding named => RelationalMaterializer.ChangeValue(
                         keyValues[KeyIndex(group.Key, named.KeyName!)], projector.TargetType(index)),
                     var aggregate => RelationalMaterializer.ChangeValue(
-                        reader.IsDBNull(aggregateOrdinals[aggregate]) ? null : reader.GetValue(aggregateOrdinals[aggregate]),
+                        reader.IsDBNull(aggregateOrdinals[aggregate]) ? null : RelationalMaterializer.Read(reader, aggregateOrdinals[aggregate]),
                         projector.TargetType(index)),
                 };
             }

@@ -203,15 +203,37 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     public async Task<TResult?> MinAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await CqlAggregateAsync(selector, options, cancellationToken,
             column => $"MIN({column})", row => row.GetValue<TResult?>(0),
-            rows => rows.Count == 0 ? default : rows.Min(selector.Compile()),
+            rows => Ranked(rows, selector).DefaultIfEmpty().Min(),
             values => values.Min()).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<TResult?> MaxAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await CqlAggregateAsync(selector, options, cancellationToken,
             column => $"MAX({column})", row => row.GetValue<TResult?>(0),
-            rows => rows.Count == 0 ? default : rows.Max(selector.Compile()),
+            rows => Ranked(rows, selector).DefaultIfEmpty().Max(),
             values => values.Max()).ConfigureAwait(false);
+
+    /// <summary>
+    ///     The values a minimum or a maximum read in memory compares: every row's, except the member marked
+    ///     <c>[UnknownLabel]</c>, which stands for a label this version does not declare and has no value to compare, as an
+    ///     aggregate of the labels' ranks leaves it out on the other engines.
+    /// </summary>
+    /// <remarks>
+    ///     The row is judged by the member the selector reads, its conversions stripped: <c>x =&gt; (int)x.Priority</c> hands
+    ///     over a number, which no longer says it was the marked member.
+    /// </remarks>
+    private static IEnumerable<TResult> Ranked<TResult>(List<TEntity> rows, Expression<Func<TEntity, TResult>> selector)
+    {
+        var read = selector.Body;
+        while (read is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion)
+        {
+            read = conversion.Operand;
+        }
+
+        var member = Expression.Lambda<Func<TEntity, object?>>(Expression.Convert(read, typeof(object)), selector.Parameters).Compile();
+        var project = selector.Compile();
+        return rows.Where(row => member(row) is not Enum value || !Modeling.EnumLabels.IsUnknown(value)).Select(project);
+    }
 
     /// <inheritdoc />
     public async Task<double> AverageAsync<TValue>(Expression<Func<TEntity, TValue>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
@@ -361,7 +383,8 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             var grouped = fetched.GroupBy(keySelector.Compile());
             if (having is not null)
             {
-                grouped = grouped.Where(having.Compile());
+                // Compiled as a residual filter is: the member marked [UnknownLabel] has no rank and no label to compare with.
+                grouped = grouped.Where(PredicateNormalizer.CompileResidual<IGrouping<TGroup, TEntity>>(having));
             }
 
             return grouped.Select(resultSelector.Compile()).ToList();
@@ -370,6 +393,11 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         RefuseLongIn(plan, "GroupByAsync", "a group's aggregates come from one statement");
         EnumOrder.RefuseLabelAggregates(group, predicate, member => LabelEnumOfColumn(
             _configuration.Columns.FirstOrDefault(column => CassandraEntityConfiguration.Same(column.Member, member))?.Name));
+        if (predicate is not null)
+        {
+            RefuseUnknownLabels(predicate, member => LabelEnumOfColumn(
+                _configuration.Columns.FirstOrDefault(column => CassandraEntityConfiguration.Same(column.Member, member))?.Name));
+        }
         var keys = group.Key.Select(member => ColumnNamed(member.Path, "group by")).ToList();
         ValidateGroupKeys(keys);
 
@@ -572,7 +600,14 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     {
         if (labelEnum is not null && value is string label && comparison.Value is not null)
         {
-            value = Convert.ToDecimal(Convert.ChangeType(Modeling.EnumLabels.Parse(labelEnum, label), Enum.GetUnderlyingType(labelEnum),
+            var keyMember = (Enum)Modeling.EnumLabels.Parse(labelEnum, label);
+            if (Modeling.EnumLabels.IsUnknown(keyMember))
+            {
+                // A label this version does not declare is none of its members and has no rank among them.
+                return comparison.Operator == ComparisonOperator.NotEqual;
+            }
+
+            value = Convert.ToDecimal(Convert.ChangeType(keyMember, Enum.GetUnderlyingType(labelEnum),
                 System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
             comparison = new GroupComparison(null, comparison.Member, comparison.Operator, Convert.ToDecimal(
                 comparison.Value is Enum member ? Convert.ChangeType(member, Enum.GetUnderlyingType(labelEnum), System.Globalization.CultureInfo.InvariantCulture) : comparison.Value,
@@ -605,6 +640,26 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             ComparisonOperator.LessThan => result < 0,
             _ => result <= 0,
         };
+    }
+
+    /// <summary>
+    ///     Refuses, before the statement runs, a <c>HAVING</c> that compares a key with the member marked
+    ///     <c>[UnknownLabel]</c>: it has no label to compare with, whatever groups the read finds, none included, as a filter
+    ///     refuses it. C# compiles the comparison of an enum into one of numbers, so the value may be the member's number.
+    /// </summary>
+    /// <param name="predicate">The interpreted <c>HAVING</c>.</param>
+    /// <param name="labelEnumOf">The enum a key member holds the labels of, or <c>null</c>.</param>
+    private static void RefuseUnknownLabels(GroupPredicate predicate, Func<string, Type?> labelEnumOf)
+    {
+        foreach (var comparison in Comparisons(predicate))
+        {
+            if (comparison is { Aggregate: null, Member: { } member, Value: { } value } && labelEnumOf(member) is { } labels
+                && Modeling.EnumLabels.Unknown(labels) is { } unknown
+                && unknown.Equals(value as Enum ?? (Enum)Enum.ToObject(labels, value)))
+            {
+                Modeling.EnumLabels.Label(unknown);
+            }
+        }
     }
 
     private static IEnumerable<GroupComparison> Comparisons(GroupPredicate predicate) => predicate switch

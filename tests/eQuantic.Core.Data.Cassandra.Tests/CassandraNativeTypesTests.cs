@@ -5,6 +5,7 @@ using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.Modeling;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Read;
 using Microsoft.Extensions.DependencyInjection;
 using global::Cassandra;
 
@@ -18,6 +19,10 @@ public enum RunState
     [StoredAs("in_progress")]
     InProgress,
     Completed,
+
+    /// <summary>A label a newer version added, which this one does not declare.</summary>
+    [UnknownLabel]
+    Unrecognized,
 }
 
 /// <summary>A delivery channel, stored as its labels by the model builder's <c>Enum&lt;Channel&gt;()</c>.</summary>
@@ -179,6 +184,71 @@ public sealed class CassandraNativeTypesTests : CassandraIntegrationTest
         Assert.That(report.Findings, Is.Empty,
             "labels as text, a plain enum as its number and the members the store assigns must read as the model wrote them");
     }
+
+    [Test]
+    public async Task A_label_a_newer_version_added_reads_as_the_unknown_label_member()
+    {
+        using var db = await NativeTypesDatabaseAsync();
+        var repo = Runs(db);
+        var record = new RunRecord { State = RunState.Queued, Previous = RunState.Queued, Channel = Channel.Email };
+        var other = new RunRecord { State = RunState.Completed, Channel = Channel.Sms };
+        await repo.AddAsync(record);
+        await repo.AddAsync(other);
+        await Uow(db).CommitAsync();
+
+        // What a newer version writes, for this one to read during a rolling update or after a rollback.
+        await db.Session.ExecuteAsync(new SimpleStatement("UPDATE run_record SET state = 'paused', previous = 'paused' WHERE id = ?",
+            record.Id));
+
+        var loaded = (await repo.GetAsync(record.Id))!;
+        Assert.That(loaded.State, Is.EqualTo(RunState.Unrecognized));
+        Assert.That(loaded.Previous, Is.EqualTo(RunState.Unrecognized), "a nullable member too");
+        var ids = new[] { record.Id, other.Id };
+        Assert.That(await repo.GetFilteredAsync(x => ids.Contains(x.Id) && x.State == RunState.Queued, Filtering()), Is.Empty,
+            "the row matches none of the labels this version declares");
+        QueryOptions<RunRecord> Client() => new QueryOptions<RunRecord>().AllowFiltering().AllowClientEvaluation();
+        Assert.That((await repo.GetFilteredAsync(x => ids.Contains(x.Id) && x.State >= RunState.Queued, Client())).Select(x => x.Id),
+            Is.EqualTo(new[] { other.Id }), "nor any ordered comparison, which a regular column evaluates client-side");
+
+        QueryOptions<RunRecord> Both() => Client().Where(x => ids.Contains(x.Id));
+        Assert.That((await repo.GetAllAsync(Both().OrderBy(x => x.State))).Select(x => x.Id), Is.EqualTo(new[] { record.Id, other.Id }),
+            "a label with no rank sorts where null sorts");
+        Assert.That(await ((IAggregateReadRepository<RunRecord>)repo).MaxAsync(x => x.State, Both()), Is.EqualTo(RunState.Completed),
+            "and takes no part in a maximum");
+
+        Assert.That(await repo.UpdateManyAsync(x => x.Id == record.Id, x => new RunRecord { Day = Weekday.Tuesday }), Is.EqualTo(1L));
+        Assert.That((await Raw(db, "state", record.Id)).GetValue<string>("state"), Is.EqualTo("paused"),
+            "a write of other members keeps the label");
+
+        loaded.Day = Weekday.Monday;
+        var replace = Assert.CatchAsync(async () =>
+        {
+            await repo.ModifyAsync(loaded);
+            await Uow(db).CommitAsync();
+        });
+        Assert.That(Messages(replace!), Does.Contain("'RunState.Unrecognized' stands for a label"),
+            "a whole-row write would replace the label with one this version cannot name");
+        Assert.That(Messages(Assert.CatchAsync(() => repo.GetFilteredAsync(x => x.State == RunState.Unrecognized, Filtering()))!),
+            Does.Contain("no label to write or to compare with"));
+        Assert.That((await Raw(db, "state", record.Id)).GetValue<string>("state"), Is.EqualTo("paused"));
+    }
+
+    [Test]
+    public async Task Without_an_unknown_label_member_a_label_the_enum_does_not_declare_fails_the_read_in_its_own_words()
+    {
+        using var db = await NativeTypesDatabaseAsync();
+        var repo = Runs(db);
+        var record = new RunRecord { Channel = Channel.Email };
+        await repo.AddAsync(record);
+        await Uow(db).CommitAsync();
+        await db.Session.ExecuteAsync(new SimpleStatement("UPDATE run_record SET channel = 'push' WHERE id = ?", record.Id));
+
+        Assert.That(Messages(Assert.CatchAsync(() => repo.GetAsync(record.Id))!), Does.Contain("'push' is not a label of 'Channel'"));
+    }
+
+    /// <summary>An exception's message and its inner exceptions'.</summary>
+    private static string Messages(Exception exception) =>
+        exception.InnerException is { } inner ? exception.Message + " | " + Messages(inner) : exception.Message;
 
     [Test]
     public async Task Enums_are_stored_as_labels()

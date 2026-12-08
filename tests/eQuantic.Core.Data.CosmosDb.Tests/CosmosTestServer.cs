@@ -51,8 +51,11 @@ public sealed class CosmosTestServer
         try
         {
             // Gateway on 8081 (HTTP), health probe on 8080; the wait strategy blocks until /ready returns 200.
+            // Pinned to a release, never vnext-latest: vnext-EN20261123 answers 500 to aggregates, patches and
+            // transactional batches, and 53 tests that pass on vnext-EN20261019 failed on it. Move the pin by hand,
+            // with the whole suite green on the new release.
             _container = new ContainerBuilder()
-                .WithImage("mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest")
+                .WithImage("mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-EN20261019")
                 .WithPortBinding(8081, true)
                 .WithPortBinding(8080, true)
                 .WithWaitStrategy(Wait.ForUnixContainer()

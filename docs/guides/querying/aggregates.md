@@ -37,6 +37,10 @@ A sum or an average over such a member is **refused** on every store with the re
 arithmetic, and the store would add the text (or, on MySQL, a label's position), never the members'
 values. Read the members and add their values, or store the enum as its number.
 
+A label this version does not declare (read as the member marked `[UnknownLabel]`, see
+[Annotations](../modeling/annotations.md)) has no value, so a minimum or a maximum leaves it out on every
+store.
+
 ## Typed GROUP BY
 
 One shape on every provider — key selector, result selector over `IGrouping`, optional `HAVING`:
@@ -55,7 +59,9 @@ accepted, what is rejected, with which message) is identical across providers.
 
 A key stored as an enum's labels groups by member, comes back as the member, and a `HAVING` on it
 compares by the members' values (`g => g.Key >= Priority.High` is membership in the labels whose member
-satisfies it). An aggregate over such a member in a group the store computes (`g.Max(t => t.Priority)`,
+satisfies it). A label this version does not declare is its own group, keyed by the member marked
+`[UnknownLabel]`, and a `HAVING` ranks it nowhere: `g.Key >= Priority.High` leaves it out,
+`g.Key != Priority.Medium` keeps it. An aggregate over such a member in a group the store computes (`g.Max(t => t.Priority)`,
 a sum, an average) is refused with the reason, since the store would compare or add the labels' text;
 ask `MinAsync`/`MaxAsync` with the group's filter, or group the rows client-side. A group that already
 runs client-side (a residual filter, behind `.AllowClientEvaluation()`) aggregates the members themselves.

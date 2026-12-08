@@ -2,7 +2,10 @@ using System.Data.Common;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using eQuantic.Core.Data.Relational;
+using eQuantic.Core.Data.Relational.Repository;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Read;
 
 namespace eQuantic.Core.Data.PostgreSql.Tests;
 
@@ -122,6 +125,114 @@ public sealed class PostgreSqlNativeTypesTests : PostgreSqlIntegrationTest
         var updated = await repo.UpdateManyAsync(x => x.Channel == Channel.Email, x => new RunRecord { State = RunState.Queued });
         Assert.That(updated, Is.EqualTo(1L));
         Assert.That((await repo.GetAsync(done.Id))!.State, Is.EqualTo(RunState.Queued), "a set-based update binds the enum too");
+    }
+
+    [Test]
+    public async Task A_label_a_newer_version_added_reads_as_the_unknown_label_member()
+    {
+        using var db = await NewSchemaAsync();
+        var repo = Runs(db);
+        var record = new RunRecord { State = RunState.Queued, History = [RunState.Queued], Channel = Channel.Email };
+        var other = new RunRecord { State = RunState.Completed, Channel = Channel.Sms };
+        await repo.AddAsync(record);
+        await repo.AddAsync(other);
+        await Uow(db).CommitAsync();
+
+        // What a newer version's migration and its first writes leave for this one to read, during a rolling update or
+        // after a rollback.
+        await Scalar(db, "ALTER TYPE \"RunState\" ADD VALUE 'paused'");
+        await Scalar(db, "UPDATE run_record SET state = 'paused', previous = 'paused', " +
+                         $"history = ARRAY['Queued', 'paused']::\"RunState\"[] WHERE id = '{record.Id}'");
+
+        var loaded = (await repo.GetAsync(record.Id))!;
+        Assert.That(loaded.State, Is.EqualTo(RunState.Unrecognized));
+        Assert.That(loaded.Previous, Is.EqualTo(RunState.Unrecognized), "a nullable member too");
+        Assert.That(loaded.History, Is.EqualTo(new[] { RunState.Queued, RunState.Unrecognized }), "and an array, element by element");
+        Assert.That((await repo.GetFilteredAsync(x => x.Channel == Channel.Email)).Single().State, Is.EqualTo(RunState.Unrecognized),
+            "a filtered read");
+        Assert.That((await repo.GetFilteredAsync(x => x.State == RunState.Queued)), Is.Empty,
+            "the row matches none of the labels this version declares");
+        Assert.That((await repo.GetFilteredAsync(x => x.State >= RunState.Queued)).Select(x => x.Id), Is.EqualTo(new[] { other.Id }),
+            "nor any ordered comparison");
+        Assert.That((await repo.GetAllAsync(new QueryOptions<RunRecord>().OrderBy(x => x.State))).Select(x => x.Id),
+            Is.EqualTo(new[] { other.Id, record.Id }), "a label with no rank sorts where null sorts, not where the type declares it");
+        Assert.That((await repo.GetAllAsync(new QueryOptions<RunRecord>().OrderByDescending(x => x.State))).Select(x => x.Id),
+            Is.EqualTo(new[] { record.Id, other.Id }));
+        Assert.That(await ((IAggregateReadRepository<RunRecord>)repo).MaxAsync(x => x.State), Is.EqualTo(RunState.Completed),
+            "and takes no part in a maximum");
+        Assert.That(await ((IAggregateReadRepository<RunRecord>)repo).MaxAsync(x => (int)x.State), Is.EqualTo((int)RunState.Completed),
+            "nor in one of the member's number");
+
+        const string sql = "SELECT * FROM run_record WHERE id = @p0";
+        var raw = (await ((RelationalReadRepository<RunRecord, Guid>)repo).FromSqlAsync(sql, [record.Id])).Single();
+        var bound = (await Uow(db).QueryAsync<StateRow>("SELECT state, previous FROM run_record WHERE id = @p0", [record.Id])).Single();
+        Assert.That(new[] { raw.State, raw.Previous, bound.State, bound.Previous }, Is.All.EqualTo(RunState.Unrecognized),
+            "through raw SQL");
+        Assert.That(raw.History, Is.EqualTo(new[] { RunState.Queued, RunState.Unrecognized }));
+        var texts = await Uow(db).QueryAsync<StateText>("SELECT state FROM run_record ORDER BY state::text", []);
+        Assert.That(texts.Select(x => x.State), Is.EqualTo(new[] { "Completed", "paused" }),
+            "a text member reads the label the row holds, as on every other engine");
+
+        var groups = await ((IGroupedReadRepository<RunRecord>)repo).GroupByAsync(x => x.State,
+            g => new { State = g.Key, Runs = g.Count() });
+        Assert.That(groups.Select(x => (x.State, x.Runs)).OrderBy(x => x.State),
+            Is.EqualTo(new[] { (RunState.Completed, 1), (RunState.Unrecognized, 1) }), "a group key too");
+        Assert.That((await ((IGroupedReadRepository<RunRecord>)repo).GroupByAsync(x => x.State, g => new { State = g.Key, Runs = g.Count() },
+                g => g.Key >= RunState.Queued)).Select(x => x.State),
+            Is.EqualTo(new[] { RunState.Completed }), "with no rank in a HAVING");
+        Assert.That((await ((IGroupedReadRepository<RunRecord>)repo).GroupByAsync(x => x.State, g => new { State = g.Key, Runs = g.Count() },
+                g => g.Key != RunState.Queued)).Select(x => x.State).Order(),
+            Is.EqualTo(new[] { RunState.Completed, RunState.Unrecognized }));
+        Assert.That(() => ((IGroupedReadRepository<RunRecord>)repo).GroupByAsync(x => x.State, g => new { State = g.Key, Runs = g.Count() },
+                g => g.Key == RunState.Unrecognized),
+            Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
+
+        Assert.That(await repo.UpdateManyAsync(x => x.Id == record.Id, x => new RunRecord { Day = Weekday.Tuesday }), Is.EqualTo(1L));
+        Assert.That(await Scalar(db, $"SELECT state::text FROM run_record WHERE id = '{record.Id}'"), Is.EqualTo("paused"),
+            "a write of other members keeps the label");
+
+        loaded.Day = Weekday.Monday;
+        Assert.That(async () =>
+            {
+                await repo.ModifyAsync(loaded);
+                await Uow(db).CommitAsync();
+            },
+            Throws.InvalidOperationException.With.Message.Contains("'RunState.Unrecognized' stands for a label"),
+            "a whole-row write would replace the label with one this version cannot name");
+        Assert.That(() => repo.GetFilteredAsync(x => x.State == RunState.Unrecognized),
+            Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
+        Assert.That(() => repo.GetFilteredAsync(x => x.History.Contains(RunState.Unrecognized)),
+            Throws.InvalidOperationException.With.Message.Contains("no label to write or to compare with"));
+        Assert.That(await Scalar(db, $"SELECT state::text FROM run_record WHERE id = '{record.Id}'"), Is.EqualTo("paused"));
+    }
+
+    [Test]
+    public async Task Without_an_unknown_label_member_a_label_the_enum_does_not_declare_fails_the_read_in_its_own_words()
+    {
+        using var db = await NewSchemaAsync();
+        var repo = Runs(db);
+        var record = new RunRecord { Channel = Channel.Email };
+        await repo.AddAsync(record);
+        await Uow(db).CommitAsync();
+        await Scalar(db, "ALTER TYPE channel ADD VALUE 'push'");
+        await Scalar(db, $"UPDATE run_record SET channel = 'push' WHERE id = '{record.Id}'");
+
+        Assert.That(() => repo.GetAsync(record.Id),
+            Throws.InvalidOperationException.With.Message.Contains("'push' is not a label of 'Channel'"));
+    }
+
+    /// <summary>A result type holding enum columns as the enum.</summary>
+    public sealed class StateRow
+    {
+        public RunState State { get; set; }
+
+        public RunState? Previous { get; set; }
+    }
+
+    /// <summary>A result type holding an enum column as text.</summary>
+    public sealed class StateText
+    {
+        public string State { get; set; } = "";
     }
 
     [Test]
