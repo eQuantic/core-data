@@ -54,6 +54,7 @@ public sealed class CosmosMigrationRunner : IMigrationRunner
 
             var builder = new MigrationBuilder();
             migration.Up(builder);
+            MigrationBaseline.Check(attribute, builder.Operations);
 
             await _executor.ApplyAsync(builder.Operations, cancellationToken).ConfigureAwait(false);
             await _history

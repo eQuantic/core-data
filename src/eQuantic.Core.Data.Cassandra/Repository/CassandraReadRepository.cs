@@ -1460,9 +1460,22 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         return " ORDER BY " + string.Join(", ", parts);
     }
 
-    /// <summary>The global filter for this entity, unless the options opt out of query filters.</summary>
-    private Expression<Func<TEntity, bool>>? GlobalFilter(QueryOptions<TEntity>? options) =>
-        options is { IgnoreQueryFilters: true } ? null : UnitOfWork.GlobalFilter<TEntity>();
+    /// <summary>
+    ///     The global filter for this entity, unless the options opt out of query filters. Every read asks for it, so it is
+    ///     also where a read that asked for row locks is refused: Cassandra has none, and a read that promised a lock must not
+    ///     quietly run without one.
+    /// </summary>
+    private Expression<Func<TEntity, bool>>? GlobalFilter(QueryOptions<TEntity>? options)
+    {
+        if (options is { LocksRows: true })
+        {
+            throw new NotSupportedException(
+                "Cassandra has no row locks, so a read with ForUpdate cannot run here. Serialize the work with a named lock " +
+                "(AcquireLockAsync) or a compare-and-set update instead.");
+        }
+
+        return options is { IgnoreQueryFilters: true } ? null : UnitOfWork.GlobalFilter<TEntity>();
+    }
 
     /// <summary>Builds <c>x =&gt; x.Key == id</c> over the configured key column, routed through the CQL translator.</summary>
     private Expression<Func<TEntity, bool>> IdPredicate(TKey id)

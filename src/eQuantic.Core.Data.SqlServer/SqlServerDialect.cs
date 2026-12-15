@@ -22,6 +22,9 @@ public class SqlServerDialect : SqlDialect
     public override string System => "mssql";
 
     /// <inheritdoc />
+    public override bool TransactionalDdl => true;
+
+    /// <inheritdoc />
     public override SqlNamedLocks NamedLocks => SqlServerNamedLocks.Instance;
 
     /// <inheritdoc />
@@ -354,7 +357,7 @@ public class SqlServerDialect : SqlDialect
     /// </remarks>
     public override string? CheckConstraintSql(string quotedColumn, RelationalColumn column) =>
         base.CheckConstraintSql(quotedColumn, column)
-        ?? (column.Converter is null && IsDocumentColumn(column.StoredType)
+        ?? ((column.IsJsonText || (column.Converter is null && IsDocumentColumn(column.StoredType)))
             ? $"CHECK (ISJSON(CONCAT(N'[', {quotedColumn}, N']')) = 1)"
             : null);
 
@@ -381,4 +384,16 @@ public class SqlServerDialect : SqlDialect
             : [];
 
     private static string SequenceName(string table, RelationalColumn column) => $"{table}_{column.Name}_seq";
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     SQL Server locks rows by table hint: <c>UPDLOCK</c> holds them for the transaction, <c>ROWLOCK</c> keeps the lock to
+    ///     the rows, and <c>READPAST</c> leaves out the rows another transaction holds.
+    /// </remarks>
+    public override string RowLockTableHint(bool skipLocked) =>
+        skipLocked ? " WITH (UPDLOCK, ROWLOCK, READPAST)" : " WITH (UPDLOCK, ROWLOCK)";
+
+    /// <inheritdoc />
+    /// <remarks>The lock is the table hint (<see cref="RowLockTableHint" />); nothing ends the statement.</remarks>
+    public override string RowLockClause(bool skipLocked) => string.Empty;
 }

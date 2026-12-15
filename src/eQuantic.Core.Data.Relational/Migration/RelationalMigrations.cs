@@ -9,13 +9,46 @@ namespace eQuantic.Core.Data.Relational.Migration;
 
 /// <summary>
 ///     The relational execution context handed to a <see cref="IMigrationBuilder.Run" /> escape hatch: it exposes
-///     the open <see cref="DbConnection" /> so a migration can run any SQL when the fluent operations are not enough.
+///     the open <see cref="DbConnection" /> so a migration can run any SQL when the fluent operations are not enough,
+///     and the migration's <see cref="Transaction" /> on the engines that run a migration in one.
 /// </summary>
-/// <param name="connection">The open connection.</param>
-public sealed class RelationalMigrationExecutionContext(DbConnection connection) : IMigrationExecutionContext
+public sealed class RelationalMigrationExecutionContext : IMigrationExecutionContext
 {
+    /// <summary>A context over an open connection, outside any transaction.</summary>
+    /// <param name="connection">The open connection.</param>
+    public RelationalMigrationExecutionContext(DbConnection connection)
+        : this(connection, null)
+    {
+    }
+
+    /// <summary>A context over an open connection, inside the migration's transaction.</summary>
+    /// <param name="connection">The open connection.</param>
+    /// <param name="transaction">The migration's transaction, or <c>null</c> when it runs outside one.</param>
+    public RelationalMigrationExecutionContext(DbConnection connection, DbTransaction? transaction)
+    {
+        Connection = connection;
+        Transaction = transaction;
+    }
+
     /// <summary>The open connection.</summary>
-    public DbConnection Connection { get; } = connection;
+    public DbConnection Connection { get; }
+
+    /// <summary>
+    ///     The migration's transaction: on PostgreSQL and SQL Server a migration runs in one, and its steps and its
+    ///     record commit together. <c>null</c> on MySQL and MariaDB, which commit DDL implicitly. A command created on
+    ///     <see cref="Connection" /> by hand has to carry it on SQL Server; <see cref="CreateCommand" /> sets it.
+    /// </summary>
+    public DbTransaction? Transaction { get; }
+
+    /// <summary>A command on the connection, inside the migration's transaction when it runs in one.</summary>
+    /// <param name="sql">The command's text.</param>
+    public DbCommand CreateCommand(string sql)
+    {
+        var command = Connection.CreateCommand();
+        command.CommandText = sql;
+        command.Transaction = Transaction;
+        return command;
+    }
 }
 
 /// <summary>Convenience access to the connection from the provider-agnostic context.</summary>
@@ -47,7 +80,19 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     On a connection of its own, outside any transaction. The runner applies a migration on its connection, in the
+    ///     migration's transaction where the engine runs DDL in one.
+    /// </remarks>
     public async Task ApplyAsync(IReadOnlyList<MigrationOperation> operations, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await ApplyAsync(operations, connection, null, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Applies the steps on an open connection, inside <paramref name="transaction" /> when one is given.</summary>
+    internal async Task ApplyAsync(IReadOnlyList<MigrationOperation> operations, DbConnection connection,
+        DbTransaction? transaction, CancellationToken cancellationToken)
     {
         // A step that cannot run is refused before any runs, so a migration never stops half applied for a reason
         // the model already knew.
@@ -63,8 +108,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
             }
         }
 
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var context = new RelationalMigrationExecutionContext(connection);
+        var context = new RelationalMigrationExecutionContext(connection, transaction);
 
         foreach (var operation in operations)
         {
@@ -75,9 +119,9 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 case EnsureCollectionOperation ensure:
                 {
                     var configuration = _model.For(ensure.EntityType);
-                    await EnsureEnumTypesAsync(connection, configuration.Columns, cancellationToken).ConfigureAwait(false);
-                    await EnsurePrerequisitesAsync(connection, configuration, configuration.Columns, cancellationToken).ConfigureAwait(false);
-                    await ExecuteAsync(connection, CreateTable(configuration), [], cancellationToken).ConfigureAwait(false);
+                    await EnsureEnumTypesAsync(connection, transaction, configuration.Columns, cancellationToken).ConfigureAwait(false);
+                    await EnsurePrerequisitesAsync(connection, transaction, configuration, configuration.Columns, cancellationToken).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateTable(configuration), [], cancellationToken).ConfigureAwait(false);
 
                     // The model's declared search indexes are part of the table's schema where the dialect can
                     // materialize them (PostgreSQL: GIN trigram); elsewhere the declaration is a no-op by design.
@@ -87,7 +131,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                                      $"ix_{configuration.TableName}_{search.Column.Name}_search",
                                      _dialect.Quote(configuration.TableName), _dialect.Quote(search.Column.Name)))
                         {
-                            await ExecuteAsync(connection, sql, [], cancellationToken).ConfigureAwait(false);
+                            await ExecuteAsync(connection, transaction, sql, [], cancellationToken).ConfigureAwait(false);
                         }
                     }
 
@@ -96,7 +140,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                     {
                         var list = string.Join(", ", configuration.ClusteringColumns.Select(clustering =>
                             $"{_dialect.Quote(clustering.Column.Name)}{(clustering.Descending ? " DESC" : string.Empty)}"));
-                        await ExecuteAsync(connection,
+                        await ExecuteAsync(connection, transaction,
                             _dialect.CreateIndexSql(_dialect.Quote($"ix_{configuration.TableName}_clustering"),
                                 _dialect.Quote(configuration.TableName), list, unique: false),
                             [], cancellationToken).ConfigureAwait(false);
@@ -106,12 +150,12 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 }
 
                 case EnsureIndexOperation index:
-                    await ExecuteAsync(connection, CreateIndex(index), [], cancellationToken).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, CreateIndex(index), [], cancellationToken).ConfigureAwait(false);
                     break;
                 case UpdateOperation update:
                 {
                     var (sql, parameters) = Update(update);
-                    await ExecuteAsync(connection, sql, parameters, cancellationToken).ConfigureAwait(false);
+                    await ExecuteAsync(connection, transaction, sql, parameters, cancellationToken).ConfigureAwait(false);
                     break;
                 }
 
@@ -124,7 +168,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                     var (from, to) = rename.CurrentName is { } stated
                         ? (stated, rename.NewName)
                         : (Column(configuration, rename.Field!.GetMemberName()).Name, _dialect.ColumnName(rename.NewName));
-                    await ExecuteAsync(connection,
+                    await ExecuteAsync(connection, transaction,
                         $"ALTER TABLE {_dialect.Quote(configuration.TableName)} RENAME COLUMN {_dialect.Quote(from)} " +
                         $"TO {_dialect.Quote(to)}", [], cancellationToken).ConfigureAwait(false);
                     break;
@@ -134,11 +178,11 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 {
                     var configuration = _model.For(add.EntityType);
                     var column = Column(configuration, add.Field.GetMemberName());
-                    await EnsureEnumTypesAsync(connection, [column], cancellationToken).ConfigureAwait(false);
-                    await EnsurePrerequisitesAsync(connection, configuration, [column], cancellationToken).ConfigureAwait(false);
+                    await EnsureEnumTypesAsync(connection, transaction, [column], cancellationToken).ConfigureAwait(false);
+                    await EnsurePrerequisitesAsync(connection, transaction, configuration, [column], cancellationToken).ConfigureAwait(false);
                     // The column's own type, facets included: the same one CREATE TABLE, a resize and the drift
                     // check's expectation state, so an added column is sized the way the model declares it.
-                    await ExecuteAsync(connection,
+                    await ExecuteAsync(connection, transaction,
                         _dialect.AddColumnSql(_dialect.Quote(configuration.TableName), _dialect.Quote(column.Name),
                             _dialect.SqlType(column) + Constraints(configuration, column)), [], cancellationToken).ConfigureAwait(false);
                     break;
@@ -148,7 +192,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 {
                     // The stored name comes as a string by design: the CLR member is usually already gone.
                     var configuration = _model.For(drop.EntityType);
-                    await ExecuteAsync(connection,
+                    await ExecuteAsync(connection, transaction,
                         _dialect.DropColumnSql(_dialect.Quote(configuration.TableName), _dialect.Quote(drop.Field)),
                         [], cancellationToken).ConfigureAwait(false);
                     break;
@@ -158,7 +202,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 {
                     var configuration = _model.For(convert.EntityType);
                     var column = Column(configuration, convert.Field.GetMemberName());
-                    await ExecuteAsync(connection,
+                    await ExecuteAsync(connection, transaction,
                         _dialect.AlterColumnType(_dialect.Quote(configuration.TableName), _dialect.Quote(column.Name), SqlTypeOf(convert.To)),
                         [], cancellationToken).ConfigureAwait(false);
                     break;
@@ -171,7 +215,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                     // named by the caller.
                     var configuration = _model.For(resize.EntityType);
                     var column = Column(configuration, resize.Field.GetMemberName());
-                    await ExecuteAsync(connection,
+                    await ExecuteAsync(connection, transaction,
                         _dialect.AlterColumnType(_dialect.Quote(configuration.TableName),
                             _dialect.Quote(column.Name), _dialect.SqlType(column)),
                         [], cancellationToken).ConfigureAwait(false);
@@ -179,13 +223,13 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 }
 
                 case RenameCollectionOperation move:
-                    await ExecuteAsync(connection,
+                    await ExecuteAsync(connection, transaction,
                         _dialect.RenameTableSql(_dialect.Quote(move.CurrentName), move.NewName),
                         [], cancellationToken).ConfigureAwait(false);
                     break;
 
                 case DropCollectionOperation discard:
-                    await ExecuteAsync(connection, _dialect.DropTableSql(_dialect.Quote(discard.Name)),
+                    await ExecuteAsync(connection, transaction, _dialect.DropTableSql(_dialect.Quote(discard.Name)),
                         [], cancellationToken).ConfigureAwait(false);
                     break;
 
@@ -196,6 +240,31 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                     throw new NotSupportedException($"Unsupported migration operation '{operation.GetType().Name}'.");
             }
         }
+    }
+
+    /// <summary>The table an entity is mapped to, as the catalogue names it.</summary>
+    internal string TableOf(Type entityType) => _model.For(entityType).TableName;
+
+    /// <summary>
+    ///     The tables of the schema in use, read from the engine's catalogue through the dialect's own query (the one the
+    ///     drift check reads). Compared ignoring case, as MySQL on a case-insensitive file system names them.
+    /// </summary>
+    internal async Task<IReadOnlySet<string>> ExistingTablesAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        var sql = _dialect.IntrospectColumnsSql ?? throw new NotSupportedException(
+            $"{_dialect.GetType().Name} cannot read its catalogue (SqlDialect.IntrospectColumnsSql), so a baseline migration " +
+            "cannot tell whether its tables exist.");
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            tables.Add(reader.GetString(0));
+        }
+
+        return tables;
     }
 
     private string CreateTable(RelationalEntityConfiguration configuration)
@@ -250,14 +319,15 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
         + (_dialect.CheckConstraintSql(_dialect.Quote(column.Name), column) is { } check ? " " + check : string.Empty);
 
     /// <summary>Creates what the store-generated columns need before their table (a sequence object).</summary>
-    private async Task EnsurePrerequisitesAsync(DbConnection connection, RelationalEntityConfiguration configuration,
+    private async Task EnsurePrerequisitesAsync(DbConnection connection, DbTransaction? transaction,
+        RelationalEntityConfiguration configuration,
         IEnumerable<RelationalColumn> columns, CancellationToken cancellationToken)
     {
         foreach (var column in columns.Where(column => column.IsStoreGenerated))
         {
             foreach (var sql in _dialect.StoreGeneratedPrerequisiteSql(configuration.TableName, column))
             {
-                await ExecuteAsync(connection, sql, [], cancellationToken).ConfigureAwait(false);
+                await ExecuteAsync(connection, transaction, sql, [], cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -266,7 +336,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
     ///     Creates the native enum types <paramref name="columns" /> use, before the DDL that uses them, and has
     ///     the driver read the types again so the rows written next can carry them.
     /// </summary>
-    private async Task EnsureEnumTypesAsync(DbConnection connection, IEnumerable<RelationalColumn> columns,
+    private async Task EnsureEnumTypesAsync(DbConnection connection, DbTransaction? transaction, IEnumerable<RelationalColumn> columns,
         CancellationToken cancellationToken)
     {
         var created = false;
@@ -276,7 +346,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
         {
             if (_dialect.CreateEnumTypeSql(native) is { } sql)
             {
-                await ExecuteAsync(connection, sql, [], cancellationToken).ConfigureAwait(false);
+                await ExecuteAsync(connection, transaction, sql, [], cancellationToken).ConfigureAwait(false);
                 created = true;
             }
         }
@@ -335,8 +405,11 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
 
         var set = string.Join(", ", operation.Sets.Select(assignment =>
         {
-            parameters.Add(_dialect.BindValue(assignment.Value));
-            return $"{_dialect.Quote(Column(configuration, assignment.Field.GetMemberName()).Name)} = @p{parameters.Count - 1}";
+            // As its stored form, as every other write binds it: through the column's converter, and as JSON for a
+            // JSON text column.
+            var column = Column(configuration, assignment.Field.GetMemberName());
+            parameters.Add(_dialect.BindValue(column.Store(assignment.Value)));
+            return $"{_dialect.Quote(column.Name)} = @p{parameters.Count - 1}";
         }));
 
         var where = SqlFilterRenderer.Render(_dialect, configuration, FilterInterpreter.Interpret(operation.Predicate), parameters);
@@ -365,10 +438,12 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
     ///     and each is typed the way the unit of work types it (<see cref="SqlDialect.ConfigureParameter" />): a JSON
     ///     member or a dictionary document set by an update has to reach PostgreSQL as <c>jsonb</c>.
     /// </summary>
-    private async Task ExecuteAsync(DbConnection connection, string sql, IReadOnlyList<object?> parameters, CancellationToken cancellationToken)
+    private async Task ExecuteAsync(DbConnection connection, DbTransaction? transaction, string sql,
+        IReadOnlyList<object?> parameters, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
+        command.Transaction = transaction;
         for (var index = 0; index < parameters.Count; index++)
         {
             var parameter = command.CreateParameter();
@@ -385,37 +460,52 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
 /// <summary>Tracks applied migrations in a <c>_migrations</c> table.</summary>
 public sealed class RelationalMigrationHistory : IMigrationHistory
 {
-    private readonly DbDataSource _dataSource;
-    private readonly SqlDialect _dialect;
-
     /// <summary>Initializes the history.</summary>
     public RelationalMigrationHistory(DbDataSource dataSource, SqlDialect dialect)
     {
-        _dataSource = dataSource;
-        _dialect = dialect;
+        DataSource = dataSource;
+        Dialect = dialect;
     }
 
-    private string Table => _dialect.Quote("_migrations");
+    /// <summary>The data source the history, and the runner that uses it, open their connections from.</summary>
+    internal DbDataSource DataSource { get; }
+
+    /// <summary>The engine's dialect.</summary>
+    internal SqlDialect Dialect { get; }
+
+    private string Table => Dialect.Quote("_migrations");
 
     /// <inheritdoc />
     public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await EnsureCreatedAsync(connection, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Creates the history's table on an open connection, when it does not exist.</summary>
+    internal async Task EnsureCreatedAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
         await using var command = connection.CreateCommand();
-        command.CommandText = _dialect.CreateTableSql(Table,
-            $"{_dialect.Quote("id")} {_dialect.SqlType(typeof(string))} PRIMARY KEY, " +
-            $"{_dialect.Quote("title")} {_dialect.SqlType(typeof(string))}, " +
-            $"{_dialect.Quote("date")} {_dialect.SqlType(typeof(DateTime))}, " +
-            $"{_dialect.Quote("applied_at")} {_dialect.SqlType(typeof(DateTime))}");
+        command.CommandText = Dialect.CreateTableSql(Table,
+            $"{Dialect.Quote("id")} {Dialect.SqlType(typeof(string))} PRIMARY KEY, " +
+            $"{Dialect.Quote("title")} {Dialect.SqlType(typeof(string))}, " +
+            $"{Dialect.Quote("date")} {Dialect.SqlType(typeof(DateTime))}, " +
+            $"{Dialect.Quote("applied_at")} {Dialect.SqlType(typeof(DateTime))}");
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
     public async Task<IReadOnlyCollection<string>> GetAppliedIdsAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await GetAppliedIdsAsync(connection, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads the applied migrations' ids on an open connection.</summary>
+    internal async Task<IReadOnlyCollection<string>> GetAppliedIdsAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
         await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {_dialect.Quote("id")} FROM {Table}";
+        command.CommandText = $"SELECT {Dialect.Quote("id")} FROM {Table}";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
         var ids = new List<string>();
@@ -430,9 +520,17 @@ public sealed class RelationalMigrationHistory : IMigrationHistory
     /// <inheritdoc />
     public async Task RecordAsync(AppliedMigration migration, CancellationToken cancellationToken = default)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await RecordAsync(migration, connection, null, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Records a migration on an open connection, inside <paramref name="transaction" /> when one is given.</summary>
+    internal async Task RecordAsync(AppliedMigration migration, DbConnection connection, DbTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
         await using var command = connection.CreateCommand();
         command.CommandText = $"INSERT INTO {Table} VALUES (@p0, @p1, @p2, @p3)";
+        command.Transaction = transaction;
         var values = new object?[]
         {
             migration.Id, migration.Title,
@@ -454,8 +552,23 @@ public sealed class RelationalMigrationHistory : IMigrationHistory
 ///     Discovers the migrations marked with <see cref="MigrationAttribute" /> across the supplied assemblies,
 ///     orders them by timestamp, skips the recorded ones and applies the rest through the executor.
 /// </summary>
+/// <remarks>
+///     With the relational executor and history (what <c>AddRelationalMigrations</c> registers), a run holds the
+///     engine's named lock from before it reads the history until its last migration is recorded, so runners started
+///     together apply each migration once; applies each migration and records it in one transaction where the engine
+///     runs DDL in one (<see cref="SqlDialect.TransactionalDdl" />); and adopts a schema that already holds a pending
+///     baseline (<see cref="MigrationAttribute.Baseline" />) by recording it without running it. With other
+///     implementations it applies and records each migration through them, as they do, and refuses a pending baseline,
+///     which only the relational ones can adopt.
+/// </remarks>
 public sealed class RelationalMigrationRunner : IMigrationRunner
 {
+    /// <summary>The named lock a run holds: every runner over the database takes the same one.</summary>
+    internal const string LockName = "eQuantic.Core.Data.Migrations";
+
+    /// <summary>How long one attempt at the lock may wait on the server, or how long to wait before polling again.</summary>
+    private static readonly TimeSpan LockSlice = TimeSpan.FromMilliseconds(500);
+
     private readonly IMigrationExecutor _executor;
     private readonly IMigrationHistory _history;
     private readonly IReadOnlyList<System.Reflection.Assembly> _assemblies;
@@ -472,7 +585,80 @@ public sealed class RelationalMigrationRunner : IMigrationRunner
     }
 
     /// <inheritdoc />
-    public async Task<int> RunAsync(CancellationToken cancellationToken = default)
+    public Task<int> RunAsync(CancellationToken cancellationToken = default) =>
+        _executor is RelationalMigrationExecutor executor && _history is RelationalMigrationHistory history
+            ? RunGuardedAsync(executor, history, cancellationToken)
+            : RunThroughAsync(cancellationToken);
+
+    /// <summary>A run on one connection: the lock, a transaction per migration, and the baselines adopted.</summary>
+    private async Task<int> RunGuardedAsync(RelationalMigrationExecutor executor, RelationalMigrationHistory history,
+        CancellationToken cancellationToken)
+    {
+        var dialect = history.Dialect;
+        await using var connection = await history.DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var locked = await LockAsync(connection, dialect, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // Under the lock: the table is created once, and the history read is the one the last runner left.
+            await history.EnsureCreatedAsync(connection, cancellationToken).ConfigureAwait(false);
+
+            var pending = Data.Migration.MigrationDiscovery.Pending(_assemblies, _source);
+            if (pending.Count == 0)
+            {
+                return 0;
+            }
+
+            var applied = new HashSet<string>(await history.GetAppliedIdsAsync(connection, cancellationToken).ConfigureAwait(false));
+
+            var count = 0;
+            foreach (var (attribute, migration) in pending)
+            {
+                if (applied.Contains(attribute.Id))
+                {
+                    continue;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var builder = new MigrationBuilder();
+                migration.Up(builder);
+                MigrationBaseline.Check(attribute, builder.Operations);
+                var adopted = attribute.Baseline
+                              && await AdoptsAsync(connection, executor, attribute, builder.Operations, cancellationToken)
+                                  .ConfigureAwait(false);
+
+                // Not cancelled once begun: a migration that started commits or rolls back as a whole.
+                await using var transaction = dialect.TransactionalDdl
+                    ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false)
+                    : null;
+                if (!adopted)
+                {
+                    await executor.ApplyAsync(builder.Operations, connection, transaction, cancellationToken).ConfigureAwait(false);
+                }
+
+                await history.RecordAsync(new AppliedMigration(attribute.Id, attribute.Title, attribute.Date, DateTime.UtcNow),
+                    connection, transaction, cancellationToken).ConfigureAwait(false);
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                count++;
+            }
+
+            return count;
+        }
+        finally
+        {
+            if (locked)
+            {
+                await UnlockAsync(connection, dialect).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>A run through executor and history that are not the relational ones: each as they do it.</summary>
+    private async Task<int> RunThroughAsync(CancellationToken cancellationToken)
     {
         await _history.EnsureCreatedAsync(cancellationToken).ConfigureAwait(false);
 
@@ -496,6 +682,14 @@ public sealed class RelationalMigrationRunner : IMigrationRunner
 
             var builder = new MigrationBuilder();
             migration.Up(builder);
+            MigrationBaseline.Check(attribute, builder.Operations);
+            if (attribute.Baseline)
+            {
+                throw new InvalidOperationException(
+                    $"The baseline migration '{attribute.Id}' is adopted by the relational executor and history " +
+                    "(what AddRelationalMigrations registers), which this runner was not given: it would run against a schema " +
+                    "that may already hold it.");
+            }
 
             await _executor.ApplyAsync(builder.Operations, cancellationToken).ConfigureAwait(false);
             await _history
@@ -506,5 +700,110 @@ public sealed class RelationalMigrationRunner : IMigrationRunner
         }
 
         return count;
+    }
+
+    /// <summary>
+    ///     Whether a pending baseline is adopted: every table it ensures exists (it is recorded without running), none
+    ///     does (it runs), or only some do (refused, naming them).
+    /// </summary>
+    private static async Task<bool> AdoptsAsync(DbConnection connection, RelationalMigrationExecutor executor,
+        MigrationAttribute attribute, IReadOnlyList<MigrationOperation> operations, CancellationToken cancellationToken)
+    {
+        // Every table the baseline touches, an index's included: a baseline of indexes alone is adopted when their
+        // tables exist, rather than run against them.
+        var tables = operations
+            .Select(operation => executor.TableOf(operation.EntityType))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (tables.Count == 0)
+        {
+            return false;
+        }
+
+        var existing = await executor.ExistingTablesAsync(connection, cancellationToken).ConfigureAwait(false);
+        var found = tables.Where(existing.Contains).ToList();
+        if (found.Count == tables.Count)
+        {
+            return true;
+        }
+
+        if (found.Count == 0)
+        {
+            return false;
+        }
+
+        throw new InvalidOperationException(
+            $"The baseline migration '{attribute.Id}' finds only part of its schema: {string.Join(", ", found)} " +
+            $"{(found.Count == 1 ? "exists" : "exist")}, and {string.Join(", ", tables.Except(found))} " +
+            $"{(tables.Count - found.Count == 1 ? "does" : "do")} not. A baseline is adopted when all of its tables exist, " +
+            "and applied when none does: bring the database to one of the two, or move what is missing to a migration after it.");
+    }
+
+    /// <summary>
+    ///     Takes the run's named lock for the connection's session, waiting for another run to release it. <c>false</c>
+    ///     when the dialect has no named locks (the run then goes unguarded, as it always did there).
+    /// </summary>
+    private static async Task<bool> LockAsync(DbConnection connection, SqlDialect dialect, CancellationToken cancellationToken)
+    {
+        if (dialect.NamedLocks is not { } mechanism)
+        {
+            return false;
+        }
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var answer = await ScalarAsync(connection, dialect,
+                mechanism.Acquire(LockName, inTransaction: false, mechanism.WaitsOnServer ? LockSlice : TimeSpan.Zero),
+                cancellationToken).ConfigureAwait(false);
+            if (mechanism.Acquired(answer, LockName))
+            {
+                return true;
+            }
+
+            // An attempt that did not wait out its slice on the server (one that polls, or MySQL's GET_LOCK, which
+            // waits whole seconds and so not at all for half of one) waits the rest here, rather than ask again at once.
+            var rest = LockSlice - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            if (rest > TimeSpan.Zero)
+            {
+                await Task.Delay(rest, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Releases the run's lock. A failure is not reported over the run's own outcome: it means the session is gone,
+    ///     and the server released the lock with it.
+    /// </summary>
+    private static async Task UnlockAsync(DbConnection connection, SqlDialect dialect)
+    {
+        try
+        {
+            await ScalarAsync(connection, dialect, dialect.NamedLocks!.Release(LockName, inTransaction: false),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (DbException)
+        {
+        }
+    }
+
+    private static async Task<object?> ScalarAsync(DbConnection connection, SqlDialect dialect, SqlLockStatement statement,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = statement.Sql;
+        for (var index = 0; index < statement.Parameters.Count; index++)
+        {
+            var value = dialect.BindValue(statement.Parameters[index]);
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "p" + index;
+            parameter.Value = value ?? DBNull.Value;
+            dialect.ConfigureParameter(parameter, value);
+            command.Parameters.Add(parameter);
+        }
+
+        var answer = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return answer is DBNull ? null : answer;
     }
 }

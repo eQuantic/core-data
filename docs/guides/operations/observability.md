@@ -116,3 +116,21 @@ grew a residual) into failing tests instead of production incidents.
 `options.WithTag("catalog-page")` stamps the query — the tag lands where the store shows it (an
 SQL comment, trace tags), connecting a slow statement in the store's own tooling back to the call
 site that issued it.
+
+## Health checks
+
+On the relational engines, `AddRelationalDatabase` adds a health check over the database the
+service collection registered: a connection from the data source the engine already holds (no
+connection string given twice) and a trivial query.
+
+```csharp
+builder.Services.AddPostgreSqlDatabase(connectionString, model => model.Entity<Order>(_ => { }));
+builder.Services.AddHealthChecks().AddRelationalDatabase(tags: ["ready"]);
+
+app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });
+```
+
+It reports healthy when the database answers, and the registration's failure status (unhealthy by
+default), carrying the exception, when it cannot be reached or does not answer within the check's
+`timeout`. The same call serves PostgreSQL, SQL Server, MySQL and MariaDB. Its name in the report is
+`database` unless you give another.

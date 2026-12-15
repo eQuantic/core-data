@@ -116,6 +116,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     public async Task<long> CountAsync(QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default)
     {
         ReadShapes.RefuseRowWindow(options, "CountAsync");
+        ReadShapes.RefuseRowLocks(options, "CountAsync");
         var plan = GatedPlan(options, null);
         if (plan.Residual.Count == 0)
         {
@@ -143,6 +144,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     public async Task<bool> AllAsync(Expression<Func<TEntity, bool>> predicate, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default)
     {
         ReadShapes.RefuseRowWindow(options, "AllAsync");
+        ReadShapes.RefuseRowLocks(options, "AllAsync");
         return (await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false)).All(predicate.Compile());
     }
 
@@ -260,6 +262,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         bool arithmetic)
     {
         ReadShapes.RefuseRowWindow(options, "an aggregate");
+        ReadShapes.RefuseRowLocks(options, "an aggregate");
         var column = SumColumn(selector);
         if (arithmetic && LabelEnumOf(column) is { } labels)
         {
@@ -313,6 +316,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         }
 
         ReadShapes.RefuseRowWindow(options, "GroupByAsync");
+        ReadShapes.RefuseRowLocks(options, "GroupByAsync");
 
         // Interpret first so the contract is uniform: only server-side aggregate shapes are accepted on every path.
         var group = GroupInterpreter.Interpret(NotNull(keySelector), NotNull(resultSelector));
@@ -647,6 +651,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     {
         NotNull(selector);
         ReadShapes.RefuseForDistinct(options);
+        ReadShapes.RefuseRowLocks(options, "a distinct read");
         var members = MapColumns(selector) ?? throw new NotSupportedException(DistinctMembersOnly);
         var plan = GatedPlan(options, filter);
 
@@ -1025,8 +1030,18 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         bool orderByKeyWhenUnsorted, int? limit, int? offset, List<object?>? parameters = null,
         IReadOnlyList<string>? extraColumns = null)
     {
+        // A locking read holds its rows until the explicit transaction ends; without one, the lock would end with the
+        // statement and claim nothing.
+        var locking = options is { LocksRows: true };
+        if (locking && !UnitOfWork.InExplicitTransaction)
+        {
+            throw new InvalidOperationException(
+                "A read with ForUpdate locks its rows until the transaction ends: begin one with BeginTransactionAsync first.");
+        }
+
         var sql = $"SELECT {string.Join(", ", selected.Select(column => _dialect.Quote(column.Name)).Concat(extraColumns ?? []))}"
-                  + $" FROM {_dialect.Quote(_configuration.TableName)}";
+                  + $" FROM {_dialect.Quote(_configuration.TableName)}"
+                  + (locking ? _dialect.RowLockTableHint(options!.SkipsLockedRows) : string.Empty);
         if (where.Length > 0)
         {
             sql += $" WHERE {where}";
@@ -1035,9 +1050,10 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         // A dialect whose paging syntax demands an ORDER BY (OFFSET/FETCH) gets a deterministic key order.
         sql += OrderBy(options, orderByKeyWhenUnsorted || ((limit is not null || offset is not null) && _dialect.RequiresOrderByForLimit));
 
+        var lockClause = locking ? _dialect.RowLockClause(options!.SkipsLockedRows) : string.Empty;
         if (parameters is null)
         {
-            return sql;
+            return sql + lockClause;
         }
 
         if (limit is not null)
@@ -1060,7 +1076,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             sql += " " + _dialect.OffsetClause("@p" + (parameters.Count - 1));
         }
 
-        return sql;
+        return sql + lockClause;
     }
 
     private string OrderBy(QueryOptions<TEntity>? options, bool orderByKeyWhenUnsorted)
@@ -1087,6 +1103,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         CancellationToken cancellationToken, Func<List<TEntity>, TSum> clientSum)
     {
         ReadShapes.RefuseRowWindow(options, "SumAsync");
+        ReadShapes.RefuseRowLocks(options, "SumAsync");
         var column = SumColumn(selector);
         if (LabelEnumOf(column) is { } labels)
         {

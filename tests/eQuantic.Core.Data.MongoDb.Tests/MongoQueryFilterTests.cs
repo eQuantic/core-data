@@ -15,6 +15,15 @@ public sealed class MongoQueryFilterTests : MongoIntegrationTest
         NewDatabase(services => services.AddSingleton(new QueryFilters().For<Product>(p => p.Category == "X")));
 
     [Test]
+    public void A_read_that_asks_for_row_locks_is_refused()
+    {
+        using var db = FilteredDatabase();
+
+        Assert.That(() => AsyncRepo(db).GetAllAsync(new QueryOptions<Product>().ForUpdate(skipLocked: true)),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contain("MongoDB has no row locks"));
+    }
+
+    [Test]
     public async Task Global_filter_scopes_every_read_and_ignoring_opts_out()
     {
         using var db = FilteredDatabase();
