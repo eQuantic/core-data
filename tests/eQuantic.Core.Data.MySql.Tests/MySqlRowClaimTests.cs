@@ -32,5 +32,9 @@ public sealed class MySqlRowClaimTests : MySqlIntegrationTest
     public Task A_claim_against_held_rows_returns_none_at_once() => RowClaimScenarios.AClaimAgainstHeldRowsReturnsNoneAtOnce(NewScope);
 
     [Test]
+    public Task A_row_lock_on_a_read_that_returns_no_rows_is_refused() =>
+        RowClaimScenarios.ARowLockOnAReadThatReturnsNoRowsIsRefused(NewScope);
+
+    [Test]
     public Task A_locking_read_outside_a_transaction_is_refused() => RowClaimScenarios.ALockingReadOutsideATransactionIsRefused(NewScope);
 }

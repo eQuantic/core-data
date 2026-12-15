@@ -116,6 +116,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     public async Task<long> CountAsync(QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default)
     {
         ReadShapes.RefuseRowWindow(options, "CountAsync");
+        ReadShapes.RefuseRowLocks(options, "CountAsync");
         var plan = GatedPlan(options, null);
         if (plan.Residual.Count == 0)
         {
@@ -143,6 +144,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     public async Task<bool> AllAsync(Expression<Func<TEntity, bool>> predicate, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default)
     {
         ReadShapes.RefuseRowWindow(options, "AllAsync");
+        ReadShapes.RefuseRowLocks(options, "AllAsync");
         return (await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false)).All(predicate.Compile());
     }
 
@@ -260,6 +262,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         bool arithmetic)
     {
         ReadShapes.RefuseRowWindow(options, "an aggregate");
+        ReadShapes.RefuseRowLocks(options, "an aggregate");
         var column = SumColumn(selector);
         if (arithmetic && LabelEnumOf(column) is { } labels)
         {
@@ -313,6 +316,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         }
 
         ReadShapes.RefuseRowWindow(options, "GroupByAsync");
+        ReadShapes.RefuseRowLocks(options, "GroupByAsync");
 
         // Interpret first so the contract is uniform: only server-side aggregate shapes are accepted on every path.
         var group = GroupInterpreter.Interpret(NotNull(keySelector), NotNull(resultSelector));
@@ -647,6 +651,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     {
         NotNull(selector);
         ReadShapes.RefuseForDistinct(options);
+        ReadShapes.RefuseRowLocks(options, "a distinct read");
         var members = MapColumns(selector) ?? throw new NotSupportedException(DistinctMembersOnly);
         var plan = GatedPlan(options, filter);
 
@@ -1098,6 +1103,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         CancellationToken cancellationToken, Func<List<TEntity>, TSum> clientSum)
     {
         ReadShapes.RefuseRowWindow(options, "SumAsync");
+        ReadShapes.RefuseRowLocks(options, "SumAsync");
         var column = SumColumn(selector);
         if (LabelEnumOf(column) is { } labels)
         {

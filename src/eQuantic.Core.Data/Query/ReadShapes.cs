@@ -39,6 +39,23 @@ public static class ReadShapes
         }
     }
 
+    /// <summary>
+    ///     Refuses a row lock (<c>ForUpdate</c>) on a read that returns no rows to lock: a count, an aggregate, a
+    ///     grouping or a distinct read. Without it, the read would run and lock nothing.
+    /// </summary>
+    /// <typeparam name="TEntity">The entity type.</typeparam>
+    /// <param name="options">The read's options.</param>
+    /// <param name="read">The read, for the message.</param>
+    public static void RefuseRowLocks<TEntity>(QueryOptions<TEntity>? options, string read) where TEntity : class
+    {
+        if (options is { LocksRows: true })
+        {
+            throw new NotSupportedException(
+                $"ForUpdate locks the rows a read returns, and {read} returns none, so it would lock nothing. Claim the " +
+                "rows with a locking read (GetAllAsync with ForUpdate) inside the transaction instead.");
+        }
+    }
+
     /// <summary>Refuses what a distinct read cannot honour: an order, a skip or a limit.</summary>
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <param name="options">The read's options.</param>
