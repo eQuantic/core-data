@@ -22,6 +22,9 @@ public class SqlServerDialect : SqlDialect
     public override string System => "mssql";
 
     /// <inheritdoc />
+    public override bool TransactionalDdl => true;
+
+    /// <inheritdoc />
     public override SqlNamedLocks NamedLocks => SqlServerNamedLocks.Instance;
 
     /// <inheritdoc />

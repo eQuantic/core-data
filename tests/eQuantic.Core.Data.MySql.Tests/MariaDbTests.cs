@@ -55,9 +55,43 @@ public sealed class MariaDbTests
         }
     }
 
+    /// <summary>The databases the migration-run scenarios created, each a provider of its own.</summary>
+    private readonly List<ServiceProvider> _runDatabases = [];
+
+    /// <summary>
+    ///     A fresh database on the fixture's server, with no migration run and the scenarios' entities in its model: the
+    ///     migration-run scenarios need one each, where the rest of the fixture shares one schema.
+    /// </summary>
+    private async Task<Func<IServiceScope>> NewRunDatabaseAsync()
+    {
+        var name = "runs_" + Guid.NewGuid().ToString("N");
+        var builder = new MySqlConnector.MySqlConnectionStringBuilder(_container!.GetConnectionString()) { UserID = "root" };
+        await using (var connection = new MySqlConnector.MySqlConnection(builder.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"CREATE DATABASE {name}";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        builder.Database = name;
+        var services = new ServiceCollection();
+        services.AddMariaDbDatabase(builder.ConnectionString, _ => { });
+        MigrationRunScenarios.Register(services);
+        services.AddMySqlMigrations(typeof(MariaDbTests).Assembly);
+        var provider = services.BuildServiceProvider();
+        _runDatabases.Add(provider);
+        return provider.CreateScope;
+    }
+
     [OneTimeTearDown]
     public async Task StopAsync()
     {
+        foreach (var provider in _runDatabases)
+        {
+            await provider.DisposeAsync();
+        }
+
         _scope?.Dispose();
         _provider?.Dispose();
         if (_container is not null)
@@ -106,6 +140,30 @@ public sealed class MariaDbTests
 
     [Test]
     public Task A_row_claim_against_held_rows_returns_none_at_once() => RowClaimScenarios.AClaimAgainstHeldRowsReturnsNoneAtOnce(NewScope);
+
+    [Test]
+    public async Task A_baseline_adopts_tables_that_exist() =>
+        await MigrationRunScenarios.ABaselineAdoptsTablesThatExist(await NewRunDatabaseAsync());
+
+    [Test]
+    public async Task A_baseline_runs_where_no_table_exists() =>
+        await MigrationRunScenarios.ABaselineRunsWhereNoTableExists(await NewRunDatabaseAsync());
+
+    [Test]
+    public async Task A_baseline_finding_part_of_its_schema_is_refused() =>
+        await MigrationRunScenarios.ABaselineFindingPartOfItsSchemaIsRefused(await NewRunDatabaseAsync());
+
+    [Test]
+    public async Task A_baseline_that_changes_data_is_refused() =>
+        await MigrationRunScenarios.ABaselineThatChangesDataIsRefused(await NewRunDatabaseAsync());
+
+    [Test]
+    public async Task A_failing_migration_leaves_its_ddl_on_mariadb() =>
+        await MigrationRunScenarios.AFailingMigrationLeavesNothingWhereDdlIsTransactional(await NewRunDatabaseAsync());
+
+    [Test]
+    public async Task Two_migration_runners_started_together_apply_each_migration_once() =>
+        await MigrationRunScenarios.TwoRunnersStartedTogetherApplyEachMigrationOnce(await NewRunDatabaseAsync());
 
     [Test]
     public Task An_upsert_on_a_compound_unique_key_applies_the_update_and_keeps_the_first_key() =>

@@ -31,7 +31,7 @@ public sealed class ProductsSetup : Migration
         .Run(async (context, ct) =>
         {
             // direct provider access when needed:
-            // context.AsRelational()... / context.AsMongo()... / context.AsCassandra().Session ...
+            // context.AsRelational().CreateCommand(sql) / context.AsMongo()... / context.AsCassandra().Session ...
         });
 }
 ```
@@ -53,7 +53,70 @@ is the AOT-safe one.
 
 The runner discovers migrations in the given assemblies, orders them by timestamp, applies each
 **once** and records it in the history (a `_migrations` table/collection/container per store).
-Re-running is a no-op; multiple services racing on startup are guarded by the history write.
+Re-running is a no-op.
+
+### Several instances starting together
+
+On the relational engines the runner holds a named lock (the engine's own: an advisory lock on
+PostgreSQL, `sp_getapplock` on SQL Server, `GET_LOCK` on MySQL and MariaDB) from before it reads the
+history until its last migration is recorded. Instances that start together queue on it: the first
+applies what is pending, and the others then find nothing left to apply. The lock belongs to the
+runner's connection, so an instance that dies mid-run releases it with its session. On MongoDB,
+Cosmos DB and Cassandra the history write is the only guard.
+
+### A migration commits as a whole
+
+PostgreSQL and SQL Server run DDL in a transaction, so there each migration runs in one: its steps
+and its record in the history commit together, and a migration that fails leaves none of its steps
+behind, to run again whole on the next start. MySQL and MariaDB commit DDL as it runs: a migration
+that fails there keeps the steps before the failure, and is not recorded.
+
+A `Run` step's SQL takes part in the transaction through the context:
+
+```csharp
+.Run(async (context, ct) =>
+{
+    await using var command = context.AsRelational().CreateCommand(
+        "UPDATE products SET slug = lower(name) WHERE slug IS NULL");
+    await command.ExecuteNonQueryAsync(ct);
+});
+```
+
+`CreateCommand` sets the migration's transaction on the command, which SQL Server requires: a
+command made with `Connection.CreateCommand()` and no `Transaction` is refused there. A statement
+that cannot run inside a transaction (PostgreSQL's `CREATE INDEX CONCURRENTLY`) does not belong in a
+migration on these engines.
+
+## Adopting a schema that exists: baselines
+
+A database another tool created (Entity Framework migrations, a DBA's scripts) already has its
+tables. To take it over, write a first migration that describes the schema as it stands, and mark
+it a baseline:
+
+```csharp
+[Migration("Initial schema", 2026, 12, 16, 0, 0, 0, Baseline = true)]
+public sealed class InitialSchema : Migration
+{
+    public override void Up(IMigrationBuilder migration) => migration
+        .For<Customer>(customer => customer.EnsureCollection().Index(x => x.Email, unique: true))
+        .For<Order>(order => order.EnsureCollection().Index(x => x.CustomerId));
+}
+```
+
+On the relational engines, before a pending baseline runs, the runner reads the catalogue:
+
+- every table it ensures exists: it is **recorded without running**, and no DDL reaches the
+  database (an index it declares and the database lacks is not created either);
+- none of them exists: it runs as any migration, so a new database gets the whole schema;
+- only some exist: the run stops with the names of both, and records nothing.
+
+The migrations after the baseline then apply as usual, on the adopted database as on a new one. A
+baseline holds only `EnsureCollection` and `Index`/`CompositeIndex` steps: one with any other step
+(an update, a rename, a `Run`) is refused before it runs, on every engine. On MongoDB, Cosmos DB and
+Cassandra, whose ensures create only what is missing, a baseline runs as any migration does.
+
+Adopting checks that the tables exist, not that their columns match the model: run the
+[drift check](tooling.md) against the adopted database to see that they do.
 
 ## `EnsureCollection()` — the model is the schema
 
