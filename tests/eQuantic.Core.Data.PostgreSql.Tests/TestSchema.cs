@@ -331,6 +331,7 @@ internal static class TestSchema
         .Entity<OrderLine>(entity => entity.Key(x => new { x.OrderId, x.LineNo }))
         .Enum<Channel>()
         .Entity<RunRecord>(_ => { })
+        .Entity<Schedule>(_ => { })
         .Entity<Receipt>(entity => entity
             .Key(x => x.Id, generated: true)
             .Generated(x => x.Number)

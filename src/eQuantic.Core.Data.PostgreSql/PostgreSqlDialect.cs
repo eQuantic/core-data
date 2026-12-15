@@ -436,6 +436,9 @@ public sealed class PostgreSqlDialect : SqlDialect
         // timestamptz holds an instant and Npgsql takes it only at offset zero: any other offset goes as the same
         // instant in UTC, which is what the column stores anyway.
         DateTimeOffset moment when moment.Offset != TimeSpan.Zero => moment.ToUniversalTime(),
+        // A list of them goes to a timestamptz[] the same way, element by element.
+        IEnumerable<DateTimeOffset> moments => moments.Select(each => each.ToUniversalTime()).ToArray(),
+        IEnumerable<DateTimeOffset?> moments => moments.Select(each => each?.ToUniversalTime()).ToArray(),
         // An enum stored as its labels goes as itself: the data source maps it to its PostgreSQL type and sends
         // the label. A JSON member goes as itself too, into a jsonb parameter (ConfigureParameter). The member a label
         // this version does not declare reads as ([UnknownLabel]) has no label, so it is refused here, in its own words,
