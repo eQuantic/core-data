@@ -41,6 +41,7 @@ public sealed class MariaDbTests
             // Contributed after the database this time: the appointments' table composes into its model all the same.
             services.AddRelationalModel(model => MomentSchema.Configure(model));
             services.AddRelationalModel(model => JsonTextSchema.Configure(model));
+            services.AddRelationalModel(model => RowClaimSchema.Configure(model));
             services.AddMySqlRepositories();
             services.AddMySqlMigrations(typeof(MariaDbTests).Assembly);
             _commands.Register(services);
@@ -99,6 +100,12 @@ public sealed class MariaDbTests
 
     [Test]
     public Task What_is_not_json_is_refused() => JsonTextScenarios.WhatIsNotJsonIsRefused(NewScope);
+
+    [Test]
+    public Task Two_row_claims_never_share_a_row() => RowClaimScenarios.TwoClaimsNeverShareARow(NewScope);
+
+    [Test]
+    public Task A_row_claim_against_held_rows_returns_none_at_once() => RowClaimScenarios.AClaimAgainstHeldRowsReturnsNoneAtOnce(NewScope);
 
     [Test]
     public Task An_upsert_on_a_compound_unique_key_applies_the_update_and_keeps_the_first_key() =>

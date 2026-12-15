@@ -112,6 +112,11 @@ public sealed class CosmosNativeTypesTests : CosmosIntegrationTest
 {
     private IAsyncRepository<RunRecord, string> Runs => Resolve<IAsyncRepository<RunRecord, string>>();
 
+    [Test]
+    public void A_read_that_asks_for_row_locks_is_refused() =>
+        Assert.That(() => Runs.GetAllAsync(new QueryOptions<RunRecord>().ForUpdate()),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contain("Cosmos DB has no row locks"));
+
     private async Task<JsonNode> Raw(string id) =>
         (await Database.GetContainer(CosmosTestServer.ContainerName).ReadItemAsync<JsonNode>(id, new PartitionKey(Partition))).Resource;
 

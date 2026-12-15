@@ -1025,8 +1025,18 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         bool orderByKeyWhenUnsorted, int? limit, int? offset, List<object?>? parameters = null,
         IReadOnlyList<string>? extraColumns = null)
     {
+        // A locking read holds its rows until the explicit transaction ends; without one, the lock would end with the
+        // statement and claim nothing.
+        var locking = options is { LocksRows: true };
+        if (locking && !UnitOfWork.InExplicitTransaction)
+        {
+            throw new InvalidOperationException(
+                "A read with ForUpdate locks its rows until the transaction ends: begin one with BeginTransactionAsync first.");
+        }
+
         var sql = $"SELECT {string.Join(", ", selected.Select(column => _dialect.Quote(column.Name)).Concat(extraColumns ?? []))}"
-                  + $" FROM {_dialect.Quote(_configuration.TableName)}";
+                  + $" FROM {_dialect.Quote(_configuration.TableName)}"
+                  + (locking ? _dialect.RowLockTableHint(options!.SkipsLockedRows) : string.Empty);
         if (where.Length > 0)
         {
             sql += $" WHERE {where}";
@@ -1035,9 +1045,10 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         // A dialect whose paging syntax demands an ORDER BY (OFFSET/FETCH) gets a deterministic key order.
         sql += OrderBy(options, orderByKeyWhenUnsorted || ((limit is not null || offset is not null) && _dialect.RequiresOrderByForLimit));
 
+        var lockClause = locking ? _dialect.RowLockClause(options!.SkipsLockedRows) : string.Empty;
         if (parameters is null)
         {
-            return sql;
+            return sql + lockClause;
         }
 
         if (limit is not null)
@@ -1060,7 +1071,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             sql += " " + _dialect.OffsetClause("@p" + (parameters.Count - 1));
         }
 
-        return sql;
+        return sql + lockClause;
     }
 
     private string OrderBy(QueryOptions<TEntity>? options, bool orderByKeyWhenUnsorted)

@@ -224,8 +224,43 @@ MySQL or MariaDB lock to the **whole server** — two databases on one server sh
   database without shared throughput it gets its own — create it yourself, partitioned by `/id`, to
   choose), and the `equantic_locks` table on Cassandra.
 
-## Out of scope
+## Row locks: claiming a batch
 
-Row-locking reads (`SELECT … FOR UPDATE`, `SKIP LOCKED`) are not named locks: Cosmos DB and
-Cassandra have no row locks to map them to. A lock on `item:<id>` serialises everyone who asks for
-`item:<id>`, and nothing else — a writer that does not ask is not stopped.
+A named lock serialises everyone who asks for the same name, and nothing else. When several
+workers drain one table (an outbox, a delivery ledger), each wants a batch of rows no other worker
+takes, and that is a row lock. On the relational engines a read can ask for one with
+`QueryOptions.ForUpdate`:
+
+```csharp
+await unitOfWork.BeginTransactionAsync();
+
+var batch = await jobs.GetAllAsync(new QueryOptions<Job>()
+    .Where(x => x.State == JobState.Queued)
+    .OrderBy(x => x.QueuedAt)
+    .Take(50)
+    .ForUpdate(skipLocked: true));
+
+foreach (var job in batch)
+{
+    job.State = JobState.Running;
+    await jobs.ModifyAsync(job);
+}
+
+await unitOfWork.CommitAsync();
+await unitOfWork.CommitTransactionAsync();
+```
+
+- `ForUpdate()` locks the rows the read returns until the transaction ends: another transaction's
+  locking read or write of them waits. `ForUpdate(skipLocked: true)` leaves out the rows another
+  transaction holds instead of waiting, so two workers never get the same row.
+- It is `FOR UPDATE [SKIP LOCKED]` after the paging on PostgreSQL, MySQL and MariaDB, and the
+  `UPDLOCK, ROWLOCK[, READPAST]` table hint on SQL Server.
+- It needs an explicit transaction: outside `BeginTransactionAsync` the lock would end with the
+  statement, so the read throws `InvalidOperationException` instead.
+- **Index what the claim filters and orders by.** MySQL and SQL Server lock every row a locking read
+  scans, not only the rows it returns: without an index serving the filter and the order, the first
+  claim scans, and holds, the whole table, and the next worker gets nothing. PostgreSQL locks only
+  the rows returned, but the index is what keeps the claim fast there too.
+- MongoDB, Cosmos DB and Cassandra have no row locks, and refuse the read with
+  `NotSupportedException` rather than run it without one: use a named lock or a compare-and-set
+  update (`UpdateManyAsync` with the state in its filter) there.
