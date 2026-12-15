@@ -62,7 +62,10 @@ PostgreSQL, `sp_getapplock` on SQL Server, `GET_LOCK` on MySQL and MariaDB) from
 history until its last migration is recorded. Instances that start together queue on it: the first
 applies what is pending, and the others then find nothing left to apply. The lock belongs to the
 runner's connection, so an instance that dies mid-run releases it with its session. On MongoDB,
-Cosmos DB and Cassandra the history write is the only guard.
+Cosmos DB and Cassandra the runner holds the store's named lock, a lease, the same way: an instance
+that dies mid-run keeps it until the lease runs out. There the lock comes from the unit of work, so it
+needs the repositories registered (`Add…Repositories()`); without them the history write is the only
+guard.
 
 ### A migration commits as a whole
 
