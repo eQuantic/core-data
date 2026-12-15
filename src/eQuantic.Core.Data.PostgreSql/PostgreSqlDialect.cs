@@ -362,6 +362,11 @@ public sealed class PostgreSqlDialect : SqlDialect
                 {
                     await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
                 }
+                else if (value is JsonText json)
+                {
+                    // Binary COPY writes each value in its column's format: JSON text goes as jsonb, never as text.
+                    await writer.WriteAsync(json.Value, NpgsqlTypes.NpgsqlDbType.Jsonb, cancellationToken).ConfigureAwait(false);
+                }
                 else
                 {
                     await writer.WriteAsync(value, cancellationToken).ConfigureAwait(false);

@@ -335,8 +335,11 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
 
         var set = string.Join(", ", operation.Sets.Select(assignment =>
         {
-            parameters.Add(_dialect.BindValue(assignment.Value));
-            return $"{_dialect.Quote(Column(configuration, assignment.Field.GetMemberName()).Name)} = @p{parameters.Count - 1}";
+            // As its stored form, as every other write binds it: through the column's converter, and as JSON for a
+            // JSON text column.
+            var column = Column(configuration, assignment.Field.GetMemberName());
+            parameters.Add(_dialect.BindValue(column.Store(assignment.Value)));
+            return $"{_dialect.Quote(column.Name)} = @p{parameters.Count - 1}";
         }));
 
         var where = SqlFilterRenderer.Render(_dialect, configuration, FilterInterpreter.Interpret(operation.Predicate), parameters);

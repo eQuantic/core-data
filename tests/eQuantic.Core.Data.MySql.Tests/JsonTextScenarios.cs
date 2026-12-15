@@ -3,6 +3,7 @@ using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.Relational;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Write;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace eQuantic.Core.Data.MySql.Tests;
@@ -96,6 +97,31 @@ internal static class JsonTextScenarios
         using (var scope = newScope())
         {
             Assert.That(SameJson((await Repo(scope).GetAsync(setting.Id))!.Payload, """{"state": "done"}"""), Is.True);
+        }
+    }
+
+    public static async Task AnUpsertAndABulkInsertWriteJson(Func<IServiceScope> newScope)
+    {
+        var upserted = new Setting { Name = "upserted", Payload = """{"via": "upsert"}""" };
+        var bulked = new Setting { Name = "bulked", Payload = """{"via": "bulk"}""" };
+        using (var scope = newScope())
+        {
+            var upserts = (IUpsertRepository<Setting, Guid>)Repo(scope);
+            await upserts.UpsertAsync(upserted);
+            upserted.Payload = """{"via": "upsert", "again": true}""";
+            await upserts.UpsertAsync(upserted);
+
+            var unitOfWork = (eQuantic.Core.Data.Relational.Repository.RelationalUnitOfWork)
+                scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+            Assert.That(await unitOfWork.BulkInsertAsync(new[] { bulked }), Is.EqualTo(1L));
+        }
+
+        using (var scope = newScope())
+        {
+            Assert.That(SameJson((await Repo(scope).GetAsync(upserted.Id))!.Payload, """{"via": "upsert", "again": true}"""),
+                Is.True, "an upsert inserts and then updates its JSON");
+            Assert.That(SameJson((await Repo(scope).GetAsync(bulked.Id))!.Payload, """{"via": "bulk"}"""), Is.True,
+                "a bulk insert writes JSON");
         }
     }
 

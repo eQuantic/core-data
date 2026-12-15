@@ -469,6 +469,8 @@ public abstract class SqlDialect
     {
         null => "NULL",
         string text => "'" + text.Replace("'", "''") + "'",
+        // A JSON text column's default: its text, as a literal every JSON column takes as JSON input.
+        JsonText json => TextLiteral(json.Value),
         bool flag => flag ? "TRUE" : "FALSE",
         Guid guid => $"'{guid}'",
         DateTime dateTime => $"'{dateTime:yyyy-MM-dd HH:mm:ss.fffffff}'",
