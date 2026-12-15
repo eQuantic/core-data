@@ -146,7 +146,8 @@ public static class MongoServiceCollectionExtensions
             sp.GetRequiredService<IMigrationExecutor>(),
             sp.GetRequiredService<IMigrationHistory>(),
             scanned,
-            sp.GetService(typeof(MigrationSource)) as MigrationSource));
+            sp.GetService(typeof(MigrationSource)) as MigrationSource,
+            sp.GetService<ILockingUnitOfWork>()));
 
         return services;
     }
@@ -171,7 +172,7 @@ public static class MongoServiceCollectionExtensions
         services.TryAddScoped<IMigrationHistory>(sp => new MongoMigrationHistory(sp.GetRequiredService<IMongoDatabase>()));
         services.TryAddScoped<IMigrationRunner>(sp => new MongoMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(),
-            [], sp.GetRequiredService<MigrationSource>()));
+            [], sp.GetRequiredService<MigrationSource>(), sp.GetService<ILockingUnitOfWork>()));
 
         return services;
     }
