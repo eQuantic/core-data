@@ -27,48 +27,33 @@ public static class PostgreSqlServiceCollectionExtensions
     /// <returns>The same service collection for chaining.</returns>
     public static IServiceCollection AddPostgreSqlDatabase(this IServiceCollection services, string connectionString,
         Action<RelationalModelBuilder> model, Action<SqlFunctionRegistry>? functions = null)
-    {
-        var dialect = new PostgreSqlDialect();
-        functions?.Invoke(dialect.Functions);
-        services.TryAddSingleton<SqlDialect>(dialect);
-
-        var builder = new RelationalModelBuilder(dialect);
-        model(builder);
-        services.TryAddSingleton(builder.Build());
-        // Describes the model for the tooling that compares one version of it against another.
-        services.TryAddSingleton<Data.Evolution.IModelSnapshotSource>(provider =>
-            new Relational.Evolution.RelationalModelSnapshotSource(
-                provider.GetRequiredService<RelationalModel>(), provider.GetRequiredService<SqlDialect>()));
-
-        // Reads the same tables as the database actually has them, so the model can be checked against reality.
-        services.TryAddSingleton<Data.Evolution.IDatabaseSnapshotSource>(provider =>
-            new Relational.Evolution.RelationalDatabaseSnapshotSource(
-                provider.GetRequiredService<RelationalModel>(), provider.GetRequiredService<SqlDialect>(),
-                provider.GetRequiredService<DbDataSource>()));
-
-        services.TryAddSingleton(_ =>
-        {
-            var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
-            if (!connectionString.Contains("Max Auto Prepare", StringComparison.OrdinalIgnoreCase))
+        => services.AddRelationalDatabase("PostgreSQL", connectionString, () => new PostgreSqlDialect(), model, functions,
+            static (registered, dialect, connection) =>
             {
-                dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 32;
-            }
+                registered.TryAddSingleton(provider =>
+                {
+                    // The model declares the enums stored as labels on the dialect: built first, so each is registered.
+                    provider.GetRequiredService<RelationalModel>();
 
-            // Serializes dictionary parameters into jsonb document columns.
-            dataSourceBuilder.EnableDynamicJson();
+                    var dataSourceBuilder = new NpgsqlDataSourceBuilder(connection);
+                    if (!connection.Contains("Max Auto Prepare", StringComparison.OrdinalIgnoreCase))
+                    {
+                        dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 32;
+                    }
 
-            // Each enum the model declared native travels as its PostgreSQL type, labels and all.
-            foreach (var native in dialect.NativeEnums)
-            {
-                native.Register(new NpgsqlNativeEnumRegistrar(dataSourceBuilder, native));
-            }
+                    // Serializes dictionary parameters into jsonb document columns.
+                    dataSourceBuilder.EnableDynamicJson();
 
-            return dataSourceBuilder.Build();
-        });
-        services.TryAddSingleton<DbDataSource>(sp => sp.GetRequiredService<NpgsqlDataSource>());
+                    // Each enum the model declared native travels as its PostgreSQL type, labels and all.
+                    foreach (var native in dialect.NativeEnums)
+                    {
+                        native.Register(new NpgsqlNativeEnumRegistrar(dataSourceBuilder, native));
+                    }
 
-        return services;
-    }
+                    return dataSourceBuilder.Build();
+                });
+                registered.TryAddSingleton<DbDataSource>(provider => provider.GetRequiredService<NpgsqlDataSource>());
+            });
 
     /// <summary>Registers the generic repositories over the <see cref="PostgreSqlDefaultUnitOfWork" />.</summary>
     /// <param name="services">The service collection.</param>
