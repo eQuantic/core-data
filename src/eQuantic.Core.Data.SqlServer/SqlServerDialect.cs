@@ -354,7 +354,7 @@ public class SqlServerDialect : SqlDialect
     /// </remarks>
     public override string? CheckConstraintSql(string quotedColumn, RelationalColumn column) =>
         base.CheckConstraintSql(quotedColumn, column)
-        ?? (column.Converter is null && IsDocumentColumn(column.StoredType)
+        ?? ((column.IsJsonText || (column.Converter is null && IsDocumentColumn(column.StoredType)))
             ? $"CHECK (ISJSON(CONCAT(N'[', {quotedColumn}, N']')) = 1)"
             : null);
 

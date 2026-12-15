@@ -119,6 +119,7 @@ public sealed class PostgreSqlTestDatabase : IDisposable
         var services = new ServiceCollection();
         // A module's own mappings, contributed before the database: the appointments' table composes into its model.
         services.AddRelationalModel(model => MomentSchema.Configure(model));
+        services.AddRelationalModel(model => JsonTextSchema.Configure(model));
         services.AddPostgreSqlDatabase(connectionString, model => TestSchema.Configure(ReadShapesSchema.Configure(model)));
         services.AddPostgreSqlRepositories();
         services.AddPostgreSqlMigrations(typeof(TestSchema).Assembly);

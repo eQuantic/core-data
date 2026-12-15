@@ -40,6 +40,7 @@ public sealed class MariaDbTests
             services.AddMariaDbDatabase(connectionString, model => TestSchema.ConfigureMariaDb(ReadShapesSchema.Configure(model)));
             // Contributed after the database this time: the appointments' table composes into its model all the same.
             services.AddRelationalModel(model => MomentSchema.Configure(model));
+            services.AddRelationalModel(model => JsonTextSchema.Configure(model));
             services.AddMySqlRepositories();
             services.AddMySqlMigrations(typeof(MariaDbTests).Assembly);
             _commands.Register(services);
@@ -86,6 +87,15 @@ public sealed class MariaDbTests
 
     [Test]
     public Task An_upsert_inserts_then_updates() => WriteOutcomeScenarios.UpsertInsertsThenUpdates(NewScope);
+
+    [Test]
+    public Task A_json_text_member_round_trips() => JsonTextScenarios.JsonTextRoundTrips(NewScope);
+
+    [Test]
+    public Task A_set_based_update_writes_json() => JsonTextScenarios.ASetBasedUpdateWritesJson(NewScope);
+
+    [Test]
+    public Task What_is_not_json_is_refused() => JsonTextScenarios.WhatIsNotJsonIsRefused(NewScope);
 
     [Test]
     public Task An_upsert_on_a_compound_unique_key_applies_the_update_and_keeps_the_first_key() =>
