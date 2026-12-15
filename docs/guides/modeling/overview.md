@@ -35,6 +35,29 @@ services.AddPostgreSqlDatabase(connectionString, model => model
         .Converts(x => x.Status, s => s.ToString(), v => Enum.Parse<OrderStatus>(v))));
 ```
 
+## A model from several modules
+
+On the relational engines, an application made of modules maps each module's tables where the module
+is registered. `AddRelationalModel` adds mappings to the database's model, before or after the
+database is registered, and every contribution composes into one model:
+
+```csharp
+// The billing module, wherever it is registered.
+services.AddRelationalModel(model => model
+    .Entity<Invoice>(entity => entity.Table("invoices")));
+
+// The application.
+services.AddPostgreSqlDatabase(connectionString, model => model
+    .Entity<SaleOrder>(entity => entity.Table("sale_orders")));
+```
+
+A second `AddPostgreSqlDatabase` (or `AddSqlServerDatabase`, `AddMySqlDatabase`,
+`AddMariaDbDatabase`) with the same engine and connection string adds its model too. One with another
+connection string or another engine throws, naming the database already there: a service collection
+holds one relational database. A model that cannot be built is refused when the contribution is
+made, or, for one made before the database, when the database is registered. That includes one
+entity type mapped twice, in one contribution or in two: map each type in one `Entity<T>(...)` call.
+
 ## Two rules that keep the system honest
 
 **Never a driver attribute.** Entities carry no `[BsonElement]`, no EF `[Column]`, no

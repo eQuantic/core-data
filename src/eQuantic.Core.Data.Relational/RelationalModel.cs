@@ -250,7 +250,16 @@ public sealed class RelationalModel
             : throw new InvalidOperationException(
                 $"No relational configuration is registered for '{entityType.Name}'. Register it with Entity<{entityType.Name}>(...).");
 
-    internal void Add(RelationalEntityConfiguration configuration) => _configurations[configuration.EntityType] = configuration;
+    internal void Add(RelationalEntityConfiguration configuration)
+    {
+        // One mapping per type: a second one used to replace the first without a word, which across modules means one
+        // module's mapping silently undoing another's.
+        if (!_configurations.TryAdd(configuration.EntityType, configuration))
+        {
+            throw new InvalidOperationException(
+                $"'{configuration.EntityType.Name}' is mapped more than once. Map each entity type in one Entity<{configuration.EntityType.Name}>(...) call.");
+        }
+    }
 
     /// <summary>
     ///     Describes every mapping decision the model made — what convention decided, what annotations and

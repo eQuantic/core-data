@@ -6,6 +6,7 @@ using eQuantic.Core.Data.Repository;
 using Microsoft.Extensions.DependencyInjection;
 using MySqlConnector;
 using Testcontainers.MySql;
+using eQuantic.Core.Data.Relational.Extensions;
 
 namespace eQuantic.Core.Data.MySql.Tests;
 
@@ -118,7 +119,7 @@ public sealed class Receipt : IEntity<long>
 
 internal static class TestSchema
 {
-    public static void Configure(RelationalModelBuilder builder) => MomentSchema.Configure(SchemaFidelitySchema.Configure(QueryPredicateSchema.Configure(WriteOutcomeSchema.Configure(builder))))
+    public static void Configure(RelationalModelBuilder builder) => SchemaFidelitySchema.Configure(QueryPredicateSchema.Configure(WriteOutcomeSchema.Configure(builder)))
         .Entity<SaleOrder>(entity => entity.Table("sale_orders"))
         .Entity<Ticket>(entity => entity.Key(x => x.Id, generated: true))
         .Enum<Channel>()
@@ -253,6 +254,8 @@ public sealed class MySqlTestDatabase : IDisposable
     public MySqlTestDatabase(string connectionString, Action<IServiceCollection>? configure)
     {
         var services = new ServiceCollection();
+        // A module's own mappings, contributed before the database: the appointments' table composes into its model.
+        services.AddRelationalModel(model => MomentSchema.Configure(model));
         services.AddMySqlDatabase(connectionString, model => TestSchema.Configure(ReadShapesSchema.Configure(model)));
         services.AddMySqlRepositories();
         services.AddMySqlMigrations(typeof(TestSchema).Assembly);
