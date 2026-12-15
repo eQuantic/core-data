@@ -6,6 +6,7 @@ using eQuantic.Core.Data.SqlServer.Repository;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.MsSql;
+using eQuantic.Core.Data.Relational.Extensions;
 
 namespace eQuantic.Core.Data.SqlServer.Tests;
 
@@ -118,7 +119,7 @@ public sealed class Receipt : IEntity<long>
 
 internal static class TestSchema
 {
-    public static void Configure(RelationalModelBuilder builder) => MomentSchema.Configure(SchemaFidelitySchema.Configure(QueryPredicateSchema.Configure(WriteOutcomeSchema.Configure(builder))))
+    public static void Configure(RelationalModelBuilder builder) => SchemaFidelitySchema.Configure(QueryPredicateSchema.Configure(WriteOutcomeSchema.Configure(builder)))
         .Entity<SaleOrder>(entity => entity.Table("sale_orders"))
         .Entity<Ticket>(entity => entity.Key(x => x.Id, generated: true))
         .Enum<Channel>()
@@ -255,6 +256,8 @@ public sealed class SqlServerTestDatabase : IDisposable
     public SqlServerTestDatabase(string connectionString, Action<IServiceCollection>? configure)
     {
         var services = new ServiceCollection();
+        // A module's own mappings, contributed before the database: the appointments' table composes into its model.
+        services.AddRelationalModel(model => MomentSchema.Configure(model));
         services.AddSqlServerDatabase(connectionString, model => TestSchema.Configure(ReadShapesSchema.Configure(model)));
         services.AddSqlServerRepositories();
         services.AddSqlServerMigrations(typeof(TestSchema).Assembly);

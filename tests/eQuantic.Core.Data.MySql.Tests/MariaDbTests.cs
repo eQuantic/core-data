@@ -5,6 +5,7 @@ using eQuantic.Core.Data.MySql.Repository;
 using eQuantic.Core.Data.Repository;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.MariaDb;
+using eQuantic.Core.Data.Relational.Extensions;
 
 namespace eQuantic.Core.Data.MySql.Tests;
 
@@ -37,6 +38,8 @@ public sealed class MariaDbTests
                 AllowLoadLocalInfile = true,
             }.ConnectionString;
             services.AddMariaDbDatabase(connectionString, model => TestSchema.ConfigureMariaDb(ReadShapesSchema.Configure(model)));
+            // Contributed after the database this time: the appointments' table composes into its model all the same.
+            services.AddRelationalModel(model => MomentSchema.Configure(model));
             services.AddMySqlRepositories();
             services.AddMySqlMigrations(typeof(MariaDbTests).Assembly);
             _commands.Register(services);

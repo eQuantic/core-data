@@ -5,6 +5,7 @@ using eQuantic.Core.Data.Repository;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Testcontainers.PostgreSql;
+using eQuantic.Core.Data.Relational.Extensions;
 
 namespace eQuantic.Core.Data.PostgreSql.Tests;
 
@@ -116,6 +117,8 @@ public sealed class PostgreSqlTestDatabase : IDisposable
     public PostgreSqlTestDatabase(string connectionString, Action<IServiceCollection>? configure)
     {
         var services = new ServiceCollection();
+        // A module's own mappings, contributed before the database: the appointments' table composes into its model.
+        services.AddRelationalModel(model => MomentSchema.Configure(model));
         services.AddPostgreSqlDatabase(connectionString, model => TestSchema.Configure(ReadShapesSchema.Configure(model)));
         services.AddPostgreSqlRepositories();
         services.AddPostgreSqlMigrations(typeof(TestSchema).Assembly);
