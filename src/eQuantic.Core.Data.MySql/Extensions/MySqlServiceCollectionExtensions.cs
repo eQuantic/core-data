@@ -23,30 +23,12 @@ public static class MySqlServiceCollectionExtensions
     /// <returns>The same service collection for chaining.</returns>
     public static IServiceCollection AddMySqlDatabase(this IServiceCollection services, string connectionString,
         Action<RelationalModelBuilder> model, Action<SqlFunctionRegistry>? functions = null)
-    {
-        var dialect = new MySqlDialect();
-        functions?.Invoke(dialect.Functions);
-        services.TryAddSingleton<SqlDialect>(dialect);
-
-        var builder = new RelationalModelBuilder(dialect);
-        model(builder);
-        services.TryAddSingleton(builder.Build());
-        // Describes the model for the tooling that compares one version of it against another.
-        services.TryAddSingleton<Data.Evolution.IModelSnapshotSource>(provider =>
-            new Relational.Evolution.RelationalModelSnapshotSource(
-                provider.GetRequiredService<RelationalModel>(), provider.GetRequiredService<SqlDialect>()));
-
-        // Reads the same tables as the database actually has them, so the model can be checked against reality.
-        services.TryAddSingleton<Data.Evolution.IDatabaseSnapshotSource>(provider =>
-            new Relational.Evolution.RelationalDatabaseSnapshotSource(
-                provider.GetRequiredService<RelationalModel>(), provider.GetRequiredService<SqlDialect>(),
-                provider.GetRequiredService<DbDataSource>()));
-
-        services.TryAddSingleton(_ => DataSource(connectionString));
-        services.TryAddSingleton<DbDataSource>(sp => sp.GetRequiredService<MySqlDataSource>());
-
-        return services;
-    }
+        => services.AddRelationalDatabase("MySQL", connectionString, () => new MySqlDialect(), model, functions,
+            static (registered, _, connection) =>
+            {
+                registered.TryAddSingleton(_ => DataSource(connection));
+                registered.TryAddSingleton<DbDataSource>(provider => provider.GetRequiredService<MySqlDataSource>());
+            });
 
     /// <summary>
     ///     Registers the pooled data source (singleton), the <b>MariaDB</b> dialect and the entity model. MariaDB
@@ -60,30 +42,12 @@ public static class MySqlServiceCollectionExtensions
     /// <returns>The same service collection for chaining.</returns>
     public static IServiceCollection AddMariaDbDatabase(this IServiceCollection services, string connectionString,
         Action<RelationalModelBuilder> model, Action<SqlFunctionRegistry>? functions = null)
-    {
-        var dialect = new MariaDbDialect();
-        functions?.Invoke(dialect.Functions);
-        services.TryAddSingleton<SqlDialect>(dialect);
-
-        var builder = new RelationalModelBuilder(dialect);
-        model(builder);
-        services.TryAddSingleton(builder.Build());
-        // Describes the model for the tooling that compares one version of it against another.
-        services.TryAddSingleton<Data.Evolution.IModelSnapshotSource>(provider =>
-            new Relational.Evolution.RelationalModelSnapshotSource(
-                provider.GetRequiredService<RelationalModel>(), provider.GetRequiredService<SqlDialect>()));
-
-        // Reads the same tables as the database actually has them, so the model can be checked against reality.
-        services.TryAddSingleton<Data.Evolution.IDatabaseSnapshotSource>(provider =>
-            new Relational.Evolution.RelationalDatabaseSnapshotSource(
-                provider.GetRequiredService<RelationalModel>(), provider.GetRequiredService<SqlDialect>(),
-                provider.GetRequiredService<DbDataSource>()));
-
-        services.TryAddSingleton(_ => DataSource(connectionString));
-        services.TryAddSingleton<DbDataSource>(sp => sp.GetRequiredService<MySqlDataSource>());
-
-        return services;
-    }
+        => services.AddRelationalDatabase("MariaDB", connectionString, () => new MariaDbDialect(), model, functions,
+            static (registered, _, connection) =>
+            {
+                registered.TryAddSingleton(_ => DataSource(connection));
+                registered.TryAddSingleton<DbDataSource>(provider => provider.GetRequiredService<MySqlDataSource>());
+            });
 
     /// <summary>Registers the generic repositories over the <see cref="MySqlDefaultUnitOfWork" />.</summary>
     /// <param name="services">The service collection.</param>
