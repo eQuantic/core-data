@@ -273,6 +273,28 @@ internal static class ConstraintScenarios
         Assert.That(await Repo<Review>(scope).CountAsync(), Is.Zero);
     }
 
+    public static async Task AFlushMovesAReferenceOffARowBeforeDeletingIt(Func<IServiceScope> newScope)
+    {
+        using var scope = newScope();
+        await CreateLibraryAsync(scope);
+        var leaving = new Patron { Name = "Edsger" };
+        var staying = new Patron { Name = "Barbara" };
+        var review = new Review { PatronId = leaving.Id };
+        await Repo<Patron>(scope).AddAsync(leaving);
+        await Repo<Patron>(scope).AddAsync(staying);
+        await Repo<Review>(scope).AddAsync(review);
+        await UnitOfWork(scope).CommitAsync();
+
+        // Staged delete first: the review moves to the other patron before the one it pointed at goes.
+        await Repo<Patron>(scope).RemoveAsync(leaving);
+        review.PatronId = staying.Id;
+        await Repo<Review>(scope).ModifyAsync(review);
+        await UnitOfWork(scope).CommitAsync();
+
+        Assert.That((await Repo<Review>(scope).GetAsync(review.Id))!.PatronId, Is.EqualTo(staying.Id));
+        Assert.That(await Repo<Patron>(scope).CountAsync(), Is.EqualTo(1));
+    }
+
     public static async Task ACheckRefusesAWriteThatBreaksIt(Func<IServiceScope> newScope)
     {
         using var scope = newScope();

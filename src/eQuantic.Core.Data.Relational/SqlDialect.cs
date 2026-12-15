@@ -424,6 +424,12 @@ public abstract class SqlDialect
     public virtual string? UpdateReturningSql(string quotedTable, string set, string where, IReadOnlyList<string> returning) => null;
 
     /// <summary>
+    ///     The longest identifier the engine keeps whole (PostgreSQL truncates past 63 characters, MySQL refuses past 64).
+    ///     The model refuses a constraint name longer than this when it is built.
+    /// </summary>
+    public virtual int MaxIdentifierLength => int.MaxValue;
+
+    /// <summary>
     ///     Whether DDL takes part in a transaction (PostgreSQL, SQL Server): the migration runner then applies each
     ///     migration and records it in one, so a migration that fails leaves none of its steps applied. <c>false</c> where
     ///     DDL commits implicitly (MySQL, MariaDB), and each step takes effect as it runs.

@@ -182,6 +182,10 @@ public sealed class MariaDbTests
         await ConstraintScenarios.AFlushDeletesDependentsBeforeTheirPrincipal(await NewDatabaseAsync(ConstraintScenarios.Register));
 
     [Test]
+    public async Task A_flush_moves_a_reference_off_a_row_before_deleting_it() =>
+        await ConstraintScenarios.AFlushMovesAReferenceOffARowBeforeDeletingIt(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
     public async Task A_check_refuses_a_write_that_breaks_it() =>
         await ConstraintScenarios.ACheckRefusesAWriteThatBreaksIt(await NewDatabaseAsync(ConstraintScenarios.Register));
 

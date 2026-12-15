@@ -21,6 +21,9 @@ public class MySqlDialect : SqlDialect
     public override bool WritesReadTheirOwnTable => false;
 
     /// <inheritdoc />
+    public override int MaxIdentifierLength => 64;
+
+    /// <inheritdoc />
     public override string System => "mysql";
 
     /// <inheritdoc />

@@ -95,6 +95,11 @@ public sealed class MigrationBuilder : IMigrationBuilder
                     nameof(options));
             }
 
+            if (optionBuilder.ExpireAfter is not null)
+            {
+                throw new ArgumentException("A TTL index expires documents by one date key; it cannot be composite.", nameof(options));
+            }
+
             ops.Add(new EnsureIndexOperation(typeof(TEntity), keyBuilder.Keys)
             {
                 Unique = optionBuilder.IsUnique,

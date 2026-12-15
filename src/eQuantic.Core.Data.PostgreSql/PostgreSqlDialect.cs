@@ -19,6 +19,9 @@ public sealed class PostgreSqlDialect : SqlDialect
         Functions.Map("get_Item", (column, arguments) => $"{column} ->> {arguments[0]}");
 
     /// <inheritdoc />
+    public override int MaxIdentifierLength => 63;
+
+    /// <inheritdoc />
     public override string System => "postgresql";
 
     /// <inheritdoc />
@@ -207,7 +210,7 @@ public sealed class PostgreSqlDialect : SqlDialect
         FROM pg_attribute a
         JOIN pg_class c ON c.oid = a.attrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = current_schema() AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+        WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
         """;
 
     /// <inheritdoc />
@@ -312,6 +315,13 @@ public sealed class PostgreSqlDialect : SqlDialect
             if (unique)
             {
                 throw new NotSupportedException("PostgreSQL GIN indexes cannot enforce uniqueness.");
+            }
+
+            if (columns.Contains(','))
+            {
+                throw new NotSupportedException(
+                    "A PostgreSQL GIN index here covers one jsonb or array column; a composite GIN over scalar columns needs the " +
+                    "btree_gin extension and its operator classes, which a migration declares with Run(...).");
             }
 
             return $"CREATE INDEX IF NOT EXISTS {quotedName} ON {quotedTable} USING GIN ({columns})"

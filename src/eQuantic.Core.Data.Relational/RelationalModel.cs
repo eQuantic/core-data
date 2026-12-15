@@ -475,6 +475,14 @@ public sealed class RelationalModelBuilder
                         $"as {principal.Key.StoredType.Name}: a foreign key holds the key it references.");
                 }
 
+                var name = configuration.ForeignKeyName(foreignKey, principal);
+                if (name.Length > _dialect.MaxIdentifierLength)
+                {
+                    throw new InvalidOperationException(
+                        $"{where} is named '{name}', longer than the {_dialect.MaxIdentifierLength} characters {_dialect.System} keeps: " +
+                        "give it a shorter name with ForeignKey<T>(member, onDelete, name).");
+                }
+
                 if (foreignKey.OnDelete == OnDelete.SetNull && (foreignKey.Column.IsRequired || configuration.Keys.Contains(foreignKey.Column)))
                 {
                     throw new InvalidOperationException(
@@ -484,6 +492,12 @@ public sealed class RelationalModelBuilder
 
             foreach (var check in configuration.Checks)
             {
+                if (check.Name.Length > _dialect.MaxIdentifierLength)
+                {
+                    throw new InvalidOperationException(
+                        $"The check constraint '{check.Name}' is longer than the {_dialect.MaxIdentifierLength} characters {_dialect.System} keeps.");
+                }
+
                 try
                 {
                     SqlFilterRenderer.RenderInlined(_dialect, configuration, Query.FilterInterpreter.Interpret(check.Predicate));

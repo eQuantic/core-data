@@ -19,6 +19,9 @@ public class SqlServerDialect : SqlDialect
             .Map("Day", (column, _) => $"DAY({column})");
 
     /// <inheritdoc />
+    public override int MaxIdentifierLength => 128;
+
+    /// <inheritdoc />
     public override string System => "mssql";
 
     /// <inheritdoc />
