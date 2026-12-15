@@ -151,6 +151,9 @@ public class MySqlDialect : SqlDialect
     public override object? BindValue(object? value) => value switch
     {
         Enum enumValue when NativeEnumOf(enumValue.GetType()) is null => Convert.ToInt32(enumValue),
+        // datetime holds no zone: a DateTimeOffset is stored as its instant in UTC, whatever offset it was written
+        // with, and reads back as that instant (RelationalMaterializer).
+        DateTimeOffset moment => moment.UtcDateTime,
         _ => base.BindValue(value),
     };
 
