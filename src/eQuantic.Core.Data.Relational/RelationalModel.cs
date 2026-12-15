@@ -43,6 +43,15 @@ public sealed record RelationalDateStorage(bool WithoutZone, int Precision)
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public readonly record struct ZonelessDate(DateTime Value);
 
+/// <summary>
+///     The text of a <c>string</c> member stored as JSON (<c>Json(...)</c>), bound for its JSON column: the dialect binds
+///     <see cref="Value" /> as the store's JSON type (PostgreSQL's <c>jsonb</c>), where a plain string would bind as text.
+///     Part of the provider SPI; application code never sees it.
+/// </summary>
+/// <param name="Value">The JSON text.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+public readonly record struct JsonText(string Value);
+
 /// <summary>A declared navigation: the member, the foreign-key member and which side holds it.</summary>
 /// <param name="Member">The navigation property name.</param>
 /// <param name="ForeignKey">The foreign-key member: on <b>this</b> entity for a reference, on the <b>element</b> for a collection.</param>
@@ -115,6 +124,12 @@ public sealed record RelationalColumn(PropertyInfo Property, string Name, Relati
     /// </summary>
     public RelationalDateStorage? DateStorage { get; init; }
 
+    /// <summary>
+    ///     Whether the column is a <c>string</c> member stored as JSON, from <c>Json(...)</c>: the dialect gives it the
+    ///     store's JSON type, and its values bind as <see cref="JsonText" />.
+    /// </summary>
+    public bool IsJsonText { get; init; }
+
     /// <summary>Reads the member from an entity as its <b>stored</b> value.</summary>
     public object? Read(object entity)
     {
@@ -127,11 +142,16 @@ public sealed record RelationalColumn(PropertyInfo Property, string Name, Relati
         }
 
         var value = _accessor is not null ? _accessor.Get(entity, Property.Name) : Property.GetValue(entity);
-        return Converter is null ? value : Converter.ToStored(value);
+        return Store(value);
     }
 
     /// <summary>Converts a value that is about to bind against this column into its stored form.</summary>
-    public object? Store(object? value) => Converter is null ? value : Converter.ToStored(value);
+    public object? Store(object? value)
+    {
+        var stored = Converter is null ? value : Converter.ToStored(value);
+        // A JSON text column binds its text as JSON, an entity write, a set-based update and a filter value alike.
+        return IsJsonText && stored is string json ? new JsonText(json) : stored;
+    }
 }
 
 /// <summary>A search-indexed text column: the migration materializes an index serving <c>LIKE</c> where the dialect can.</summary>
@@ -303,6 +323,8 @@ public sealed class RelationalModel
                 var converted = column.DateStorage is { } dates
                     ? (dates.WithoutZone ? " without zone, UTC" : " UTC") +
                       (dates.Precision >= 0 ? $", {dates.Precision} fractional digits" : string.Empty)
+                    : column.IsJsonText
+                        ? " JSON text"
                     : column.Converter is not null
                         ? $" (converted from {column.Property.PropertyType.Name})"
                         : string.Empty;
@@ -402,6 +424,7 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
     private readonly Dictionary<string, (Modeling.StoreValue Value, string? Sql)> _generated = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _required = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RelationalDateStorage> _dates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _json = new(StringComparer.OrdinalIgnoreCase);
     private List<string>? _keyMembers;
     private string? _table;
     private string? _keyMember;
@@ -581,6 +604,21 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
         bool withoutZone, int precision = -1)
     {
         _dates[selector.GetMemberName()] = new RelationalDateStorage(withoutZone, precision);
+        return this;
+    }
+
+    /// <summary>
+    ///     Stores a <c>string</c> member that holds serialized JSON in the store's JSON column: <c>jsonb</c> on PostgreSQL,
+    ///     <c>JSON</c> on MySQL and MariaDB, <c>nvarchar(max)</c> held to JSON by an <c>ISJSON</c> check on SQL Server. The
+    ///     store refuses a value that is not JSON, and reads it back as its own rendering of it (PostgreSQL and MySQL
+    ///     normalize whitespace and key order), equal as JSON. A member that is not a <c>string</c> is refused when the
+    ///     model is built.
+    /// </summary>
+    /// <typeparam name="TMember">The member type, <c>string</c>.</typeparam>
+    /// <param name="selector">The member selector.</param>
+    public RelationalEntityBuilder<TEntity> Json<TMember>(Expression<Func<TEntity, TMember>> selector)
+    {
+        _json.Add(selector.GetMemberName());
         return this;
     }
 
@@ -787,6 +825,27 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
             }
         }
 
+        // A JSON text declaration applies to a string member, which holds the JSON's text, and to nothing else: a JSON
+        // document member (JsonNode and its kin) is stored as JSON already.
+        foreach (var member in _json)
+        {
+            var property = typeof(TEntity).GetProperty(member, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)
+                           ?? throw new InvalidOperationException(
+                               $"Entity '{typeof(TEntity).Name}' has no member '{member}' to store as JSON.");
+            if (property.PropertyType != typeof(string))
+            {
+                throw new InvalidOperationException(
+                    $"'{typeof(TEntity).Name}.{property.Name}' is declared stored as JSON, which a string member holding " +
+                    $"JSON text is; it is a {property.PropertyType.Name}.");
+            }
+
+            if (_converters.ContainsKey(property.Name))
+            {
+                throw new InvalidOperationException(
+                    $"'{typeof(TEntity).Name}.{property.Name}' declares both JSON storage and its own converter; declare one of them.");
+            }
+        }
+
         // Scalar members (and collections of scalars, for stores with array columns) map to columns; entity
         // references and entity collections are navigations — loaded through Include, never selected.
         var columns = typeof(TEntity)
@@ -805,6 +864,7 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
                 {
                     IsRequired = _required.Contains(property.Name),
                     DateStorage = dates,
+                    IsJsonText = _json.Contains(property.Name),
                     Length = facet.Length,
                     Precision = facet.Precision,
                     Scale = facet.Scale,

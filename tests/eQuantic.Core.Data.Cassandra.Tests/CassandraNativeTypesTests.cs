@@ -151,6 +151,15 @@ public sealed class CassandraNativeTypesTests : CassandraIntegrationTest
 
     private static IAsyncRepository<RunRecord, Guid> Runs(CassandraTestDatabase db) => db.Resolve<IAsyncRepository<RunRecord, Guid>>();
 
+    [Test]
+    public async Task A_read_that_asks_for_row_locks_is_refused()
+    {
+        using var db = await NativeTypesDatabaseAsync();
+
+        Assert.That(() => Runs(db).GetAllAsync(new QueryOptions<RunRecord>().ForUpdate(skipLocked: true)),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contain("Cassandra has no row locks"));
+    }
+
     private static async Task<Row> Raw(CassandraTestDatabase db, string columns, Guid id) =>
         (await db.Session.ExecuteAsync(new SimpleStatement($"SELECT {columns} FROM run_record WHERE id = ?", id))).First();
 

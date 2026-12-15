@@ -96,6 +96,16 @@ public class QueryOptions<TEntity>
     public bool IgnoreQueryFilters { get; private set; }
 
     /// <summary>
+    /// Gets a value indicating whether the read locks the rows it returns until the transaction ends (<see cref="ForUpdate" />).
+    /// </summary>
+    public bool LocksRows { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether a locking read leaves out the rows another transaction holds, instead of waiting for them.
+    /// </summary>
+    public bool SkipsLockedRows { get; private set; }
+
+    /// <summary>
     /// Gets the optional tag associated with the query, useful for logging and diagnostics.
     /// </summary>
     public string? Tag { get; private set; }
@@ -466,6 +476,22 @@ public class QueryOptions<TEntity>
     public QueryOptions<TEntity> IgnoringQueryFilters()
     {
         IgnoreQueryFilters = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Locks the rows the read returns until the explicit transaction it runs in ends, so another transaction's locking
+    /// read or write of them waits: <c>FOR UPDATE</c> on PostgreSQL, MySQL and MariaDB, the <c>UPDLOCK, ROWLOCK</c> hint on
+    /// SQL Server. With <paramref name="skipLocked" />, the read leaves out the rows another transaction holds instead of
+    /// waiting for them (<c>SKIP LOCKED</c>, <c>READPAST</c>): how several workers each claim a batch of a queue that no
+    /// other takes. A relational read outside an explicit transaction refuses it, since the lock would end with the
+    /// statement; an engine with no row locks refuses it too.
+    /// </summary>
+    /// <param name="skipLocked">Whether to leave out the rows another transaction holds.</param>
+    public QueryOptions<TEntity> ForUpdate(bool skipLocked = false)
+    {
+        LocksRows = true;
+        SkipsLockedRows = skipLocked;
         return this;
     }
 

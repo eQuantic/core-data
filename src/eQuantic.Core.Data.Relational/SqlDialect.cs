@@ -129,7 +129,10 @@ public abstract class SqlDialect
     public string SqlType(RelationalColumn column) =>
         column.DateStorage is { } dates
             ? DateSqlType(dates.WithoutZone, dates.Precision)
-            : SizedSqlType(column.StoredType, column.Length, column.Precision, column.Scale);
+            : column.IsJsonText
+                // The type the store gives a JSON document member: the text is held to being JSON the same way.
+                ? SqlType(typeof(System.Text.Json.Nodes.JsonNode))
+                : SizedSqlType(column.StoredType, column.Length, column.Precision, column.Scale);
 
     /// <summary>
     ///     The DDL type of a date column declared with <c>[DateStorage]</c>: the zone-less type when
@@ -420,8 +423,32 @@ public abstract class SqlDialect
     /// <param name="returning">The quoted columns to return.</param>
     public virtual string? UpdateReturningSql(string quotedTable, string set, string where, IReadOnlyList<string> returning) => null;
 
+    /// <summary>
+    ///     Whether DDL takes part in a transaction (PostgreSQL, SQL Server): the migration runner then applies each
+    ///     migration and records it in one, so a migration that fails leaves none of its steps applied. <c>false</c> where
+    ///     DDL commits implicitly (MySQL, MariaDB), and each step takes effect as it runs.
+    /// </summary>
+    public virtual bool TransactionalDdl => false;
+
+    /// <summary>The query a health check runs to learn whether the database answers.</summary>
+    public virtual string HealthCheckSql => "SELECT 1";
+
     /// <summary>The clause appended to a <c>SELECT</c> that locks the rows it reads until the transaction ends.</summary>
     public virtual string ForUpdateClause => " FOR UPDATE";
+
+    /// <summary>
+    ///     What follows the table of a locking read (<c>QueryOptions.ForUpdate</c>): nothing where the lock is a clause at
+    ///     the end of the statement, a table hint where it is one (SQL Server).
+    /// </summary>
+    /// <param name="skipLocked">Whether the read leaves out the rows another transaction holds.</param>
+    public virtual string RowLockTableHint(bool skipLocked) => string.Empty;
+
+    /// <summary>
+    ///     The clause that ends a locking read (<c>QueryOptions.ForUpdate</c>), after its paging: <c>FOR UPDATE</c>, with
+    ///     <c>SKIP LOCKED</c> to leave out the rows another transaction holds.
+    /// </summary>
+    /// <param name="skipLocked">Whether the read leaves out the rows another transaction holds.</param>
+    public virtual string RowLockClause(bool skipLocked) => skipLocked ? " FOR UPDATE SKIP LOCKED" : " FOR UPDATE";
 
     /// <summary>
     ///     How this engine takes a named lock (<c>ILockingUnitOfWork.AcquireLockAsync</c>), or <c>null</c> when it has
@@ -466,6 +493,8 @@ public abstract class SqlDialect
     {
         null => "NULL",
         string text => "'" + text.Replace("'", "''") + "'",
+        // A JSON text column's default: its text, as a literal every JSON column takes as JSON input.
+        JsonText json => TextLiteral(json.Value),
         bool flag => flag ? "TRUE" : "FALSE",
         Guid guid => $"'{guid}'",
         DateTime dateTime => $"'{dateTime:yyyy-MM-dd HH:mm:ss.fffffff}'",
@@ -678,6 +707,8 @@ public abstract class SqlDialect
     {
         // A zone-less date binds as the wall time it holds, with no kind for the driver to read a zone from.
         ZonelessDate zoneless => DateTime.SpecifyKind(zoneless.Value, DateTimeKind.Unspecified),
+        // JSON text binds as the text, which a JSON column takes as it is (MySQL's JSON, SQL Server's checked text).
+        JsonText json => json.Value,
         Enum enumValue when NativeEnumOf(enumValue.GetType()) is not null => Modeling.EnumLabels.Label(enumValue),
         _ when Modeling.JsonMembers.IsValue(value) => Modeling.JsonMembers.Text(value),
         _ => value,

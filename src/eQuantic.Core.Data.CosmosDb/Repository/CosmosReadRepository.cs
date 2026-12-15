@@ -790,9 +790,22 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         return partitionKey is null ? null : new QueryRequestOptions { PartitionKey = partitionKey };
     }
 
-    /// <summary>The global filter for this entity, unless the options opt out of query filters.</summary>
-    private Expression<Func<TEntity, bool>>? GlobalFilter(QueryOptions<TEntity>? options) =>
-        options is { IgnoreQueryFilters: true } ? null : UnitOfWork.GlobalFilter<TEntity>();
+    /// <summary>
+    ///     The global filter for this entity, unless the options opt out of query filters. Every read asks for it, so it is
+    ///     also where a read that asked for row locks is refused: Cosmos DB has none, and a read that promised a lock must not
+    ///     quietly run without one.
+    /// </summary>
+    private Expression<Func<TEntity, bool>>? GlobalFilter(QueryOptions<TEntity>? options)
+    {
+        if (options is { LocksRows: true })
+        {
+            throw new NotSupportedException(
+                "Cosmos DB has no row locks, so a read with ForUpdate cannot run here. Serialize the work with a named lock " +
+                "(AcquireLockAsync) or a compare-and-set update instead.");
+        }
+
+        return options is { IgnoreQueryFilters: true } ? null : UnitOfWork.GlobalFilter<TEntity>();
+    }
 
     private IQueryable<TEntity> Ordered(IQueryable<TEntity> query, QueryOptions<TEntity>? options)
     {
