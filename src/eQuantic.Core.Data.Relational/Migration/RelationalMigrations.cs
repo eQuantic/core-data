@@ -558,7 +558,8 @@ public sealed class RelationalMigrationHistory : IMigrationHistory
 ///     together apply each migration once; applies each migration and records it in one transaction where the engine
 ///     runs DDL in one (<see cref="SqlDialect.TransactionalDdl" />); and adopts a schema that already holds a pending
 ///     baseline (<see cref="MigrationAttribute.Baseline" />) by recording it without running it. With other
-///     implementations it applies and records each migration through them, as they do.
+///     implementations it applies and records each migration through them, as they do, and refuses a pending baseline,
+///     which only the relational ones can adopt.
 /// </remarks>
 public sealed class RelationalMigrationRunner : IMigrationRunner
 {
@@ -682,6 +683,13 @@ public sealed class RelationalMigrationRunner : IMigrationRunner
             var builder = new MigrationBuilder();
             migration.Up(builder);
             MigrationBaseline.Check(attribute, builder.Operations);
+            if (attribute.Baseline)
+            {
+                throw new InvalidOperationException(
+                    $"The baseline migration '{attribute.Id}' is adopted by the relational executor and history " +
+                    "(what AddRelationalMigrations registers), which this runner was not given: it would run against a schema " +
+                    "that may already hold it.");
+            }
 
             await _executor.ApplyAsync(builder.Operations, cancellationToken).ConfigureAwait(false);
             await _history
@@ -701,7 +709,9 @@ public sealed class RelationalMigrationRunner : IMigrationRunner
     private static async Task<bool> AdoptsAsync(DbConnection connection, RelationalMigrationExecutor executor,
         MigrationAttribute attribute, IReadOnlyList<MigrationOperation> operations, CancellationToken cancellationToken)
     {
-        var tables = operations.OfType<EnsureCollectionOperation>()
+        // Every table the baseline touches, an index's included: a baseline of indexes alone is adopted when their
+        // tables exist, rather than run against them.
+        var tables = operations
             .Select(operation => executor.TableOf(operation.EntityType))
             .Distinct(StringComparer.Ordinal)
             .ToList();
@@ -743,6 +753,7 @@ public sealed class RelationalMigrationRunner : IMigrationRunner
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var answer = await ScalarAsync(connection, dialect,
                 mechanism.Acquire(LockName, inTransaction: false, mechanism.WaitsOnServer ? LockSlice : TimeSpan.Zero),
                 cancellationToken).ConfigureAwait(false);
@@ -751,9 +762,12 @@ public sealed class RelationalMigrationRunner : IMigrationRunner
                 return true;
             }
 
-            if (!mechanism.WaitsOnServer)
+            // An attempt that did not wait out its slice on the server (one that polls, or MySQL's GET_LOCK, which
+            // waits whole seconds and so not at all for half of one) waits the rest here, rather than ask again at once.
+            var rest = LockSlice - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            if (rest > TimeSpan.Zero)
             {
-                await Task.Delay(LockSlice, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(rest, cancellationToken).ConfigureAwait(false);
             }
         }
     }

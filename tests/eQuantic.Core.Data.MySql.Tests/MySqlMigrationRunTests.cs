@@ -25,6 +25,10 @@ public sealed class MySqlMigrationRunTests : MySqlIntegrationTest
     public Task A_baseline_adopts_tables_that_exist() => MigrationRunScenarios.ABaselineAdoptsTablesThatExist(_newScope);
 
     [Test]
+    public Task A_baseline_of_indexes_alone_is_adopted_where_its_tables_exist() =>
+        MigrationRunScenarios.ABaselineOfIndexesAloneIsAdoptedWhereItsTablesExist(_newScope);
+
+    [Test]
     public Task A_baseline_runs_where_no_table_exists() => MigrationRunScenarios.ABaselineRunsWhereNoTableExists(_newScope);
 
     [Test]

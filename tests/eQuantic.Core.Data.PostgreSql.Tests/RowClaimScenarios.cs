@@ -106,6 +106,19 @@ internal static class RowClaimScenarios
         await UnitOfWork(claimer).RollbackTransactionAsync();
     }
 
+    public static async Task ARowLockOnAReadThatReturnsNoRowsIsRefused(Func<IServiceScope> newScope)
+    {
+        var batch = await QueueAsync(newScope);
+        using var scope = newScope();
+        await UnitOfWork(scope).BeginTransactionAsync();
+        var locking = new QueryOptions<QueuedJob>().Where(x => x.Batch == batch).ForUpdate();
+
+        Assert.That(() => Repo(scope).CountAsync(locking), Throws.TypeOf<NotSupportedException>().With.Message.Contain("CountAsync"));
+        Assert.That(() => Repo(scope).SumAsync(x => x.Number, locking), Throws.TypeOf<NotSupportedException>());
+
+        await UnitOfWork(scope).RollbackTransactionAsync();
+    }
+
     public static async Task ALockingReadOutsideATransactionIsRefused(Func<IServiceScope> newScope)
     {
         var batch = await QueueAsync(newScope);

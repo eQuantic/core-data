@@ -82,6 +82,18 @@ public sealed class LedgerBaseline : Data.Migration.Migration
     }
 }
 
+[Migration("Ledger index baseline", 2026, 12, 16, 0, 0, 6, Baseline = true)]
+public sealed class LedgerIndexBaseline : Data.Migration.Migration
+{
+    public override void Up(IMigrationBuilder migration)
+    {
+        if (MigrationRunArm.Armed("index-baseline"))
+        {
+            migration.For<LedgerEntry>(entry => entry.Index(x => x.Account));
+        }
+    }
+}
+
 [Migration("Doomed", 2026, 12, 16, 0, 0, 2)]
 public sealed class DoomedMigration : Data.Migration.Migration
 {
@@ -229,6 +241,17 @@ internal static class MigrationRunScenarios
         Assert.That(await AppliedAsync(scope), Does.Contain(IdOf<LedgerBaseline>()), "the baseline is recorded");
         Assert.That(await IndexExistsAsync(scope, IndexOf<LedgerEntry>(scope, nameof(LedgerEntry.Cents))), Is.False,
             "an adopted baseline runs none of its steps: the index the schema lacked is not created");
+    }
+
+    public static async Task ABaselineOfIndexesAloneIsAdoptedWhereItsTablesExist(Func<IServiceScope> newScope)
+    {
+        MigrationRunArm.Current.Value = new MigrationRunArm("index-baseline");
+        using var scope = newScope();
+        // The index exists under the baseline's own name: running it would fail on SQL Server and MySQL.
+        await CreateOutsideAsync(scope, migration => migration.For<LedgerEntry>(entry => entry.EnsureCollection().Index(x => x.Account)));
+
+        Assert.That(await Runner(scope, new LedgerIndexBaseline()).RunAsync(), Is.EqualTo(1));
+        Assert.That(await AppliedAsync(scope), Does.Contain(IdOf<LedgerIndexBaseline>()));
     }
 
     public static async Task ABaselineRunsWhereNoTableExists(Func<IServiceScope> newScope)
