@@ -33,6 +33,9 @@ public sealed class SqlServerJsonTextTests : SqlServerIntegrationTest
     public Task A_set_based_update_writes_json() => JsonTextScenarios.ASetBasedUpdateWritesJson(NewScope);
 
     [Test]
+    public Task An_upsert_and_a_bulk_insert_write_json() => JsonTextScenarios.AnUpsertAndABulkInsertWriteJson(NewScope);
+
+    [Test]
     public Task What_is_not_json_is_refused() => JsonTextScenarios.WhatIsNotJsonIsRefused(NewScope);
 
     [Test]
