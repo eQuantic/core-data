@@ -174,6 +174,13 @@ internal static class RelationalMaterializer
                 return date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
             case DateOnly date when type == typeof(DateTimeOffset):
                 return new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), TimeSpan.Zero);
+            // A DateTimeOffset member is an instant. PostgreSQL's timestamptz and MySQL's datetime hold it in UTC, and
+            // their drivers read it back as a DateTime (UTC, or with no kind): it reads as that instant, at offset zero.
+            // Only a local DateTime carries a zone of its own to keep.
+            case DateTime moment when type == typeof(DateTimeOffset):
+                return moment.Kind == DateTimeKind.Local
+                    ? new DateTimeOffset(moment)
+                    : new DateTimeOffset(DateTime.SpecifyKind(moment, DateTimeKind.Utc), TimeSpan.Zero);
             case TimeOnly time when type == typeof(TimeSpan):
                 return time.ToTimeSpan();
         }

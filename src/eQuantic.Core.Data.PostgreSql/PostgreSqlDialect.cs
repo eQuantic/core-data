@@ -433,6 +433,9 @@ public sealed class PostgreSqlDialect : SqlDialect
         ZonelessDate zoneless => DateTime.SpecifyKind(zoneless.Value, DateTimeKind.Unspecified),
         // timestamptz demands a UTC kind; an Unspecified value is taken as UTC (matching the storage semantics).
         DateTime { Kind: DateTimeKind.Unspecified } dateTime => DateTime.SpecifyKind(dateTime, DateTimeKind.Utc),
+        // timestamptz holds an instant and Npgsql takes it only at offset zero: any other offset goes as the same
+        // instant in UTC, which is what the column stores anyway.
+        DateTimeOffset moment when moment.Offset != TimeSpan.Zero => moment.ToUniversalTime(),
         // An enum stored as its labels goes as itself: the data source maps it to its PostgreSQL type and sends
         // the label. A JSON member goes as itself too, into a jsonb parameter (ConfigureParameter). The member a label
         // this version does not declare reads as ([UnknownLabel]) has no label, so it is refused here, in its own words,
