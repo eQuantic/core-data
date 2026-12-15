@@ -455,9 +455,12 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
         }
         catch
         {
+            // A failure the driver raised while writing (a value it refused to bind) can leave the transaction gone
+            // with the session: rolling it back then throws ObjectDisposedException, which would replace the failure
+            // the caller needs to see.
             if (local is not null)
             {
-                await local.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                await RollbackQuietlyAsync(local).ConfigureAwait(false);
             }
 
             throw;
@@ -466,7 +469,14 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
         {
             if (local is not null)
             {
-                await local.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await local.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // A transaction on a broken session cannot be disposed cleanly; the server already ended it.
+                }
             }
         }
 

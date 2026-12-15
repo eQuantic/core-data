@@ -311,7 +311,7 @@ public sealed class Receipt : IEntity<long>
 /// <summary>The relational mapping shared by the integration tests.</summary>
 internal static class TestSchema
 {
-    public static void Configure(RelationalModelBuilder builder) => SchemaFidelitySchema.Configure(QueryPredicateSchema.Configure(WriteOutcomeSchema.Configure(builder)))
+    public static void Configure(RelationalModelBuilder builder) => MomentSchema.Configure(SchemaFidelitySchema.Configure(QueryPredicateSchema.Configure(WriteOutcomeSchema.Configure(builder))))
         .Entity<SaleOrder>(entity => entity
             .Table("sale_orders")
             .Collection(x => x.Invoices, invoice => invoice.OrderCode))
@@ -331,6 +331,7 @@ internal static class TestSchema
         .Entity<OrderLine>(entity => entity.Key(x => new { x.OrderId, x.LineNo }))
         .Enum<Channel>()
         .Entity<RunRecord>(_ => { })
+        .Entity<Schedule>(_ => { })
         .Entity<Receipt>(entity => entity
             .Key(x => x.Id, generated: true)
             .Generated(x => x.Number)
