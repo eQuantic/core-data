@@ -24,15 +24,15 @@ public static class RelationalDatabaseServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(model);
         var contributions = Contributions(services);
-        contributions.Items.Add(model);
 
         // With the database already registered, the model is checked now, as the database's own model is when it is
-        // registered; before it, when it is.
+        // registered; before it, when it is. A refused contribution is never added.
         if (Instance<RelationalDatabaseRegistration>(services) is { } registered)
         {
-            Check(registered.Dialect, contributions);
+            Check(registered.Dialect, contributions, model);
         }
 
+        contributions.Items.Add(model);
         return services;
     }
 
@@ -69,22 +69,22 @@ public static class RelationalDatabaseServiceCollectionExtensions
                     "collection holds one relational database. Add mappings to it with AddRelationalModel.");
             }
 
-            functions?.Invoke(registered.Dialect.Functions);
             var composed = Contributions(services);
+            Check(registered.Dialect, composed, model);
+            functions?.Invoke(registered.Dialect.Functions);
             composed.Items.Add(model);
-            Check(registered.Dialect, composed);
             return services;
         }
 
         var dialect = createDialect();
         functions?.Invoke(dialect.Functions);
-        services.AddSingleton(new RelationalDatabaseRegistration(dialect, engine, connectionString));
-
         var contributions = Contributions(services);
-        contributions.Items.Add(model);
 
-        // A model that cannot be built is refused here, before anything connects, as it always was.
-        Check(dialect, contributions);
+        // A model that cannot be built is refused here, before anything connects, as it always was, and leaves the
+        // collection with no database registered.
+        Check(dialect, contributions, model);
+        contributions.Items.Add(model);
+        services.AddSingleton(new RelationalDatabaseRegistration(dialect, engine, connectionString));
 
         // Built once, from every contribution there is by then. The dialect is handed out only after it: building the
         // model declares on it the enums stored as labels, which binding and the data source read.
@@ -110,7 +110,8 @@ public static class RelationalDatabaseServiceCollectionExtensions
         return services;
     }
 
-    private static RelationalModel Build(SqlDialect dialect, RelationalModelContributions contributions)
+    private static RelationalModel Build(SqlDialect dialect, RelationalModelContributions contributions,
+        Action<RelationalModelBuilder>? candidate = null)
     {
         var builder = new RelationalModelBuilder(dialect);
         foreach (var contribution in contributions.Items)
@@ -118,11 +119,13 @@ public static class RelationalDatabaseServiceCollectionExtensions
             contribution(builder);
         }
 
+        candidate?.Invoke(builder);
         return builder.Build();
     }
 
-    /// <summary>Builds the model from the contributions so far, only to refuse one that cannot be built.</summary>
-    private static void Check(SqlDialect dialect, RelationalModelContributions contributions) => Build(dialect, contributions);
+    /// <summary>Builds the model from the contributions so far and a candidate, only to refuse one that cannot be built.</summary>
+    private static void Check(SqlDialect dialect, RelationalModelContributions contributions,
+        Action<RelationalModelBuilder> candidate) => Build(dialect, contributions, candidate);
 
     private static RelationalModelContributions Contributions(IServiceCollection services)
     {

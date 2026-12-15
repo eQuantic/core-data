@@ -57,6 +57,8 @@ public sealed class PostgreSqlModelContributionTests
 
         Assert.That(() => services.AddRelationalModel(model => model.Entity<Appointment>(_ => { })),
             Throws.InvalidOperationException.With.Message.Contain("'Appointment' is mapped more than once"));
+        Assert.That(Mapped(services), Is.EquivalentTo(new[] { typeof(Appointment) }),
+            "the refused contribution was not kept: the model still builds");
     }
 
 }
