@@ -39,6 +39,12 @@ public sealed class MigrationBuilderTests
             Throws.ArgumentException.With.Message.Contain("carry their own directions"));
 
     [Test]
+    public void A_composite_index_refuses_a_ttl() =>
+        Assert.That(() => new MigrationBuilder().For<Product>(product => product.CompositeIndex(
+                keys => keys.Ascending(x => x.Category).Ascending(x => x.Price), options => options.Ttl(TimeSpan.FromHours(1)))),
+            Throws.ArgumentException.With.Message.Contain("cannot be composite"));
+
+    [Test]
     public void Index_records_uniqueness_direction_and_entity()
     {
         var builder = new MigrationBuilder();

@@ -33,6 +33,10 @@ public sealed class SqlServerConstraintTests : SqlServerIntegrationTest
     public Task A_flush_deletes_dependents_before_their_principal() => ConstraintScenarios.AFlushDeletesDependentsBeforeTheirPrincipal(_newScope);
 
     [Test]
+    public Task A_flush_moves_a_reference_off_a_row_before_deleting_it() =>
+        ConstraintScenarios.AFlushMovesAReferenceOffARowBeforeDeletingIt(_newScope);
+
+    [Test]
     public Task A_check_refuses_a_write_that_breaks_it() => ConstraintScenarios.ACheckRefusesAWriteThatBreaksIt(_newScope);
 
     [Test]

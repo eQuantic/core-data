@@ -32,6 +32,13 @@ public sealed class ConstraintModelTests
             Throws.InvalidOperationException.With.Message.Contain("Loan.PatronId").And.Message.Contain("required"));
 
     [Test]
+    public void A_foreign_key_name_longer_than_the_engine_keeps_is_refused() =>
+        Assert.That(() => Build(model => model
+                .Entity<Patron>(_ => { })
+                .Entity<Loan>(loan => loan.ForeignKey<Patron>(x => x.PatronId, name: new string('f', 64)))),
+            Throws.InvalidOperationException.With.Message.Contain("63 characters"));
+
+    [Test]
     public void A_check_that_cannot_be_rendered_is_refused() =>
         Assert.That(() => Build(model => model.Entity<Shelf>(shelf => shelf.Check("ck_odd", x => x.Aisle.GetHashCode() > 0))),
             Throws.TypeOf<NotSupportedException>().With.Message.Contain("ck_odd"));

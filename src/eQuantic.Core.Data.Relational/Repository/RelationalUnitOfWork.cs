@@ -952,7 +952,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
         {
             var write = staged[index];
             if (write.Kind == PendingWriteKind.Update || write.Configuration.HasCompositeKey
-                || write.Configuration.Key.Property.GetValue(write.Entity) is not { } key)
+                || write.Configuration.Key.Store(write.Configuration.Key.Property.GetValue(write.Entity)) is not { } key)
             {
                 continue;
             }
@@ -979,7 +979,19 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
             var write = staged[index];
             foreach (var foreignKey in write.Configuration.ForeignKeys)
             {
-                if (foreignKey.Column.Property.GetValue(write.Entity) is not { } reference)
+                // An update of a referencing row may move its reference off a row this flush deletes (to null, or to
+                // another row): its previous reference is not known here, so it goes before every delete of that entity.
+                if (write.Kind == PendingWriteKind.Update)
+                {
+                    foreach (var principal in deleted.Where(entry => entry.Key.Item1 == foreignKey.PrincipalType)
+                                 .SelectMany(entry => entry.Value).Where(principal => principal != index))
+                    {
+                        after[index].Add(principal);
+                        waiting[principal]++;
+                    }
+                }
+
+                if (foreignKey.Column.Store(foreignKey.Column.Property.GetValue(write.Entity)) is not { } reference)
                 {
                     continue;
                 }
