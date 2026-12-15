@@ -423,6 +423,9 @@ public abstract class SqlDialect
     /// <param name="returning">The quoted columns to return.</param>
     public virtual string? UpdateReturningSql(string quotedTable, string set, string where, IReadOnlyList<string> returning) => null;
 
+    /// <summary>The query a health check runs to learn whether the database answers.</summary>
+    public virtual string HealthCheckSql => "SELECT 1";
+
     /// <summary>The clause appended to a <c>SELECT</c> that locks the rows it reads until the transaction ends.</summary>
     public virtual string ForUpdateClause => " FOR UPDATE";
 
