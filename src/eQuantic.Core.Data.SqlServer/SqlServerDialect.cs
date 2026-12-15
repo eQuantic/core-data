@@ -195,6 +195,16 @@ public class SqlServerDialect : SqlDialect
         $"EXEC sp_rename '{quotedTable}', '{target}'";
 
     /// <inheritdoc />
+    /// <remarks>SQL Server has no <c>RESTRICT</c>: its <c>NO ACTION</c> refuses the delete the same way.</remarks>
+    protected override string OnDeleteSql(OnDelete onDelete) =>
+        onDelete == OnDelete.Restrict ? "NO ACTION" : base.OnDeleteSql(onDelete);
+
+    /// <inheritdoc />
+    /// <remarks>SQL Server renames a column with <c>sp_rename</c> too, naming it as <c>table.column</c>.</remarks>
+    public override string RenameColumnSql(string quotedTable, string column, string target) =>
+        $"EXEC sp_rename '{quotedTable}.{Quote(column)}', '{target}', 'COLUMN'";
+
+    /// <inheritdoc />
     /// <remarks>
     ///     The statement runs through <c>EXEC</c>: SQL Server refuses <c>NEXT VALUE FOR</c> (a store-generated
     ///     column's sequence default) in a <c>CREATE TABLE</c> that sits directly under an <c>IF</c>.

@@ -347,7 +347,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
             return 0;
         }
 
-        var writes = _pending.ToList();
+        var writes = OrderedByForeignKeys(_pending);
         _pending.Clear();
 
         using var activity = DataActivitySource.Instance.StartActivity($"{Dialect.System}.commit", ActivityKind.Client);
@@ -930,6 +930,97 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
         }
 
         _disposed = true;
+    }
+
+    /// <summary>
+    ///     The staged writes in an order the model's foreign keys accept: the insert of a referenced row before the insert or
+    ///     update of a row that references it, and the delete of a referencing row before the delete of the row it
+    ///     references. Writes with no such dependency keep their staged order, and so does a set whose dependencies form a
+    ///     cycle (the store then reports what it refuses).
+    /// </summary>
+    private static List<PendingWrite> OrderedByForeignKeys(List<PendingWrite> staged)
+    {
+        if (staged.Count < 2 || !staged.Any(write => write.Configuration.ForeignKeys.Count > 0))
+        {
+            return staged.ToList();
+        }
+
+        // The rows each write inserts or deletes, by entity and key: a referencing write looks up the row it points at.
+        var inserted = new Dictionary<(Type, object), List<int>>();
+        var deleted = new Dictionary<(Type, object), List<int>>();
+        for (var index = 0; index < staged.Count; index++)
+        {
+            var write = staged[index];
+            if (write.Kind == PendingWriteKind.Update || write.Configuration.HasCompositeKey
+                || write.Configuration.Key.Property.GetValue(write.Entity) is not { } key)
+            {
+                continue;
+            }
+
+            var rows = write.Kind == PendingWriteKind.Insert ? inserted : deleted;
+            var at = (write.Configuration.EntityType, key);
+            if (!rows.TryGetValue(at, out var writes))
+            {
+                rows[at] = writes = [];
+            }
+
+            writes.Add(index);
+        }
+
+        var after = new List<int>[staged.Count];
+        var waiting = new int[staged.Count];
+        for (var index = 0; index < staged.Count; index++)
+        {
+            after[index] = [];
+        }
+
+        for (var index = 0; index < staged.Count; index++)
+        {
+            var write = staged[index];
+            foreach (var foreignKey in write.Configuration.ForeignKeys)
+            {
+                if (foreignKey.Column.Property.GetValue(write.Entity) is not { } reference)
+                {
+                    continue;
+                }
+
+                if (write.Kind != PendingWriteKind.Delete && inserted.TryGetValue((foreignKey.PrincipalType, reference), out var principals))
+                {
+                    foreach (var principal in principals.Where(principal => principal != index))
+                    {
+                        after[principal].Add(index);
+                        waiting[index]++;
+                    }
+                }
+                else if (write.Kind == PendingWriteKind.Delete && deleted.TryGetValue((foreignKey.PrincipalType, reference), out var removed))
+                {
+                    foreach (var principal in removed.Where(principal => principal != index))
+                    {
+                        after[index].Add(principal);
+                        waiting[principal]++;
+                    }
+                }
+            }
+        }
+
+        // The earliest staged write whose dependencies are written goes next, so unrelated writes keep their order.
+        var ready = new SortedSet<int>(Enumerable.Range(0, staged.Count).Where(index => waiting[index] == 0));
+        var ordered = new List<PendingWrite>(staged.Count);
+        while (ready.Count > 0)
+        {
+            var next = ready.Min;
+            ready.Remove(next);
+            ordered.Add(staged[next]);
+            foreach (var dependent in after[next])
+            {
+                if (--waiting[dependent] == 0)
+                {
+                    ready.Add(dependent);
+                }
+            }
+        }
+
+        return ordered.Count == staged.Count ? ordered : staged.ToList();
     }
 
     private enum PendingWriteKind

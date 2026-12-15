@@ -58,6 +58,16 @@ public interface ICollectionMigration<TEntity> where TEntity : class
     ICollectionMigration<TEntity> CompositeIndex(Action<IIndexKeyBuilder<TEntity>> keys, bool unique = false);
 
     /// <summary>
+    ///     Ensures a composite (multi-key) index exists with the options a single-key index takes: uniqueness, a name, a
+    ///     typed partial filter (<c>o.Unique().Named("ix_deliverable").Filtered(x =&gt; x.State == 0)</c>). The keys carry
+    ///     their own directions, so <c>Descending()</c> is refused here; a store that cannot build the index refuses it, as
+    ///     it refuses a single-key one.
+    /// </summary>
+    /// <param name="keys">The fluent key builder (e.g. <c>k =&gt; k.Ascending(x =&gt; x.State).Ascending(x =&gt; x.CreatedAt)</c>).</param>
+    /// <param name="options">The fluent index options.</param>
+    ICollectionMigration<TEntity> CompositeIndex(Action<IIndexKeyBuilder<TEntity>> keys, Action<IIndexOptions<TEntity>> options);
+
+    /// <summary>
     ///     Adds the stored column for an entity member to an existing table. The member already exists on the
     ///     entity (and therefore in the model); this evolves the live schema to match. Document stores gain
     ///     fields on write, so the operation is a no-op there.

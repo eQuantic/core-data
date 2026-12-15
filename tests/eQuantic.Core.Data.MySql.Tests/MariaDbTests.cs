@@ -62,7 +62,10 @@ public sealed class MariaDbTests
     ///     A fresh database on the fixture's server, with no migration run and the scenarios' entities in its model: the
     ///     migration-run scenarios need one each, where the rest of the fixture shares one schema.
     /// </summary>
-    private async Task<Func<IServiceScope>> NewRunDatabaseAsync()
+    private Task<Func<IServiceScope>> NewRunDatabaseAsync() => NewDatabaseAsync(MigrationRunScenarios.Register);
+
+    /// <summary>A fresh database on the fixture's server, with no migration run and the given entities in its model.</summary>
+    private async Task<Func<IServiceScope>> NewDatabaseAsync(Action<IServiceCollection> register)
     {
         var name = "runs_" + Guid.NewGuid().ToString("N");
         var builder = new MySqlConnector.MySqlConnectionStringBuilder(_container!.GetConnectionString()) { UserID = "root" };
@@ -77,7 +80,8 @@ public sealed class MariaDbTests
         builder.Database = name;
         var services = new ServiceCollection();
         services.AddMariaDbDatabase(builder.ConnectionString, _ => { });
-        MigrationRunScenarios.Register(services);
+        register(services);
+        services.AddMySqlRepositories();
         services.AddMySqlMigrations(typeof(MariaDbTests).Assembly);
         var provider = services.BuildServiceProvider();
         _runDatabases.Add(provider);
@@ -160,6 +164,38 @@ public sealed class MariaDbTests
     [Test]
     public async Task A_failing_migration_leaves_its_ddl_on_mariadb() =>
         await MigrationRunScenarios.AFailingMigrationLeavesNothingWhereDdlIsTransactional(await NewRunDatabaseAsync());
+
+    [Test]
+    public async Task A_cascade_deletes_the_dependents() =>
+        await ConstraintScenarios.ACascadeDeletesTheDependents(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
+    public async Task Set_null_keeps_the_dependent() =>
+        await ConstraintScenarios.SetNullKeepsTheDependent(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
+    public async Task A_row_that_points_nowhere_is_refused() =>
+        await ConstraintScenarios.ARowThatPointsNowhereIsRefused(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
+    public async Task A_flush_deletes_dependents_before_their_principal() =>
+        await ConstraintScenarios.AFlushDeletesDependentsBeforeTheirPrincipal(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
+    public async Task A_check_refuses_a_write_that_breaks_it() =>
+        await ConstraintScenarios.ACheckRefusesAWriteThatBreaksIt(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
+    public async Task A_named_composite_index() =>
+        await ConstraintScenarios.ANamedFilteredCompositeIndex(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
+    public async Task Evolution_steps_hold_on_a_database_created_from_the_newer_model() =>
+        await ConstraintScenarios.EvolutionStepsHoldOnADatabaseCreatedFromTheNewerModel(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
+    public async Task Evolution_steps_still_apply_on_a_database_created_from_the_older_model() =>
+        await ConstraintScenarios.EvolutionStepsStillApplyOnADatabaseCreatedFromTheOlderModel(await NewDatabaseAsync(ConstraintScenarios.Register));
 
     [Test]
     public async Task Two_migration_runners_started_together_apply_each_migration_once() =>
