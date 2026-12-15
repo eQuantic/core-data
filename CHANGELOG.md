@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.4.0](https://github.com/eQuantic/core-data/compare/v7.3.0...v7.4.0) (2026-12-15)
+
+### Features
+
+* JSON text members, row claims, safe migration runs and a relational health check ([#31](https://github.com/eQuantic/core-data/issues/31)) ([647c77e](https://github.com/eQuantic/core-data/commit/647c77ebd436dab30ea2458a967bfd5112ed10ce))
+
 ## [7.3.0](https://github.com/eQuantic/core-data/compare/v7.2.1...v7.3.0) (2026-12-15)
 
 ### Features
