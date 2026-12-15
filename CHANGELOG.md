@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.5.0](https://github.com/eQuantic/core-data/compare/v7.4.0...v7.5.0) (2026-12-15)
+
+### Features
+
+* foreign keys, checks and composite index options in the model, evolution steps on newer schemas, and locked document runners ([#37](https://github.com/eQuantic/core-data/issues/37)) ([306131a](https://github.com/eQuantic/core-data/commit/306131a5d801c8e379d236775be042128c1513fa))
+
 ## [7.4.0](https://github.com/eQuantic/core-data/compare/v7.3.0...v7.4.0) (2026-12-15)
 
 ### Features
