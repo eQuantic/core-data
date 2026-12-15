@@ -82,6 +82,35 @@ public sealed class MigrationBuilder : IMigrationBuilder
             return this;
         }
 
+        public ICollectionMigration<TEntity> CompositeIndex(Action<IIndexKeyBuilder<TEntity>> keys, Action<IIndexOptions<TEntity>> options)
+        {
+            var keyBuilder = new IndexKeyBuilder<TEntity>();
+            keys(keyBuilder);
+            var optionBuilder = new IndexOptions<TEntity>();
+            options(optionBuilder);
+            if (optionBuilder.IsDescending)
+            {
+                throw new ArgumentException(
+                    "A composite index's keys carry their own directions (k => k.Descending(...)); Descending() is for a single key.",
+                    nameof(options));
+            }
+
+            if (optionBuilder.ExpireAfter is not null)
+            {
+                throw new ArgumentException("A TTL index expires documents by one date key; it cannot be composite.", nameof(options));
+            }
+
+            ops.Add(new EnsureIndexOperation(typeof(TEntity), keyBuilder.Keys)
+            {
+                Unique = optionBuilder.IsUnique,
+                Name = optionBuilder.IndexName,
+                Filter = optionBuilder.FilterPredicate,
+                Method = optionBuilder.IndexMethod,
+                ExpireAfter = optionBuilder.ExpireAfter,
+            });
+            return this;
+        }
+
         public ICollectionMigration<TEntity> ConvertField<TField>(Expression<Func<TEntity, TField>> field, MigrationFieldType from, MigrationFieldType to)
         {
             ops.Add(new ConvertFieldOperation(typeof(TEntity), field, from, to));

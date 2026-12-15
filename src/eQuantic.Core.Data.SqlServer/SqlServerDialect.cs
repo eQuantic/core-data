@@ -19,6 +19,9 @@ public class SqlServerDialect : SqlDialect
             .Map("Day", (column, _) => $"DAY({column})");
 
     /// <inheritdoc />
+    public override int MaxIdentifierLength => 128;
+
+    /// <inheritdoc />
     public override string System => "mssql";
 
     /// <inheritdoc />
@@ -193,6 +196,16 @@ public class SqlServerDialect : SqlDialect
     /// </remarks>
     public override string RenameTableSql(string quotedTable, string target) =>
         $"EXEC sp_rename '{quotedTable}', '{target}'";
+
+    /// <inheritdoc />
+    /// <remarks>SQL Server has no <c>RESTRICT</c>: its <c>NO ACTION</c> refuses the delete the same way.</remarks>
+    protected override string OnDeleteSql(OnDelete onDelete) =>
+        onDelete == OnDelete.Restrict ? "NO ACTION" : base.OnDeleteSql(onDelete);
+
+    /// <inheritdoc />
+    /// <remarks>SQL Server renames a column with <c>sp_rename</c> too, naming it as <c>table.column</c>.</remarks>
+    public override string RenameColumnSql(string quotedTable, string column, string target) =>
+        $"EXEC sp_rename '{quotedTable}.{Quote(column)}', '{target}', 'COLUMN'";
 
     /// <inheritdoc />
     /// <remarks>

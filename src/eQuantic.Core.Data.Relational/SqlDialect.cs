@@ -424,6 +424,12 @@ public abstract class SqlDialect
     public virtual string? UpdateReturningSql(string quotedTable, string set, string where, IReadOnlyList<string> returning) => null;
 
     /// <summary>
+    ///     The longest identifier the engine keeps whole (PostgreSQL truncates past 63 characters, MySQL refuses past 64).
+    ///     The model refuses a constraint name longer than this when it is built.
+    /// </summary>
+    public virtual int MaxIdentifierLength => int.MaxValue;
+
+    /// <summary>
     ///     Whether DDL takes part in a transaction (PostgreSQL, SQL Server): the migration runner then applies each
     ///     migration and records it in one, so a migration that fails leaves none of its steps applied. <c>false</c> where
     ///     DDL commits implicitly (MySQL, MariaDB), and each step takes effect as it runs.
@@ -468,6 +474,35 @@ public abstract class SqlDialect
     /// <param name="quotedColumn">The quoted column.</param>
     public virtual string DropColumnSql(string quotedTable, string quotedColumn) =>
         $"ALTER TABLE {quotedTable} DROP COLUMN {quotedColumn}";
+
+    /// <summary>The DDL adding a foreign key to a table that exists, referencing another table's key.</summary>
+    /// <param name="quotedTable">The quoted referencing table.</param>
+    /// <param name="quotedName">The quoted constraint name.</param>
+    /// <param name="quotedColumn">The quoted referencing column.</param>
+    /// <param name="quotedPrincipal">The quoted referenced table.</param>
+    /// <param name="quotedKey">The quoted referenced key column.</param>
+    /// <param name="onDelete">What deleting a referenced row does.</param>
+    public virtual string AddForeignKeySql(string quotedTable, string quotedName, string quotedColumn, string quotedPrincipal,
+        string quotedKey, OnDelete onDelete) =>
+        $"ALTER TABLE {quotedTable} ADD CONSTRAINT {quotedName} FOREIGN KEY ({quotedColumn}) " +
+        $"REFERENCES {quotedPrincipal} ({quotedKey}) ON DELETE {OnDeleteSql(onDelete)}";
+
+    /// <summary>How the dialect spells a delete rule.</summary>
+    /// <param name="onDelete">The rule.</param>
+    protected virtual string OnDeleteSql(OnDelete onDelete) => onDelete switch
+    {
+        OnDelete.Cascade => "CASCADE",
+        OnDelete.SetNull => "SET NULL",
+        OnDelete.Restrict => "RESTRICT",
+        _ => "NO ACTION",
+    };
+
+    /// <summary>Renames a column (both names unquoted: the dialect quotes them as its statement needs).</summary>
+    /// <param name="quotedTable">The quoted table.</param>
+    /// <param name="column">The current name.</param>
+    /// <param name="target">The new name.</param>
+    public virtual string RenameColumnSql(string quotedTable, string column, string target) =>
+        $"ALTER TABLE {quotedTable} RENAME COLUMN {Quote(column)} TO {Quote(target)}";
 
     /// <summary>
     ///     The DDL renaming a table. The target arrives unquoted because not every dialect renames with a

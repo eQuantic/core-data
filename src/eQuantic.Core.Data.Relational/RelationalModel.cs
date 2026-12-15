@@ -159,6 +159,34 @@ public sealed record RelationalColumn(PropertyInfo Property, string Name, Relati
 /// <param name="Mode">What the declaration promises to match (<c>Contains</c> serves any pattern).</param>
 public sealed record RelationalSearchColumn(RelationalColumn Column, Data.Modeling.SearchMode Mode);
 
+/// <summary>What a foreign key does to the rows that reference a row being deleted.</summary>
+public enum OnDelete
+{
+    /// <summary>The delete is refused while rows reference it (checked at the end of the statement).</summary>
+    NoAction,
+
+    /// <summary>The delete is refused while rows reference it (checked at once).</summary>
+    Restrict,
+
+    /// <summary>The rows that reference it are deleted with it.</summary>
+    Cascade,
+
+    /// <summary>The rows that reference it keep living, their reference set to null.</summary>
+    SetNull,
+}
+
+/// <summary>A foreign key declared in the model: a column that references another entity's key.</summary>
+/// <param name="Column">The referencing column, on this entity's table.</param>
+/// <param name="PrincipalType">The referenced entity.</param>
+/// <param name="OnDelete">What deleting the referenced row does to this one.</param>
+/// <param name="Name">The constraint's declared name, or <c>null</c> for <c>fk_{table}_{principal table}_{column}</c>.</param>
+public sealed record RelationalForeignKey(RelationalColumn Column, Type PrincipalType, OnDelete OnDelete, string? Name);
+
+/// <summary>A check constraint declared in the model: a predicate every row of the table satisfies.</summary>
+/// <param name="Name">The constraint's name.</param>
+/// <param name="Predicate">The predicate, rendered as SQL with its values inlined.</param>
+public sealed record RelationalCheck(string Name, LambdaExpression Predicate);
+
 /// <summary>An ordered-read column: the migration materializes a multi-column index with the declared directions.</summary>
 /// <param name="Column">The column.</param>
 /// <param name="Descending">Whether the declared order is descending.</param>
@@ -221,6 +249,21 @@ public abstract class RelationalEntityConfiguration
 
     /// <summary>The declared navigations (foreign-key overrides); undeclared ones resolve by convention.</summary>
     public IReadOnlyList<RelationalNavigation> Navigations { get; }
+
+    /// <summary>
+    ///     The foreign keys the model declares on this table: the migration that creates the table creates them, and a
+    ///     flush orders its writes so they hold.
+    /// </summary>
+    public IReadOnlyList<RelationalForeignKey> ForeignKeys { get; internal set; } = [];
+
+    /// <summary>The check constraints the model declares on this table, created with it.</summary>
+    public IReadOnlyList<RelationalCheck> Checks { get; internal set; } = [];
+
+    /// <summary>The name a foreign key takes: its declared one, or <c>fk_{table}_{principal table}_{column}</c>.</summary>
+    /// <param name="foreignKey">The foreign key.</param>
+    /// <param name="principal">The referenced entity's configuration.</param>
+    public string ForeignKeyName(RelationalForeignKey foreignKey, RelationalEntityConfiguration principal) =>
+        foreignKey.Name ?? $"fk_{TableName}_{principal.TableName}_{foreignKey.Column.Name}";
 
     /// <summary>
     ///     The search-indexed text columns. Relational <c>LIKE</c> already pushes down without them — the
@@ -404,7 +447,71 @@ public sealed class RelationalModelBuilder
         return this;
     }
 
-    internal RelationalModel Build() => _model;
+    internal RelationalModel Build()
+    {
+        // A constraint between two entities is checked once both are mapped, whichever was declared first.
+        foreach (var configuration in _model.Configurations.Values)
+        {
+            foreach (var foreignKey in configuration.ForeignKeys)
+            {
+                var where = $"The foreign key '{configuration.EntityType.Name}.{foreignKey.Column.Property.Name}'";
+                if (!_model.Configurations.TryGetValue(foreignKey.PrincipalType, out var principal))
+                {
+                    throw new InvalidOperationException(
+                        $"{where} references '{foreignKey.PrincipalType.Name}', which the model does not map. Map it with Entity<{foreignKey.PrincipalType.Name}>(...).");
+                }
+
+                if (principal.HasCompositeKey)
+                {
+                    throw new NotSupportedException(
+                        $"{where} references '{principal.EntityType.Name}', whose key spans several columns; a foreign key references a single-column key.");
+                }
+
+                var stored = Nullable.GetUnderlyingType(foreignKey.Column.StoredType) ?? foreignKey.Column.StoredType;
+                if (stored != (Nullable.GetUnderlyingType(principal.Key.StoredType) ?? principal.Key.StoredType))
+                {
+                    throw new InvalidOperationException(
+                        $"{where} is stored as {foreignKey.Column.StoredType.Name}, and the key of '{principal.EntityType.Name}' " +
+                        $"as {principal.Key.StoredType.Name}: a foreign key holds the key it references.");
+                }
+
+                var name = configuration.ForeignKeyName(foreignKey, principal);
+                if (name.Length > _dialect.MaxIdentifierLength)
+                {
+                    throw new InvalidOperationException(
+                        $"{where} is named '{name}', longer than the {_dialect.MaxIdentifierLength} characters {_dialect.System} keeps: " +
+                        "give it a shorter name with ForeignKey<T>(member, onDelete, name).");
+                }
+
+                if (foreignKey.OnDelete == OnDelete.SetNull && (foreignKey.Column.IsRequired || configuration.Keys.Contains(foreignKey.Column)))
+                {
+                    throw new InvalidOperationException(
+                        $"{where} sets the reference to null when its row is deleted, and the column is required: declare it optional, or choose another rule.");
+                }
+            }
+
+            foreach (var check in configuration.Checks)
+            {
+                if (check.Name.Length > _dialect.MaxIdentifierLength)
+                {
+                    throw new InvalidOperationException(
+                        $"The check constraint '{check.Name}' is longer than the {_dialect.MaxIdentifierLength} characters {_dialect.System} keeps.");
+                }
+
+                try
+                {
+                    SqlFilterRenderer.RenderInlined(_dialect, configuration, Query.FilterInterpreter.Interpret(check.Predicate));
+                }
+                catch (NotSupportedException inner)
+                {
+                    throw new NotSupportedException(
+                        $"The check constraint '{check.Name}' on '{configuration.EntityType.Name}' cannot be rendered as SQL. {inner.Message}", inner);
+                }
+            }
+        }
+
+        return _model;
+    }
 }
 
 /// <summary>Fluent configuration for one entity's relational mapping.</summary>
@@ -425,6 +532,8 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
     private readonly HashSet<string> _required = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RelationalDateStorage> _dates = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _json = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(string Member, Type Principal, OnDelete OnDelete, string? Name)> _foreignKeys = [];
+    private readonly List<RelationalCheck> _checks = [];
     private List<string>? _keyMembers;
     private string? _table;
     private string? _keyMember;
@@ -741,6 +850,40 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
     }
 
     /// <summary>
+    ///     Declares a <b>foreign key</b>: the member references the key of <typeparamref name="TPrincipal" />, and the
+    ///     store refuses a row that points at a row that is not there. The migration that creates this table creates the
+    ///     constraint, once all of its tables exist, and a flush writes a referenced row before the rows that reference it
+    ///     (and deletes them before it). Refused when the model is built if the principal is not mapped, has a composite
+    ///     key or a key of another type, and for <see cref="OnDelete.SetNull" /> on a required member.
+    /// </summary>
+    /// <typeparam name="TPrincipal">The referenced entity.</typeparam>
+    /// <param name="member">The referencing member, on this entity.</param>
+    /// <param name="onDelete">What deleting the referenced row does to this one.</param>
+    /// <param name="name">The constraint's name; <c>fk_{table}_{principal table}_{column}</c> when unset.</param>
+    public RelationalEntityBuilder<TEntity> ForeignKey<TPrincipal>(Expression<Func<TEntity, object?>> member,
+        OnDelete onDelete = OnDelete.NoAction, string? name = null)
+        where TPrincipal : class
+    {
+        _foreignKeys.Add((member.GetMemberName(), typeof(TPrincipal), onDelete, name));
+        return this;
+    }
+
+    /// <summary>
+    ///     Declares a <b>check constraint</b>: every row of the table satisfies the predicate, which renders as SQL the way
+    ///     a filtered index's does (its values inlined), and the store refuses a write that breaks it. Refused when the
+    ///     model is built if the predicate cannot be rendered.
+    /// </summary>
+    /// <param name="name">The constraint's name.</param>
+    /// <param name="predicate">What every row satisfies.</param>
+    public RelationalEntityBuilder<TEntity> Check(string name, Expression<Func<TEntity, bool>> predicate)
+    {
+        _checks.Add(new RelationalCheck(
+            !string.IsNullOrWhiteSpace(name) ? name : throw new ArgumentException("A check constraint needs a name.", nameof(name)),
+            predicate ?? throw new ArgumentNullException(nameof(predicate))));
+        return this;
+    }
+
+    /// <summary>
     ///     Declares a <b>value converter</b>: the member (a Value Object, an enum-as-string — any domain type)
     ///     stores as the scalar <typeparamref name="TStored" />. The conversion applies everywhere the member
     ///     crosses the engine — DDL column type, inserts and updates (set-based included), filter values and
@@ -993,9 +1136,19 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
                 declared.Descending))
             .ToList();
 
+        var foreignKeys = _foreignKeys.Select(declared => new RelationalForeignKey(
+            columns.FirstOrDefault(column => string.Equals(column.Property.Name, declared.Member, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException(
+                $"The foreign key '{typeof(TEntity).Name}.{declared.Member}' names a member the model does not map."),
+            declared.Principal, declared.OnDelete, declared.Name)).ToList();
+
         return new RelationalEntityConfiguration<TEntity>(
             _table ?? _dialect.TableName(typeof(TEntity).Name), columns, keys[0], _keyIsGenerated, concurrencyToken, _navigations,
-            searchColumns, keys, clusteringColumns);
+            searchColumns, keys, clusteringColumns)
+        {
+            ForeignKeys = foreignKeys,
+            Checks = _checks.ToList(),
+        };
     }
 
     private bool IsMapped(Type type)

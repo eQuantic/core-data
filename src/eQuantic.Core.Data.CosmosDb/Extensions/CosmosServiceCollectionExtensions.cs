@@ -111,7 +111,8 @@ public static class CosmosServiceCollectionExtensions
         services.TryAddScoped<IMigrationHistory>(sp => new CosmosMigrationHistory(sp.GetRequiredService<Database>()));
         services.TryAddScoped<IMigrationRunner>(sp => new CosmosMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(), scanned,
-            sp.GetService(typeof(MigrationSource)) as MigrationSource));
+            sp.GetService(typeof(MigrationSource)) as MigrationSource,
+            sp.GetService<ILockingUnitOfWork>()));
 
         return services;
     }
@@ -137,7 +138,7 @@ public static class CosmosServiceCollectionExtensions
         services.TryAddScoped<IMigrationHistory>(sp => new CosmosMigrationHistory(sp.GetRequiredService<Database>()));
         services.TryAddScoped<IMigrationRunner>(sp => new CosmosMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(),
-            [], sp.GetRequiredService<MigrationSource>()));
+            [], sp.GetRequiredService<MigrationSource>(), sp.GetService<ILockingUnitOfWork>()));
 
         return services;
     }

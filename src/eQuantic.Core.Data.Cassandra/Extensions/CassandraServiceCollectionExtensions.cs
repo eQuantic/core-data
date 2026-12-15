@@ -106,7 +106,8 @@ public static class CassandraServiceCollectionExtensions
         services.TryAddScoped<IMigrationHistory>(sp => new CassandraMigrationHistory(sp.GetRequiredService<ISession>()));
         services.TryAddScoped<IMigrationRunner>(sp => new CassandraMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(), scanned,
-            sp.GetService(typeof(MigrationSource)) as MigrationSource));
+            sp.GetService(typeof(MigrationSource)) as MigrationSource,
+            sp.GetService<ILockingUnitOfWork>()));
 
         return services;
     }
@@ -132,7 +133,7 @@ public static class CassandraServiceCollectionExtensions
         services.TryAddScoped<IMigrationHistory>(sp => new CassandraMigrationHistory(sp.GetRequiredService<ISession>()));
         services.TryAddScoped<IMigrationRunner>(sp => new CassandraMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(),
-            [], sp.GetRequiredService<MigrationSource>()));
+            [], sp.GetRequiredService<MigrationSource>(), sp.GetService<ILockingUnitOfWork>()));
 
         return services;
     }

@@ -101,6 +101,23 @@ public sealed class MongoMigrationTests : MongoIntegrationTest
     }
 
     [Test]
+    public async Task A_composite_index_takes_a_name_uniqueness_and_a_filter()
+    {
+        using var db = NewDatabase();
+        var builder = new MigrationBuilder();
+        builder.For<Product>(product => product.CompositeIndex(
+            keys => keys.Ascending(x => x.Category).Descending(x => x.Price),
+            options => options.Unique().Named("category_price_in_stock").Filtered(x => x.Quantity > 0)));
+        await new MongoMigrationExecutor(db.Database).ApplyAsync(builder.Operations);
+
+        var index = (await Indexes(db)).Single(index => index.GetValue("name", "").AsString == "category_price_in_stock");
+        Assert.That(index["key"].AsBsonDocument.Names, Is.EqualTo(new[] { "Category", "Price" }));
+        Assert.That(index["key"]["Price"].ToInt32(), Is.EqualTo(-1));
+        Assert.That(index.GetValue("unique", false).ToBoolean(), Is.True);
+        Assert.That(index["partialFilterExpression"].AsBsonDocument.Contains("Quantity"), Is.True);
+    }
+
+    [Test]
     public async Task Drop_field_unsets_across_documents_and_add_field_is_a_noop()
     {
         using var db = NewDatabase();

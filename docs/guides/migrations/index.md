@@ -62,7 +62,10 @@ PostgreSQL, `sp_getapplock` on SQL Server, `GET_LOCK` on MySQL and MariaDB) from
 history until its last migration is recorded. Instances that start together queue on it: the first
 applies what is pending, and the others then find nothing left to apply. The lock belongs to the
 runner's connection, so an instance that dies mid-run releases it with its session. On MongoDB,
-Cosmos DB and Cassandra the history write is the only guard.
+Cosmos DB and Cassandra the runner holds the store's named lock, a lease, the same way: an instance
+that dies mid-run keeps it until the lease runs out. There the lock comes from the unit of work, so it
+needs the repositories registered (`Add…Repositories()`); without them the history write is the only
+guard.
 
 ### A migration commits as a whole
 
@@ -128,6 +131,34 @@ The single most used operation derives schema from the model, so schema and mapp
 | MongoDB | the collection, the model's TTL index and clustering compound index |
 | Cosmos DB | the container with partition key path(s) — **hierarchical multi-hash included** — default TTL and the model's composite indexes |
 | Cassandra | `CREATE TABLE` with partition/clustering keys, `CLUSTERING ORDER BY`, `default_time_to_live`, plus the model's SASI search indexes |
+
+A composite index takes the options a single-key index takes, its keys carrying their own directions:
+
+```csharp
+.CompositeIndex(
+    keys => keys.Ascending(x => x.State).Ascending(x => x.NextAttemptAt).Ascending(x => x.CreatedAt),
+    options => options.Named("ix_outbox_messages_deliverable").Filtered(x => x.State == 0))
+```
+
+A store that cannot build it refuses it as it refuses a single key: MySQL and MariaDB have no
+filtered index.
+
+### Steps on a database created from a newer model
+
+`EnsureCollection()` creates a table from the model as it is when the migration runs, so a database
+created today already has what later migrations add. On the relational engines each evolution step
+reads the catalogue first and skips what is already as it would leave it:
+
+| Step | Skipped when |
+|---|---|
+| `AddField` | the column exists |
+| `DropField` | the column does not exist |
+| `RenameField` | the old name is gone and the new one exists |
+| `RenameCollection` | the old table is gone and the new one exists |
+| `DropCollection` | the table does not exist |
+
+A step whose starting point is neither (both names exist, say) still fails. The same migrations
+therefore take a new database and an old one to the same schema, on every engine.
 
 On a relational store, `AddField` adds the column the way `EnsureCollection()` would have created it:
 the type the model declares for that member, facets included (`varchar(n)`, `numeric(p,s)`), so the
