@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.2.1](https://github.com/eQuantic/core-data/compare/v7.2.0...v7.2.1) (2026-12-15)
+
+### Bug Fixes
+
+* a DateTimeOffset member is written and read as its instant on PostgreSQL and MySQL ([#29](https://github.com/eQuantic/core-data/issues/29)) ([25599bb](https://github.com/eQuantic/core-data/commit/25599bbab287fe719ad133b5dfd87fc478b65e03))
+
 ## [7.2.0](https://github.com/eQuantic/core-data/compare/v7.1.1...v7.2.0) (2026-12-08)
 
 ### Features
