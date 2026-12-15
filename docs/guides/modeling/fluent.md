@@ -23,6 +23,8 @@ services.AddPostgreSqlDatabase(connectionString, model => model
         .ConcurrencyToken(x => x.Version)                  // int, long or Guid
         .Reference(x => x.Buyer, x => x.BuyerCode)         // FK the {Nav}Id convention can't guess
         .Collection(x => x.Items, item => item.OrderCode)  // element-side FK
+        .ForeignKey<Customer>(x => x.BuyerCode, OnDelete.Cascade) // a constraint, with its delete rule
+        .Check("ck_sale_orders_total", x => x.Total >= 0)  // a check constraint
         .SearchIndex(x => x.Description)                   // GIN trigram on PostgreSQL
         .ClusteringKey(x => x.PlacedAt, descending: true)));
 ```
@@ -52,6 +54,28 @@ is not JSON. It reads back as the store's own rendering: PostgreSQL and MySQL no
 and key order, so compare it as JSON, not as a string. A null test (`x.Metadata == null`) means the
 same on every engine; any other comparison compares as the store compares JSON. Only a `string`
 member can declare it, and not one with its own converter.
+
+**Foreign keys.** `ForeignKey<TPrincipal>(selector, onDelete, name)` declares a constraint from the
+member to the principal's key: the store refuses a row that points at a row that is not there, and
+deleting the referenced row does what `onDelete` says (`NoAction`, `Restrict`, `Cascade`, `SetNull`).
+It is named `fk_{table}_{principal table}_{column}` unless you name it, the name Entity Framework's
+snake_case naming gives. Unlike `Reference` and `Collection`, which tell `Include` how to load a
+relation, it is about the schema, and the two are declared independently.
+
+- The migration that creates a table creates its foreign keys once all of the migration's tables
+  exist, so the order of its `EnsureCollection` steps does not matter; a table that already existed is
+  left as it is.
+- A commit writes in an order the foreign keys accept: a referenced row is inserted before the rows
+  that reference it, and those are deleted before it, whatever order you staged them in.
+- The model refuses, when it is built, a principal it does not map, a principal with a composite key,
+  a member whose stored type is not the key's, and `SetNull` on a required member.
+- On SQL Server, `Restrict` is `NO ACTION`, which refuses the delete the same way, and the server
+  refuses two cascade paths that reach one table.
+
+**Check constraints.** `Check(name, predicate)` adds a named constraint to the table `EnsureCollection`
+creates: the predicate renders as SQL the way a filtered index's does, its values inlined, and the
+store refuses a write that breaks it. A predicate that cannot be rendered is refused when the model is
+built.
 
 ## MongoDB — `MongoModelBuilder`
 

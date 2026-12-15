@@ -110,6 +110,18 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
 
         var context = new RelationalMigrationExecutionContext(connection, transaction);
 
+        // The tables this migration creates get their foreign keys once all of its tables exist, so the order of its
+        // EnsureCollection steps does not matter. A table that already existed is left as it is.
+        var constrained = operations.OfType<EnsureCollectionOperation>()
+            .Select(ensure => _model.For(ensure.EntityType))
+            .Where(configuration => configuration.ForeignKeys.Count > 0)
+            .Distinct()
+            .ToList();
+        if (constrained.Count > 0 && await CatalogAsync(connection, transaction, cancellationToken).ConfigureAwait(false) is { } before)
+        {
+            constrained = constrained.Where(configuration => !before.HasTable(configuration.TableName)).ToList();
+        }
+
         foreach (var operation in operations)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -168,9 +180,16 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                     var (from, to) = rename.CurrentName is { } stated
                         ? (stated, rename.NewName)
                         : (Column(configuration, rename.Field!.GetMemberName()).Name, _dialect.ColumnName(rename.NewName));
+                    // A table created after the rename joined the model already has the new name.
+                    if (await CatalogAsync(connection, transaction, cancellationToken).ConfigureAwait(false) is { } renamed
+                        && !renamed.Has(configuration.TableName, from) && renamed.Has(configuration.TableName, to))
+                    {
+                        break;
+                    }
+
                     await ExecuteAsync(connection, transaction,
-                        $"ALTER TABLE {_dialect.Quote(configuration.TableName)} RENAME COLUMN {_dialect.Quote(from)} " +
-                        $"TO {_dialect.Quote(to)}", [], cancellationToken).ConfigureAwait(false);
+                        _dialect.RenameColumnSql(_dialect.Quote(configuration.TableName), from, to), [], cancellationToken)
+                        .ConfigureAwait(false);
                     break;
                 }
 
@@ -178,6 +197,13 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 {
                     var configuration = _model.For(add.EntityType);
                     var column = Column(configuration, add.Field.GetMemberName());
+                    // A table created after the member joined the model already has its column.
+                    if (await CatalogAsync(connection, transaction, cancellationToken).ConfigureAwait(false) is { } added
+                        && added.Has(configuration.TableName, column.Name))
+                    {
+                        break;
+                    }
+
                     await EnsureEnumTypesAsync(connection, transaction, [column], cancellationToken).ConfigureAwait(false);
                     await EnsurePrerequisitesAsync(connection, transaction, configuration, [column], cancellationToken).ConfigureAwait(false);
                     // The column's own type, facets included: the same one CREATE TABLE, a resize and the drift
@@ -192,6 +218,13 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 {
                     // The stored name comes as a string by design: the CLR member is usually already gone.
                     var configuration = _model.For(drop.EntityType);
+                    // A table created after the member left the model never had its column.
+                    if (await CatalogAsync(connection, transaction, cancellationToken).ConfigureAwait(false) is { } dropped
+                        && dropped.HasTable(configuration.TableName) && !dropped.Has(configuration.TableName, drop.Field))
+                    {
+                        break;
+                    }
+
                     await ExecuteAsync(connection, transaction,
                         _dialect.DropColumnSql(_dialect.Quote(configuration.TableName), _dialect.Quote(drop.Field)),
                         [], cancellationToken).ConfigureAwait(false);
@@ -223,21 +256,52 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                 }
 
                 case RenameCollectionOperation move:
+                {
+                    // A database created after the rename joined the model already has the table under its new name.
+                    if (await CatalogAsync(connection, transaction, cancellationToken).ConfigureAwait(false) is { } moved
+                        && !moved.HasTable(move.CurrentName) && moved.HasTable(move.NewName))
+                    {
+                        break;
+                    }
+
                     await ExecuteAsync(connection, transaction,
                         _dialect.RenameTableSql(_dialect.Quote(move.CurrentName), move.NewName),
                         [], cancellationToken).ConfigureAwait(false);
                     break;
+                }
 
                 case DropCollectionOperation discard:
+                {
+                    // A database created after the table left the model never had it.
+                    if (await CatalogAsync(connection, transaction, cancellationToken).ConfigureAwait(false) is { } discarded
+                        && !discarded.HasTable(discard.Name))
+                    {
+                        break;
+                    }
+
                     await ExecuteAsync(connection, transaction, _dialect.DropTableSql(_dialect.Quote(discard.Name)),
                         [], cancellationToken).ConfigureAwait(false);
                     break;
+                }
 
                 case RunOperation run:
                     await run.Action(context, cancellationToken).ConfigureAwait(false);
                     break;
                 default:
                     throw new NotSupportedException($"Unsupported migration operation '{operation.GetType().Name}'.");
+            }
+        }
+
+        foreach (var configuration in constrained)
+        {
+            foreach (var foreignKey in configuration.ForeignKeys)
+            {
+                var principal = _model.For(foreignKey.PrincipalType);
+                await ExecuteAsync(connection, transaction,
+                    _dialect.AddForeignKeySql(_dialect.Quote(configuration.TableName),
+                        _dialect.Quote(configuration.ForeignKeyName(foreignKey, principal)), _dialect.Quote(foreignKey.Column.Name),
+                        _dialect.Quote(principal.TableName), _dialect.Quote(principal.Key.Name), foreignKey.OnDelete),
+                    [], cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -251,20 +315,57 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
     /// </summary>
     internal async Task<IReadOnlySet<string>> ExistingTablesAsync(DbConnection connection, CancellationToken cancellationToken)
     {
-        var sql = _dialect.IntrospectColumnsSql ?? throw new NotSupportedException(
-            $"{_dialect.GetType().Name} cannot read its catalogue (SqlDialect.IntrospectColumnsSql), so a baseline migration " +
-            "cannot tell whether its tables exist.");
-        await using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        if (_dialect.IntrospectColumnsSql is null)
         {
-            tables.Add(reader.GetString(0));
+            throw new NotSupportedException(
+                $"{_dialect.GetType().Name} cannot read its catalogue (SqlDialect.IntrospectColumnsSql), so a baseline migration " +
+                "cannot tell whether its tables exist.");
         }
 
-        return tables;
+        return (await CatalogAsync(connection, null, cancellationToken).ConfigureAwait(false))!.Tables;
+    }
+
+    /// <summary>
+    ///     The schema's tables and their columns as the catalogue holds them now, inside the migration's transaction (so a
+    ///     step sees what the steps before it did). <c>null</c> when the dialect cannot read its catalogue, and a step then
+    ///     runs as it is declared. Names compare ignoring case, as MySQL on a case-insensitive file system gives them.
+    /// </summary>
+    private async Task<SchemaCatalog?> CatalogAsync(DbConnection connection, DbTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        if (_dialect.IntrospectColumnsSql is not { } sql)
+        {
+            return null;
+        }
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Transaction = transaction;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        var columns = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var table = reader.GetString(0);
+            if (!columns.TryGetValue(table, out var names))
+            {
+                columns[table] = names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            names.Add(reader.GetString(1));
+        }
+
+        return new SchemaCatalog(columns);
+    }
+
+    /// <summary>The tables of the schema in use, and each one's columns.</summary>
+    private sealed class SchemaCatalog(Dictionary<string, HashSet<string>> columns)
+    {
+        public IReadOnlySet<string> Tables { get; } = new HashSet<string>(columns.Keys, StringComparer.OrdinalIgnoreCase);
+
+        public bool HasTable(string table) => columns.ContainsKey(table);
+
+        public bool Has(string table, string column) => columns.TryGetValue(table, out var names) && names.Contains(column);
     }
 
     private string CreateTable(RelationalEntityConfiguration configuration)
@@ -303,6 +404,13 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                      .Select(column => _dialect.CheckConstraintSql(_dialect.Quote(column.Name), column)).OfType<string>())
         {
             body += ", " + check;
+        }
+
+        // The model's own checks, named, their predicates rendered as a filtered index's are (values inlined).
+        foreach (var check in configuration.Checks)
+        {
+            body += $", CONSTRAINT {_dialect.Quote(check.Name)} CHECK (" +
+                    SqlFilterRenderer.RenderInlined(_dialect, configuration, FilterInterpreter.Interpret(check.Predicate)) + ")";
         }
 
         return _dialect.CreateTableSql(_dialect.Quote(configuration.TableName), body);
