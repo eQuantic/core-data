@@ -25,6 +25,15 @@ public class MigrationAttribute : Attribute
     public string Id => $"{Date:yyyyMMddHHmmss}_{Title}";
 
     /// <summary>
+    /// Gets or sets whether the migration is a baseline: it describes a schema as it stands, so a database that already
+    /// holds it adopts it rather than applies it. A baseline holds only steps that ensure a collection or an index. On
+    /// the relational engines, a pending baseline whose tables all exist is recorded without running; one whose tables
+    /// do not exist runs as any migration; one whose tables only partly exist is refused. On MongoDB, Cosmos DB and
+    /// Cassandra, whose ensures create only what is missing, it runs as any migration does.
+    /// </summary>
+    public bool Baseline { get; set; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="MigrationAttribute"/> class.
     /// </summary>
     /// <param name="title">The migration title.</param>

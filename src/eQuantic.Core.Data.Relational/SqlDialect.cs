@@ -423,6 +423,13 @@ public abstract class SqlDialect
     /// <param name="returning">The quoted columns to return.</param>
     public virtual string? UpdateReturningSql(string quotedTable, string set, string where, IReadOnlyList<string> returning) => null;
 
+    /// <summary>
+    ///     Whether DDL takes part in a transaction (PostgreSQL, SQL Server): the migration runner then applies each
+    ///     migration and records it in one, so a migration that fails leaves none of its steps applied. <c>false</c> where
+    ///     DDL commits implicitly (MySQL, MariaDB), and each step takes effect as it runs.
+    /// </summary>
+    public virtual bool TransactionalDdl => false;
+
     /// <summary>The query a health check runs to learn whether the database answers.</summary>
     public virtual string HealthCheckSql => "SELECT 1";
 
