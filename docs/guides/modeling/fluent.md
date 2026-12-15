@@ -18,6 +18,7 @@ services.AddPostgreSqlDatabase(connectionString, model => model
         .Facet(x => x.Total, precision: 18, scale: 2)      // numeric(18,2)
         .Required(x => x.Name)                             // NOT NULL, as [Facet(Required = true)]
         .DateStorage(x => x.PlacedAt, withoutZone: true, precision: 3) // timestamp(3) without time zone, UTC
+        .Json(x => x.Metadata)                             // a string holding JSON, in the JSON column
         .Converts(x => x.Email, email => email.Value, EmailAddress.Create)
         .ConcurrencyToken(x => x.Version)                  // int, long or Guid
         .Reference(x => x.Buyer, x => x.BuyerCode)         // FK the {Nav}Id convention can't guess
@@ -42,6 +43,15 @@ and update binding, filter constants, set-based updates and materialization — 
 (0 to 6, `-1` for the store's own), and read back as UTC. A date storage rides the same conversion path
 as `Converts`, so a member cannot declare both; see [Annotations](annotations.md) for what each engine
 stores.
+
+**JSON text.** `Json(selector)` stores a `string` member that already holds serialized JSON in the
+engine's JSON column: `jsonb` on PostgreSQL, `JSON` on MySQL and MariaDB, `nvarchar(max)` held to
+JSON by an `ISJSON` check on SQL Server, the same column a `JsonNode` member gets. It is written as
+JSON from an entity write, a set-based update and a filter value, and the store refuses a value that
+is not JSON. It reads back as the store's own rendering: PostgreSQL and MySQL normalize whitespace
+and key order, so compare it as JSON, not as a string. A null test (`x.Metadata == null`) means the
+same on every engine; any other comparison compares as the store compares JSON. Only a `string`
+member can declare it, and not one with its own converter.
 
 ## MongoDB — `MongoModelBuilder`
 

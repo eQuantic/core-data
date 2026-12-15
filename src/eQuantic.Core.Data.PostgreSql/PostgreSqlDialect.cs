@@ -260,7 +260,12 @@ public sealed class PostgreSqlDialect : SqlDialect
     /// </remarks>
     public override void ConfigureParameter(System.Data.Common.DbParameter parameter, object? value)
     {
-        if ((value is IDictionary || JsonMembers.IsValue(value)) && parameter is Npgsql.NpgsqlParameter npgsql)
+        if (value is JsonText json && parameter is Npgsql.NpgsqlParameter text)
+        {
+            text.DataTypeName = "jsonb";
+            text.Value = json.Value;
+        }
+        else if ((value is IDictionary || JsonMembers.IsValue(value)) && parameter is Npgsql.NpgsqlParameter npgsql)
         {
             npgsql.DataTypeName = "jsonb";
         }
@@ -431,6 +436,8 @@ public sealed class PostgreSqlDialect : SqlDialect
         // A zone-less date goes as the wall time with no kind, which Npgsql sends as `timestamp`: the server writes it
         // as it is, never through the session's time zone (ConfigureParameter states the type as well).
         ZonelessDate zoneless => DateTime.SpecifyKind(zoneless.Value, DateTimeKind.Unspecified),
+        // JSON text goes as itself, so ConfigureParameter can send its text typed as jsonb: as text, the server refuses it.
+        JsonText json => json,
         // timestamptz demands a UTC kind; an Unspecified value is taken as UTC (matching the storage semantics).
         DateTime { Kind: DateTimeKind.Unspecified } dateTime => DateTime.SpecifyKind(dateTime, DateTimeKind.Utc),
         // timestamptz holds an instant and Npgsql takes it only at offset zero: any other offset goes as the same

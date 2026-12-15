@@ -129,7 +129,10 @@ public abstract class SqlDialect
     public string SqlType(RelationalColumn column) =>
         column.DateStorage is { } dates
             ? DateSqlType(dates.WithoutZone, dates.Precision)
-            : SizedSqlType(column.StoredType, column.Length, column.Precision, column.Scale);
+            : column.IsJsonText
+                // The type the store gives a JSON document member: the text is held to being JSON the same way.
+                ? SqlType(typeof(System.Text.Json.Nodes.JsonNode))
+                : SizedSqlType(column.StoredType, column.Length, column.Precision, column.Scale);
 
     /// <summary>
     ///     The DDL type of a date column declared with <c>[DateStorage]</c>: the zone-less type when
@@ -678,6 +681,8 @@ public abstract class SqlDialect
     {
         // A zone-less date binds as the wall time it holds, with no kind for the driver to read a zone from.
         ZonelessDate zoneless => DateTime.SpecifyKind(zoneless.Value, DateTimeKind.Unspecified),
+        // JSON text binds as the text, which a JSON column takes as it is (MySQL's JSON, SQL Server's checked text).
+        JsonText json => json.Value,
         Enum enumValue when NativeEnumOf(enumValue.GetType()) is not null => Modeling.EnumLabels.Label(enumValue),
         _ when Modeling.JsonMembers.IsValue(value) => Modeling.JsonMembers.Text(value),
         _ => value,
