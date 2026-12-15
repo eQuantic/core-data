@@ -257,6 +257,7 @@ public sealed class MySqlTestDatabase : IDisposable
         // A module's own mappings, contributed before the database: the appointments' table composes into its model.
         services.AddRelationalModel(model => MomentSchema.Configure(model));
         services.AddRelationalModel(model => JsonTextSchema.Configure(model));
+        services.AddRelationalModel(model => RowClaimSchema.Configure(model));
         services.AddMySqlDatabase(connectionString, model => TestSchema.Configure(ReadShapesSchema.Configure(model)));
         services.AddMySqlRepositories();
         services.AddMySqlMigrations(typeof(TestSchema).Assembly);

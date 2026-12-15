@@ -427,6 +427,20 @@ public abstract class SqlDialect
     public virtual string ForUpdateClause => " FOR UPDATE";
 
     /// <summary>
+    ///     What follows the table of a locking read (<c>QueryOptions.ForUpdate</c>): nothing where the lock is a clause at
+    ///     the end of the statement, a table hint where it is one (SQL Server).
+    /// </summary>
+    /// <param name="skipLocked">Whether the read leaves out the rows another transaction holds.</param>
+    public virtual string RowLockTableHint(bool skipLocked) => string.Empty;
+
+    /// <summary>
+    ///     The clause that ends a locking read (<c>QueryOptions.ForUpdate</c>), after its paging: <c>FOR UPDATE</c>, with
+    ///     <c>SKIP LOCKED</c> to leave out the rows another transaction holds.
+    /// </summary>
+    /// <param name="skipLocked">Whether the read leaves out the rows another transaction holds.</param>
+    public virtual string RowLockClause(bool skipLocked) => skipLocked ? " FOR UPDATE SKIP LOCKED" : " FOR UPDATE";
+
+    /// <summary>
     ///     How this engine takes a named lock (<c>ILockingUnitOfWork.AcquireLockAsync</c>), or <c>null</c> when it has
     ///     no lock of its own: the unit of work then refuses, rather than imitate one with a table.
     /// </summary>
