@@ -25,6 +25,11 @@ truth lives.
 - Concurrency tokens, composite keys, facets (`varchar(n)`, `decimal(p,s)`), converters,
   navigations/includes, GROUP BY/HAVING, UNION/UNION ALL — the full
   [relational engine surface](../concepts/contracts.md).
+- A list of scalars (`List<string>`, `Guid[]`) is a `JSON` column holding an array, and
+  `x.Tags.Contains(v)` is `JSON_CONTAINS` — see [Fluent configuration](../modeling/fluent.md). MariaDB
+  compares JSON numbers as doubles, so an integer too long for one is looked for in the column's text as
+  well. A required list (or any JSON member) added to a table with rows takes its default as an
+  expression, which MySQL accepts from 8.0.13.
 - Read shapes on both dialects: shaped includes ranked with `ROW_NUMBER()` (MySQL 8.0, MariaDB
   10.2 or later), relation counts as correlated subqueries, nulls placed by ordering on
   `CASE WHEN col IS NULL` (neither engine has `NULLS FIRST`), `LIMIT`/`OFFSET` pages without a count

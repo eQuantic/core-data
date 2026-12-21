@@ -162,11 +162,17 @@ public sealed class FilterInterpreterTests
         Assert.That(filter.Function, Is.EqualTo("Contains"));
         Assert.That(filter.Member, Is.EqualTo("Name"));
         Assert.That(filter.Arguments, Is.EqualTo(new object?[] { "word" }));
+
+        // A third argument is one of the marker's own, not a comparer.
+        var near = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => FullText.Contains(x.Name, "word", 3));
+        Assert.That(near.Arguments, Is.EqualTo(new object?[] { "word", 3 }));
     }
 
     private static class FullText
     {
         public static bool Contains(string text, string word) => text.Contains(word);
+
+        public static bool Contains(string text, string word, int distance) => distance >= 0 && text.Contains(word);
     }
 
     [Test]

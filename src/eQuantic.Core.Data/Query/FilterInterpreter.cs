@@ -306,9 +306,10 @@ public static class FilterInterpreter
         }
 
         // The third operand is a comparer: with none, the values compare by the store's own equality; no store takes another.
+        // A static call with three that is not the framework's own is a function a dialect may translate.
         if (operands.Count == 3 && !(NodeEvaluation.TryValue(operands[2], out var comparer) && comparer is null))
         {
-            throw Unsupported(call);
+            return call.Object is null && !IsSequenceMethod(call.Method) ? false : throw Unsupported(call);
         }
 
         if (Path(operands[0]) is { } collection)

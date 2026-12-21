@@ -268,7 +268,7 @@ internal static class FlushOrderScenarios
 
             var refusal = Assert.ThrowsAsync<DuplicateKeyException>(() => CommitAsync(scope))!;
             Assert.That(refusal.ConstraintName, Is.EqualTo("ux_wiki_pages_slug"));
-            Assert.That(refusal.Message, Does.Contain("cannot exchange a unique value in one commit"));
+            Assert.That(refusal.Message, Does.Contain("Two rows cannot exchange a unique value in one commit"));
             Assert.That(refusal.InnerException, Is.InstanceOf<DbException>());
         }
 

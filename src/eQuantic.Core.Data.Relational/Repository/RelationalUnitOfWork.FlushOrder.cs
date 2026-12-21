@@ -195,9 +195,9 @@ public abstract partial class RelationalUnitOfWork
             .GroupBy(write => write.Configuration.TableName)
             .Any(table => table.Count() > 1 && table.Any(write => write.Kind == PendingWriteKind.Update))
             ? new DuplicateKeyException(
-                refusal.Message + " The commit writes several rows of one table: its updates and deletes run in the order they were " +
-                "staged, so stage the one that frees a unique value before the one that takes it. Two rows cannot exchange a " +
-                "unique value in one commit: give one of them another value first.",
+                refusal.Message + " If another row this commit writes holds the value: updates and deletes run in the order they " +
+                "were staged, so stage the one that frees it before the one that takes it. Two rows cannot exchange a unique " +
+                "value in one commit: give one of them another value first.",
                 refusal.ConstraintName, refusal.InnerException)
             : null;
 }

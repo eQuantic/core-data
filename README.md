@@ -202,7 +202,8 @@ indexing policy).
 
 - **A complete SQL target (PostgreSQL)** — `OR`/`NOT`/`!=`/`NULL` push down whole with C# semantics
   preserved (`== null` → `IS NULL`, `!=` matches `NULL` rows, `Contains` with a `null` in the list
-  matches `NULL` columns), arrays are native (`= ANY`, atomic append/remove), scalar-keyed
+  matches `NULL` columns), arrays are native (`= ANY`, atomic append/remove; a JSON array on SQL
+  Server, MySQL and MariaDB), scalar-keyed
   dictionaries are **`jsonb` document columns** (`ContainsKey` pushes down as the `?` operator, the
   indexer — `x.Attributes["tier"] == "gold"` — as `->>`), sorting works on any column and paging is
   native `LIMIT/OFFSET` plus keyset continuation.

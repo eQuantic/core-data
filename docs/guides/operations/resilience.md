@@ -21,7 +21,9 @@ The rules, exactly as implemented:
   applied it* is not idempotent — blind retry risks double-applying. Enabling `RetryCommits` is
   your statement that the flush is safe to repeat (idempotent upserts, or conflict detection via
   [concurrency tokens](../writing/concurrency.md) — with tokens, a duplicate retry surfaces as a
-  conflict instead of a double write). The flush pipeline is re-runnable precisely for this.
+  conflict instead of a double write). The flush pipeline is re-runnable precisely for this: an entity
+  takes its new version only once the `COMMIT` went through, so a retry matches the version the row still
+  holds, and a commit that never succeeds leaves the entities with the versions they were read with.
 - **Nothing retries inside an explicit transaction.** The transaction's state on the server is
   unknowable mid-flight; retrying inside would lie about atomicity. The failure propagates and the
   caller owns the transaction-level retry.

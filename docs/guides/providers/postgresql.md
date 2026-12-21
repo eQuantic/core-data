@@ -9,6 +9,7 @@ the shared relational engine exercises all of it.
 |---|---|
 | Atomic commit | one batched flush in a transaction, `RETURNING` for identity keys |
 | jsonb | dictionary/document members map to `jsonb` columns; GIN-indexable |
+| Arrays | a list of scalars is an array column (`text[]`, `uuid[]`): `x.Tags.Contains(v)` is `@p = ANY(col)`, and a set-based update appends to it and removes from it in place |
 | Search | `[SearchIndex]` → **GIN trigram** (`pg_trgm`): `Contains`/`EndsWith` stop scanning |
 | Indexes | filtered (partial) with typed predicates, GIN, composite with directions, unique |
 | Concurrency | versioned token (`int`/`long`/`Guid`) — see [Concurrency](../writing/concurrency.md) |
