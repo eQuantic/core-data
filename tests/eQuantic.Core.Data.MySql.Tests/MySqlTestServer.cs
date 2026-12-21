@@ -10,7 +10,7 @@ using eQuantic.Core.Data.Relational.Extensions;
 
 namespace eQuantic.Core.Data.MySql.Tests;
 
-/// <summary>An order entity for the MySQL tests (no collection members — MySQL has no array columns).</summary>
+/// <summary>An order entity for the MySQL tests.</summary>
 public sealed class SaleOrder : IEntity<Guid>
 {
     public Guid Id { get; set; }

@@ -10,7 +10,7 @@ using eQuantic.Core.Data.Relational.Extensions;
 
 namespace eQuantic.Core.Data.SqlServer.Tests;
 
-/// <summary>An order entity for the SQL Server tests (no collection members — no array columns).</summary>
+/// <summary>An order entity for the SQL Server tests.</summary>
 public sealed class SaleOrder : IEntity<Guid>
 {
     public Guid Id { get; set; }

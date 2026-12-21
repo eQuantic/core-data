@@ -55,8 +55,8 @@ and key order, so compare it as JSON, not as a string. A null test (`x.Metadata 
 same on every engine; any other comparison compares as the store compares JSON. Only a `string`
 member can declare it, and not one with its own converter.
 
-**Lists of scalars.** A member that is a list or an array of scalars (`List<string>`, `Guid[]`,
-`int?[]`) needs no declaration. PostgreSQL stores it as an array column. SQL Server, MySQL and MariaDB
+**Lists of scalars.** A member that is a list, an array or a set of scalars (`List<string>`, `Guid[]`,
+`int?[]`, `HashSet<string>`) needs no declaration. PostgreSQL stores it as an array column. SQL Server, MySQL and MariaDB
 have none, so there it is a JSON array in the same column `Json(...)` gets, written by entity writes,
 upserts, bulk inserts and a set-based update that assigns the whole list:
 

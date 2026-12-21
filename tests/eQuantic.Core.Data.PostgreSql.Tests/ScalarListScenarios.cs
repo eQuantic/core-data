@@ -69,6 +69,12 @@ public sealed class Mailing : IEntity<Guid>
 
     public int?[] Gaps { get; set; } = [];
 
+    public HashSet<string> Marks { get; set; } = [];
+
+    public System.Collections.Generic.ISet<MailingDay> Rests { get; set; } = new HashSet<MailingDay>();
+
+    public HashSet<MailingTone> Moods { get; set; } = [];
+
     /// <summary>Stored as the member's own converter writes it.</summary>
     public List<string> Joined { get; set; } = [];
 
@@ -95,6 +101,8 @@ public sealed class PresetMailing : IEntity<Guid>
     public Guid Id { get; set; } = Guid.NewGuid();
 
     public List<string> Tags { get; set; } = [];
+
+    public HashSet<string> Marks { get; set; } = [];
 
     public Guid GetKey() => Id;
 
@@ -152,11 +160,15 @@ internal static class ScalarListScenarios
         Owners = [Guid.Parse("0197C0DE-0000-7000-8000-00000000000A"), Guid.NewGuid()],
         Tones = [MailingTone.Loud, MailingTone.Calm],
         Days = [MailingDay.Friday, MailingDay.Monday],
-        Moments = [new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc).AddTicks(1234560)],
+        // One of each kind: a store takes the instant, wherever the process runs.
+        Moments = [new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc).AddTicks(1234560), new DateTime(2026, 7, 4, 5, 6, 7, DateTimeKind.Utc).ToLocalTime()],
         Instants = [new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.FromHours(-3))],
         Spans = [TimeSpan.FromMinutes(90), new TimeSpan(1, 2, 3, 4)],
         Blobs = [[1, 2, 255], []],
         Gaps = [1, null, 3],
+        Marks = ["one", "two"],
+        Rests = new HashSet<MailingDay> { MailingDay.Friday },
+        Moods = [MailingTone.Calm],
         Joined = ["one", "two"],
     };
 
@@ -174,12 +186,15 @@ internal static class ScalarListScenarios
             Assert.That(read.Owners, Is.EqualTo(written.Owners));
             Assert.That(read.Tones, Is.EqualTo(written.Tones));
             Assert.That(read.Days, Is.EqualTo(written.Days));
-            Assert.That(read.Moments, Is.EqualTo(written.Moments));
+            Assert.That(read.Moments, Is.EqualTo(written.Moments.Select(moment => moment.ToUniversalTime())), "the same instants");
             Assert.That(read.Moments.Select(moment => moment.Kind), Is.All.EqualTo(DateTimeKind.Utc));
             Assert.That(read.Instants, Is.EqualTo(written.Instants), "the same instants");
             Assert.That(read.Spans, Is.EqualTo(written.Spans));
             Assert.That(read.Blobs, Is.EqualTo(written.Blobs));
             Assert.That(read.Gaps, Is.EqualTo(written.Gaps));
+            Assert.That(read.Marks, Is.EquivalentTo(written.Marks));
+            Assert.That(read.Rests, Is.EquivalentTo(written.Rests));
+            Assert.That(read.Moods, Is.EquivalentTo(written.Moods));
             Assert.That(read.Joined, Is.EqualTo(written.Joined));
         });
     }
@@ -436,7 +451,8 @@ internal static class ScalarListScenarios
 
     internal static void RegisterPreset(IServiceCollection services) =>
         services.AddRelationalModel(model => model.Entity<PresetMailing>(preset => preset
-            .Table("preset_mailings").Required(x => x.Tags).Default(x => x.Tags, new List<string> { @"a\b", "it's \"new\"" })));
+            .Table("preset_mailings").Required(x => x.Tags).Default(x => x.Tags, new List<string> { @"a\b", "it's \"new\"" })
+            .Required(x => x.Marks).Default(x => x.Marks, new HashSet<string> { "one" })));
 
     /// <summary>A required list added to a table with rows gives them its default. On a database of its own.</summary>
     public static async Task ARequiredListIsAddedWithItsDefault(Func<IServiceScope> newScope)
@@ -460,7 +476,7 @@ internal static class ScalarListScenarios
                 await drop.ExecuteNonQueryAsync();
             }
 
-            foreach (var sql in new[] { "ALTER TABLE preset_mailings DROP COLUMN tags", $"INSERT INTO preset_mailings (id) VALUES ('{id}')" })
+            foreach (var sql in new[] { "ALTER TABLE preset_mailings DROP COLUMN tags", "ALTER TABLE preset_mailings DROP COLUMN marks", $"INSERT INTO preset_mailings (id) VALUES ('{id}')" })
             {
                 await using var command = connection.CreateCommand();
                 command.CommandText = sql;
@@ -469,10 +485,11 @@ internal static class ScalarListScenarios
         }
 
         var add = new MigrationBuilder();
-        add.For<PresetMailing>(preset => preset.AddField(x => x.Tags));
+        add.For<PresetMailing>(preset => preset.AddField(x => x.Tags).AddField(x => x.Marks));
         await executor.ApplyAsync(add.Operations);
 
         var read = await scope.ServiceProvider.GetRequiredService<IAsyncRepository<PresetMailing, Guid>>().GetAsync(id);
         Assert.That(read!.Tags, Is.EqualTo(new[] { @"a\b", "it's \"new\"" }));
+        Assert.That(read.Marks, Is.EqualTo(new[] { "one" }));
     }
 }
