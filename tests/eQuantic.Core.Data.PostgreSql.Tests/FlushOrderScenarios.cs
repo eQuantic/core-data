@@ -244,13 +244,14 @@ internal static class FlushOrderScenarios
 
         var page = new WikiPage { Slug = "draft" };
         await Repo<WikiPage>(scope).AddAsync(page);
-        await Repo<WikiPage>(scope).ModifyAsync(page);
+        // Another instance: were the update sent first, it would find no row, and the insert would leave the draft.
+        await Repo<WikiPage>(scope).ModifyAsync(new WikiPage { Id = page.Id, Slug = "published" });
         var gone = new WikiPage { Slug = "gone" };
         await Repo<WikiPage>(scope).AddAsync(gone);
         await Repo<WikiPage>(scope).RemoveAsync(gone);
         await CommitAsync(scope);
 
-        Assert.That(await SlugsAsync(scope), Is.EquivalentTo(new Dictionary<Guid, string> { [page.Id] = "draft" }));
+        Assert.That(await SlugsAsync(scope), Is.EquivalentTo(new Dictionary<Guid, string> { [page.Id] = "published" }));
     }
 
     public static async Task TwoRowsThatExchangeAValueAreRefused(Func<IServiceScope> newScope)
