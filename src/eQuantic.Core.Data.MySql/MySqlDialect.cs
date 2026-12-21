@@ -9,7 +9,8 @@ namespace eQuantic.Core.Data.MySql;
 ///     MySQL's SQL flavour: snake_case naming, <c>`backtick`</c> identifiers, <c>LIMIT/OFFSET</c>, row-wise tuple
 ///     comparisons, and <c>AUTO_INCREMENT</c> keys — which MySQL cannot read back from an insert (no
 ///     <c>RETURNING</c>), so generated-key backfill is rejected with guidance: declare a client-generated key.
-///     Collection columns do not exist; collection clauses degrade to the gated client-side residual.
+///     Array columns do not exist: a list of scalars is stored as a <c>JSON</c> array, and a test of what it holds is
+///     <c>JSON_CONTAINS</c>.
 /// </summary>
 public class MySqlDialect : SqlDialect
 {
@@ -167,6 +168,29 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     public override bool EnumTypeRestrictsLabels => true;
+
+    /// <inheritdoc />
+    public override bool StoresListsAsJson => true;
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     <c>JSON_CONTAINS</c> compares JSON with JSON: text byte by byte, whatever the collation, and numbers exactly. It
+    ///     answers NULL for a null list.
+    /// </remarks>
+    public override string CollectionContains(string column, string parameter, bool key) =>
+        key ? base.CollectionContains(column, parameter, key) : $"JSON_CONTAINS({column}, {parameter})";
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     MySQL gives a <c>JSON</c> or <c>BLOB</c> column a default only as an expression, even when it is a literal: in
+    ///     parentheses (MySQL 8.0.13 and later, and every MariaDB in support).
+    /// </remarks>
+    public override string DefaultSql(RelationalColumn column, string literal) =>
+        SqlType(column) is "json" or "longblob" ? $"({literal})" : literal;
+
+    /// <inheritdoc />
+    /// <remarks>A backslash escapes in a MySQL text literal, so text is written through <see cref="TextLiteral" />.</remarks>
+    public override string Literal(object? value) => value is string text ? TextLiteral(text) : base.Literal(value);
 
     /// <inheritdoc />
     public override string TextLiteral(string text) => "'" + text.Replace("\\", "\\\\").Replace("'", "''") + "'";

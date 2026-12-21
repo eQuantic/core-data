@@ -44,8 +44,9 @@ public sealed record RelationalDateStorage(bool WithoutZone, int Precision)
 public readonly record struct ZonelessDate(DateTime Value);
 
 /// <summary>
-///     The text of a <c>string</c> member stored as JSON (<c>Json(...)</c>), bound for its JSON column: the dialect binds
-///     <see cref="Value" /> as the store's JSON type (PostgreSQL's <c>jsonb</c>), where a plain string would bind as text.
+///     The text bound for a JSON column: a <c>string</c> member stored as JSON (<c>Json(...)</c>), or a list a dialect
+///     without array columns stores as a JSON array. The dialect binds <see cref="Value" /> as the store's JSON type
+///     (PostgreSQL's <c>jsonb</c>), where a plain string would bind as text.
 ///     Part of the provider SPI; application code never sees it.
 /// </summary>
 /// <param name="Value">The JSON text.</param>
@@ -125,10 +126,20 @@ public sealed record RelationalColumn(PropertyInfo Property, string Name, Relati
     public RelationalDateStorage? DateStorage { get; init; }
 
     /// <summary>
-    ///     Whether the column is a <c>string</c> member stored as JSON, from <c>Json(...)</c>: the dialect gives it the
-    ///     store's JSON type, and its values bind as <see cref="JsonText" />.
+    ///     Whether the column holds JSON the engine writes as text: a <c>string</c> member stored as JSON, from
+    ///     <c>Json(...)</c>, or a list (<see cref="IsJsonList" />). The dialect gives it the store's JSON type, and its
+    ///     values bind as <see cref="JsonText" />.
     /// </summary>
     public bool IsJsonText { get; init; }
+
+    /// <summary>
+    ///     Whether the column is a list of scalars held as a JSON array, on a dialect without array columns
+    ///     (<see cref="SqlDialect.StoresListsAsJson" />).
+    /// </summary>
+    public bool IsJsonList => ListDialect is not null;
+
+    /// <summary>The dialect whose JSON the column's list is written in, or <c>null</c> when it is not one.</summary>
+    internal SqlDialect? ListDialect { get; init; }
 
     /// <summary>Reads the member from an entity as its <b>stored</b> value.</summary>
     public object? Read(object entity)
@@ -148,6 +159,11 @@ public sealed record RelationalColumn(PropertyInfo Property, string Name, Relati
     /// <summary>Converts a value that is about to bind against this column into its stored form.</summary>
     public object? Store(object? value)
     {
+        if (ListDialect is { } lists)
+        {
+            return value is null ? null : new JsonText(ScalarLists.Write((System.Collections.IEnumerable)value, lists));
+        }
+
         var stored = Converter is null ? value : Converter.ToStored(value);
         // A JSON text column binds its text as JSON, an entity write, a set-based update and a filter value alike.
         return IsJsonText && stored is string json ? new JsonText(json) : stored;
@@ -366,6 +382,8 @@ public sealed class RelationalModel
                 var converted = column.DateStorage is { } dates
                     ? (dates.WithoutZone ? " without zone, UTC" : " UTC") +
                       (dates.Precision >= 0 ? $", {dates.Precision} fractional digits" : string.Empty)
+                    : column.IsJsonList
+                        ? " list as a JSON array"
                     : column.IsJsonText
                         ? " JSON text"
                     : column.Converter is not null
@@ -989,7 +1007,7 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
             }
         }
 
-        // Scalar members (and collections of scalars, for stores with array columns) map to columns; entity
+        // Scalar members and collections of scalars (an array column, or a JSON one) map to columns; entity
         // references and entity collections are navigations — loaded through Include, never selected.
         var columns = typeof(TEntity)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
@@ -1001,13 +1019,17 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
             {
                 var facet = _facets.TryGetValue(property.Name, out var declared) ? declared : default;
                 var dates = _dates.TryGetValue(property.Name, out var declaredDates) ? declaredDates : null;
+                // A member's own converter wins: what it writes is what the column holds.
+                var isJsonList = _dialect.StoresListsAsJson && !_converters.ContainsKey(property.Name)
+                                                            && ScalarLists.ElementOf(property.PropertyType) is not null;
                 return new RelationalColumn(property,
                     _columnOverrides.TryGetValue(property.Name, out var explicitName) ? explicitName : _dialect.ColumnName(property.Name),
                     _converters.TryGetValue(property.Name, out var converter) ? converter : dates?.Converter(property.PropertyType))
                 {
                     IsRequired = _required.Contains(property.Name),
                     DateStorage = dates,
-                    IsJsonText = _json.Contains(property.Name),
+                    IsJsonText = isJsonList || _json.Contains(property.Name),
+                    ListDialect = isJsonList ? _dialect : null,
                     Length = facet.Length,
                     Precision = facet.Precision,
                     Scale = facet.Scale,
@@ -1076,7 +1098,7 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
                     $"Entity '{typeof(TEntity).Name}' has no member '{converted.Key}' to convert.");
             }
 
-            if (!IsScalar(converted.Value.StoredType))
+            if (!ScalarLists.IsScalar(converted.Value.StoredType))
             {
                 throw new InvalidOperationException(
                     $"The converter for '{converted.Key}' must store a scalar type; '{converted.Value.StoredType.Name}' is not.");
@@ -1151,32 +1173,6 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
         };
     }
 
-    private bool IsMapped(Type type)
-    {
-        if (IsScalar(type) || _dialect.IsDocumentColumn(type))
-        {
-            return true;
-        }
-
-        if (type == typeof(string) || type == typeof(byte[]) || !type.IsGenericType && !type.IsArray)
-        {
-            return false;
-        }
-
-        var element = type.IsArray
-            ? type.GetElementType()
-            : type.GetInterfaces().Append(type)
-                .FirstOrDefault(candidate => candidate.IsGenericType && candidate.GetGenericTypeDefinition() == typeof(IEnumerable<>))
-                ?.GetGenericArguments()[0];
-        return element is not null && IsScalar(element);
-    }
-
-    private static bool IsScalar(Type type)
-    {
-        type = Nullable.GetUnderlyingType(type) ?? type;
-        return type.IsPrimitive || type.IsEnum
-               || type == typeof(string) || type == typeof(decimal) || type == typeof(Guid)
-               || type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(TimeSpan)
-               || type == typeof(byte[]);
-    }
+    private bool IsMapped(Type type) =>
+        ScalarLists.IsScalar(type) || _dialect.IsDocumentColumn(type) || ScalarLists.ElementOf(type) is not null;
 }

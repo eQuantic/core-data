@@ -41,6 +41,12 @@ public static class PostgreSqlServiceCollectionExtensions
                         dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 32;
                     }
 
+                    // An array holding a NULL reads as an array of nullable elements, instead of being refused by the driver.
+                    if (dataSourceBuilder.ConnectionStringBuilder.ArrayNullabilityMode == ArrayNullabilityMode.Never)
+                    {
+                        dataSourceBuilder.ConnectionStringBuilder.ArrayNullabilityMode = ArrayNullabilityMode.PerInstance;
+                    }
+
                     // Serializes dictionary parameters into jsonb document columns.
                     dataSourceBuilder.EnableDynamicJson();
 

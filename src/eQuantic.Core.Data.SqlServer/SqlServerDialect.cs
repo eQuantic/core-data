@@ -6,8 +6,9 @@ namespace eQuantic.Core.Data.SqlServer;
 ///     SQL Server's SQL flavour: snake_case naming, <c>[bracketed]</c> identifiers, <c>OFFSET/FETCH</c> paging
 ///     (which demands an ORDER BY — the engine adds a deterministic key order when the query has none),
 ///     <c>IDENTITY</c> keys read back with <c>OUTPUT INSERTED</c>, and <c>(1=0)</c> for the empty-IN literal.
-///     Collection columns and row-wise tuple comparisons do not exist; those clauses degrade to the gated
-///     client-side residual.
+///     Array columns do not exist: a list of scalars is stored as a JSON array in checked text, and a test of what it
+///     holds reads it with <c>OPENJSON</c> (compatibility level 130 or later). Row-wise tuple comparisons do not exist
+///     either; those clauses degrade to the gated client-side residual.
 /// </summary>
 public class SqlServerDialect : SqlDialect
 {
@@ -344,6 +345,33 @@ public class SqlServerDialect : SqlDialect
         Enum enumValue when NativeEnumOf(enumValue.GetType()) is null => Convert.ToInt32(enumValue),
         _ => base.BindValue(value),
     };
+
+    /// <inheritdoc />
+    public override bool StoresListsAsJson => true;
+
+    /// <inheritdoc />
+    /// <remarks><c>OPENJSON</c> gives each element's own text, so the element looked for is bound as its text too.</remarks>
+    public override string ListItem(string json)
+    {
+        using var document = global::System.Text.Json.JsonDocument.Parse(json);
+        return document.RootElement.ValueKind == global::System.Text.Json.JsonValueKind.String
+            ? document.RootElement.GetString()!
+            : document.RootElement.GetRawText();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     A binary collation compares the text exactly, by case, whatever the database's; the lengths are compared as well
+    ///     because <c>=</c> ignores trailing spaces under every collation. A null list, like a null element looked for,
+    ///     answers NULL, which <c>EXISTS</c> alone would turn into false, and its negation into a match.
+    /// </remarks>
+    public override string CollectionContains(string column, string parameter, bool key) =>
+        key
+            ? base.CollectionContains(column, parameter, key)
+            : $"1 = CASE WHEN {column} IS NULL OR {parameter} IS NULL THEN NULL " +
+              $"WHEN EXISTS (SELECT 1 FROM OPENJSON({column}) AS [eqcd_item] " +
+              $"WHERE [eqcd_item].[value] = {parameter} COLLATE Latin1_General_100_BIN2 " +
+              $"AND DATALENGTH([eqcd_item].[value]) = DATALENGTH({parameter})) THEN 1 ELSE 0 END";
 
     /// <inheritdoc />
     public override string TextLiteral(string text) => "N'" + text.Replace("'", "''") + "'";

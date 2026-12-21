@@ -44,7 +44,7 @@ internal static class SqlFilterRenderer
                 Exists(exists.Member, relation),
             FunctionFilter function => Function(function),
             InFilter inFilter => In(inFilter),
-            CollectionFilter collection => dialect.CollectionContains(Column(collection.Member), Bind(collection.Value), collection.Key),
+            CollectionFilter collection => Membership(collection),
             TupleComparisonFilter tuple => dialect.TupleComparison(
                 tuple.Members.Select(Column).ToList(), tuple.Operator, tuple.Values.Select(Bind).ToList()),
             _ => throw new NotSupportedException($"Cannot render the filter '{node.GetType().Name}' to SQL."),
@@ -159,6 +159,23 @@ internal static class SqlFilterRenderer
             return $"EXISTS (SELECT 1 FROM {dialect.Quote(target.TableName)} {alias} WHERE {where})";
         }
 
+        // Whether the member's list holds a value. A converter's column holds what the converter wrote, never a list, and a
+        // dialect without array columns has lists only where it stores them as JSON, compared in the form they were written.
+        string Membership(CollectionFilter test)
+        {
+            var column = ColumnOf(test.Member);
+            if (column.Converter is not null || (dialect.StoresListsAsJson && !column.IsJsonList))
+            {
+                throw new NotSupportedException(
+                    $"'{configuration.EntityType.Name}.{test.Member}' is not stored as a list, so the store cannot look inside it.");
+            }
+
+            var value = column.IsJsonList && test.Value is { } item
+                ? dialect.ListItem(ScalarLists.Item(item, ScalarLists.ElementOf(column.Property.PropertyType)!, dialect))
+                : test.Value;
+            return dialect.CollectionContains(Column(test.Member), Bind(value), test.Key);
+        }
+
         string Function(FunctionFilter function)
         {
             var column = Column(function.Member);
@@ -213,6 +230,13 @@ internal static class SqlFilterRenderer
             if (configuration.ColumnFor(member) is not { } column)
             {
                 return value;
+            }
+
+            if (column.IsJsonList)
+            {
+                throw new NotSupportedException(
+                    $"'{configuration.EntityType.Name}.{member}' is stored as a JSON array, which the store does not compare as " +
+                    "a whole; test its elements with Contains(...), or the member with null.");
             }
 
             if (column.Converter is not null)

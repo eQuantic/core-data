@@ -422,7 +422,8 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
     /// </summary>
     private string Constraints(RelationalEntityConfiguration configuration, RelationalColumn column) =>
         (column.IsStoreGenerated ? _dialect.StoreGeneratedDdl(configuration.TableName, column)
-            : column.IsRequired ? " NOT NULL DEFAULT " + _dialect.Literal(_dialect.BindValue(column.Store(column.DefaultValue)))
+            : column.IsRequired ? " NOT NULL DEFAULT " +
+                                  _dialect.DefaultSql(column, _dialect.Literal(_dialect.BindValue(column.Store(column.DefaultValue))))
             : string.Empty)
         + (_dialect.CheckConstraintSql(_dialect.Quote(column.Name), column) is { } check ? " " + check : string.Empty);
 

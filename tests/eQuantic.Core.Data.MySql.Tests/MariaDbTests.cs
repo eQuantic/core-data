@@ -41,6 +41,7 @@ public sealed class MariaDbTests
             // Contributed after the database this time: the appointments' table composes into its model all the same.
             services.AddRelationalModel(model => MomentSchema.Configure(model));
             services.AddRelationalModel(model => JsonTextSchema.Configure(model));
+            services.AddRelationalModel(model => ScalarListSchema.Configure(model));
             services.AddRelationalModel(model => RowClaimSchema.Configure(model));
             services.AddMySqlRepositories();
             services.AddMySqlMigrations(typeof(MariaDbTests).Assembly);
@@ -174,6 +175,43 @@ public sealed class MariaDbTests
 
     [Test]
     public Task What_is_not_json_is_refused() => JsonTextScenarios.WhatIsNotJsonIsRefused(NewScope);
+
+    [Test]
+    public Task Every_scalar_round_trips() => ScalarListScenarios.EveryScalarRoundTrips(NewScope);
+
+    [Test]
+    public Task Null_stays_null_and_empty_stays_empty() => ScalarListScenarios.NullStaysNullAndEmptyStaysEmpty(NewScope);
+
+    [Test]
+    public Task A_set_based_update_replaces_the_list() => ScalarListScenarios.ASetBasedUpdateReplacesTheList(NewScope);
+
+    [Test]
+    public Task Adding_to_a_json_list_in_a_set_based_update_is_refused() => ScalarListScenarios.AddingToAJsonListInASetBasedUpdateIsRefused(NewScope);
+
+    [Test]
+    public Task An_upsert_and_a_bulk_insert_write_lists() => ScalarListScenarios.AnUpsertAndABulkInsertWriteLists(NewScope);
+
+    [Test]
+    public Task A_projection_and_raw_sql_read_lists() => ScalarListScenarios.AProjectionAndRawSqlReadLists(NewScope);
+
+    [Test]
+    public Task An_array_member_takes_contains() => ScalarListScenarios.AnArrayMemberTakesContains(NewScope);
+
+    [Test]
+    public Task Text_compares_exactly() => ScalarListScenarios.TextComparesExactly(NewScope);
+
+    [Test]
+    public Task A_null_list_matches_neither_the_test_nor_its_negation() => ScalarListScenarios.ANullListMatchesNeitherTheTestNorItsNegation(NewScope);
+
+    [Test]
+    public Task Every_scalar_is_found_in_its_list() => ScalarListScenarios.EveryScalarIsFoundInItsList(NewScope);
+
+    [Test]
+    public Task What_is_not_a_list_is_not_searched() => ScalarListScenarios.WhatIsNotAListIsNotSearched(NewScope);
+
+    [Test]
+    public async Task A_required_list_is_added_with_its_default() =>
+        await ScalarListScenarios.ARequiredListIsAddedWithItsDefault(await NewDatabaseAsync(ScalarListScenarios.RegisterPreset));
 
     [Test]
     public Task Two_row_claims_never_share_a_row() => RowClaimScenarios.TwoClaimsNeverShareARow(NewScope);
