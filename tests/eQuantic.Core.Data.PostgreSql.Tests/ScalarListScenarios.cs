@@ -55,6 +55,12 @@ public sealed class Mailing : IEntity<Guid>
 
     public IReadOnlyList<Guid> Owners { get; set; } = [];
 
+    public float[] Ratios { get; set; } = [];
+
+    public short[] Ranks { get; set; } = [];
+
+    public List<byte> Levels { get; set; } = [];
+
     public MailingTone[] Tones { get; set; } = [];
 
     public List<MailingDay> Days { get; set; } = [];
@@ -157,6 +163,9 @@ internal static class ScalarListScenarios
         Rates = [1.5m, -0.01m, 1234567890.123456789012m, 0m],
         Weights = [0.1, 1e20, -2.5, 3],
         Flags = [true, false],
+        Ratios = [0.1f, 1e20f, -2.5f],
+        Ranks = [short.MinValue, 7],
+        Levels = [0, 255],
         Owners = [Guid.Parse("0197C0DE-0000-7000-8000-00000000000A"), Guid.NewGuid()],
         Tones = [MailingTone.Loud, MailingTone.Calm],
         Days = [MailingDay.Friday, MailingDay.Monday],
@@ -183,6 +192,9 @@ internal static class ScalarListScenarios
             Assert.That(read.Rates, Is.EqualTo(written.Rates));
             Assert.That(read.Weights, Is.EqualTo(written.Weights));
             Assert.That(read.Flags, Is.EqualTo(written.Flags));
+            Assert.That(read.Ratios, Is.EqualTo(written.Ratios));
+            Assert.That(read.Ranks, Is.EqualTo(written.Ranks));
+            Assert.That(read.Levels, Is.EqualTo(written.Levels));
             Assert.That(read.Owners, Is.EqualTo(written.Owners));
             Assert.That(read.Tones, Is.EqualTo(written.Tones));
             Assert.That(read.Days, Is.EqualTo(written.Days));
@@ -420,6 +432,9 @@ internal static class ScalarListScenarios
             ["a double"] = x => x.Weights.Contains(0.1),
             ["a large double"] = x => x.Weights.Contains(1e20),
             ["a boolean"] = x => x.Flags.Contains(true),
+            ["a single"] = x => x.Ratios.Contains(0.1f),
+            ["a short"] = x => x.Ranks.Contains(short.MinValue),
+            ["a byte"] = x => x.Levels.Contains(255),
             ["a Guid"] = x => x.Owners.Contains(owner),
             ["an enum stored as its label"] = x => x.Tones.Contains(calm),
             ["an enum stored as its number"] = x => x.Days.Contains(MailingDay.Monday),
@@ -440,6 +455,8 @@ internal static class ScalarListScenarios
 
         Assert.That(() => NamesAsync(newScope, scenario, x => x.Joined.Contains("one")),
             Throws.TypeOf<NotSupportedException>(), "a member's own converter wrote the column");
+        Assert.That(() => NamesAsync(newScope, scenario, x => Enumerable.Contains(x.Name, 'f')),
+            Throws.TypeOf<NotSupportedException>(), "a text is one value, not a list of characters");
 
         using var scope = newScope();
         var snapshot = scope.ServiceProvider.GetRequiredService<IModelSnapshotSource>().Describe()

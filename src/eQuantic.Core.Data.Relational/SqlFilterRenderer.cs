@@ -159,15 +159,17 @@ internal static class SqlFilterRenderer
             return $"EXISTS (SELECT 1 FROM {dialect.Quote(target.TableName)} {alias} WHERE {where})";
         }
 
-        // Whether the member's list holds a value. A converter's column holds what the converter wrote, never a list, and a
-        // dialect without array columns has lists only where it stores them as JSON, compared in the form they were written.
+        // Whether the member's list holds a value, or its map a key. A converter's column holds what the converter wrote,
+        // never either. A text or a byte array is a sequence to C#, and one value to the store. A dialect without array
+        // columns has lists only where it stores them as JSON, compared in the form they were written.
         string Membership(CollectionFilter test)
         {
             var column = ColumnOf(test.Member);
-            if (column.Converter is not null || (dialect.StoresListsAsJson && !column.IsJsonList))
+            if (column.Converter is not null
+                || (!test.Key && (ScalarLists.IsScalar(column.Property.PropertyType) || (dialect.StoresListsAsJson && !column.IsJsonList))))
             {
                 throw new NotSupportedException(
-                    $"'{configuration.EntityType.Name}.{test.Member}' is not stored as a list, so the store cannot look inside it.");
+                    $"'{configuration.EntityType.Name}.{test.Member}' is not stored as a {(test.Key ? "map" : "list")}, so the store cannot look inside it.");
             }
 
             var value = column.IsJsonList && test.Value is { } item

@@ -85,6 +85,12 @@ public sealed class CassandraCqlRendererTests
     }
 
     [Test]
+    public void A_text_is_no_collection_to_look_inside()
+    {
+        Assert.That(() => Render(x => Enumerable.Contains(x.Status, 'a')), Throws.TypeOf<NotSupportedException>());
+    }
+
+    [Test]
     public void Non_key_predicate_needs_allow_filtering()
     {
         var (cql, _, filtering) = Render(x => x.Total > 100m);

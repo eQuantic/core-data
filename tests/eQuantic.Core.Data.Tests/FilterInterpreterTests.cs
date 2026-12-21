@@ -149,9 +149,17 @@ public sealed class FilterInterpreterTests
     }
 
     [Test]
-    public void A_character_of_a_text_member_is_not_a_membership_test()
+    public void A_list_of_characters_is_searched_as_any_other()
     {
-        Assert.That(() => FilterInterpreter.Interpret<Sample>(x => Enumerable.Contains(x.Name, 'a')), Throws.TypeOf<NotSupportedException>());
+        var filter = (CollectionFilter)FilterInterpreter.Interpret<Graded>(x => x.Letters.Contains('a'));
+
+        Assert.That(filter.Member, Is.EqualTo("Letters"));
+        Assert.That(filter.Value, Is.EqualTo('a'));
+    }
+
+    private sealed class Graded
+    {
+        public char[] Letters { get; set; } = [];
     }
 
     [Test]

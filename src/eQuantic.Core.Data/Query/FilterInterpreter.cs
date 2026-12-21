@@ -314,16 +314,13 @@ public static class FilterInterpreter
 
         if (Path(operands[0]) is { } collection)
         {
-            // A static call that is not the framework's own is a function a dialect may translate by its name, and one over
-            // characters may be looking inside a text member, which is no collection column.
+            // A static call that is not the framework's own is a function a dialect may translate by its name.
             if (call.Object is null && !IsSequenceMethod(call.Method))
             {
                 return false;
             }
 
-            filter = call.Object is null && OverCharacters(call.Method)
-                ? throw Unsupported(call)
-                : new CollectionFilter(collection, Value(operands[1]), key: false);
+            filter = new CollectionFilter(collection, Value(operands[1]), key: false);
             return true;
         }
 
@@ -339,10 +336,6 @@ public static class FilterInterpreter
     private static bool IsSequenceMethod(eQuantic.Linq.Expressions.Metadata.MethodRef method) =>
         method.DeclaringType?.Name is { } name
         && (name.EndsWith(nameof(Enumerable), StringComparison.Ordinal) || name.EndsWith(nameof(MemoryExtensions), StringComparison.Ordinal));
-
-    private static bool OverCharacters(eQuantic.Linq.Expressions.Metadata.MethodRef method) =>
-        method.GenericArguments is [{ Name: { } name }]
-        && (name.Equals("char", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".Char", StringComparison.Ordinal));
 
     // ---------------------------------------------------------------- text without regard to case
 
