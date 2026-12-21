@@ -128,6 +128,42 @@ public sealed class MariaDbTests
     public Task An_upsert_inserts_then_updates() => WriteOutcomeScenarios.UpsertInsertsThenUpdates(NewScope);
 
     [Test]
+    public async Task An_insert_waits_for_the_update_that_frees_its_value() =>
+        await FlushOrderScenarios.AnInsertWaitsForTheUpdateThatFreesItsValue(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task An_insert_waits_for_the_delete_that_frees_its_value() =>
+        await FlushOrderScenarios.AnInsertWaitsForTheDeleteThatFreesItsValue(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task A_filtered_value_is_freed_before_it_is_taken() =>
+        await FlushOrderScenarios.AFilteredValueIsFreedBeforeItIsTaken(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task The_rows_that_reference_a_waiting_insert_wait_with_it() =>
+        await FlushOrderScenarios.TheRowsThatReferenceAWaitingInsertWaitWithIt(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task An_update_that_needs_the_new_row_runs_after_it() =>
+        await FlushOrderScenarios.AnUpdateThatNeedsTheNewRowRunsAfterIt(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task A_row_is_replaced_and_the_old_one_deleted() =>
+        await FlushOrderScenarios.ARowIsReplacedAndTheOldOneDeleted(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task A_row_added_and_then_modified_in_one_commit() =>
+        await FlushOrderScenarios.ARowAddedAndThenModifiedInOneCommit(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task Two_rows_that_exchange_a_value_are_refused() =>
+        await FlushOrderScenarios.TwoRowsThatExchangeAValueAreRefused(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task A_taken_value_nothing_frees_is_refused_plainly() =>
+        await FlushOrderScenarios.ATakenValueNothingFreesIsRefusedPlainly(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
     public Task A_json_text_member_round_trips() => JsonTextScenarios.JsonTextRoundTrips(NewScope);
 
     [Test]

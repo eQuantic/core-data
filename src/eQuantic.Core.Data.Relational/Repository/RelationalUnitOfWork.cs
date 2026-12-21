@@ -347,7 +347,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
             return 0;
         }
 
-        var writes = OrderedByForeignKeys(_pending);
+        var writes = InsertsAfterWhatFreesTheirValues(OrderedByForeignKeys(_pending));
         _pending.Clear();
 
         using var activity = DataActivitySource.Instance.StartActivity($"{Dialect.System}.commit", ActivityKind.Client);
@@ -371,6 +371,10 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
             }
 
             return flushed;
+        }
+        catch (DuplicateKeyException refusal) when (OrderedRefusal(writes, refusal) is { } explained)
+        {
+            throw explained;
         }
         catch (ConcurrencyConflictException conflict)
         {
@@ -443,14 +447,16 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
                 throw new ConcurrencyConflictException(writes.Count, affected);
             }
 
-            foreach (var (write, newVersion) in bumped)
-            {
-                write.Configuration.ConcurrencyToken!.Property.SetValue(write.Entity, newVersion);
-            }
-
             if (local is not null)
             {
                 await local.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            // Only now do the rows hold the new versions. A COMMIT that fails rolls them back, and the entities have to
+            // keep the ones they were read with: they are what a retried flush matches the rows against.
+            foreach (var (write, newVersion) in bumped)
+            {
+                write.Configuration.ConcurrencyToken!.Property.SetValue(write.Entity, newVersion);
             }
         }
         catch
@@ -936,7 +942,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
     ///     The staged writes in an order the model's foreign keys accept: the insert of a referenced row before the insert or
     ///     update of a row that references it, and the delete of a referencing row before the delete of the row it
     ///     references. Writes with no such dependency keep their staged order, and so does a set whose dependencies form a
-    ///     cycle (the store then reports what it refuses).
+    ///     cycle (the store then reports what it refuses). <see cref="InsertsAfterWhatFreesTheirValues" /> runs over the result.
     /// </summary>
     private static List<PendingWrite> OrderedByForeignKeys(List<PendingWrite> staged)
     {
