@@ -516,9 +516,9 @@ internal static class CassandraInclude
     /// <summary>How many chunks of a related read run at once.</summary>
     private const int ChunkQueries = 8;
 
+    /// <summary>The columns the client-side filters read: every one when a filter hands the row to a method of its own.</summary>
     private static IEnumerable<string> ResidualColumns(CassandraEntityConfiguration configuration, CassandraCqlPlan plan) =>
-        plan.Residual.SelectMany(predicate => new MemberCollector(predicate.Parameters[0]).Collect(predicate.Body))
-            .Select(configuration.ColumnFor);
+        EntityReads.Members(plan.Residual)?.Select(configuration.ColumnFor) ?? configuration.Columns.Select(column => column.Name);
 
     /// <summary>Builds <c>x =&gt; keys.Contains(x.Member)</c>: an <c>IN</c> over the keys.</summary>
     private static Expression<Func<T, bool>> In<T>(PropertyInfo member, IReadOnlyList<object?> values)
@@ -561,26 +561,4 @@ internal static class CassandraInclude
             property.GetCustomAttribute<ForeignKeyAttribute>()?.Name.Equals(referenced, StringComparison.OrdinalIgnoreCase) == true)
         ?? type.GetProperties(Members).FirstOrDefault(property =>
             property.Name.Equals($"{referenced}Id", StringComparison.OrdinalIgnoreCase));
-
-    private sealed class MemberCollector(ParameterExpression parameter) : ExpressionVisitor
-    {
-        private readonly HashSet<string> _members = new(StringComparer.OrdinalIgnoreCase);
-
-        public IEnumerable<string> Collect(Expression body)
-        {
-            Visit(body);
-            return _members;
-        }
-
-        protected override Expression VisitMember(MemberExpression node)
-        {
-            if (node.Expression == parameter)
-            {
-                _members.Add(node.Member.Name);
-                return node;
-            }
-
-            return base.VisitMember(node);
-        }
-    }
 }

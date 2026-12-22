@@ -55,6 +55,8 @@ public sealed class RelRun : IEntity<Guid>
 
     public string Status { get; set; } = "";
 
+    public bool Failed() => Status == "failed";
+
     public Guid GetKey() => Id;
 
     public void SetKey(Guid key) => Id = key;
@@ -393,6 +395,15 @@ public sealed class CassandraQueryPredicateTests : CassandraIntegrationTest
         }
 
         Assert.That(await Titles(space, x => true), Is.EqualTo(new[] { "kept", "kept" }));
+    }
+
+    [Test]
+    public async Task A_condition_that_hands_the_related_row_to_a_method_of_its_own_reads_it_whole()
+    {
+        var (space, _) = await SeedItemsAsync();
+
+        Assert.That(await Titles(space, x => x.Runs!.Any(r => r.Failed())), Is.EqualTo(new[] { "A" }), "the method reads the run's status");
+        Assert.That(await Titles(space, x => x.Runs!.All(r => !r.Failed())), Is.EqualTo(new[] { "B", "C" }));
     }
 
     [Test]
