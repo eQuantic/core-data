@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using eQuantic.Core.Data.CosmosDb.Repository;
 using eQuantic.Core.Data.Query;
+using eQuantic.Linq.Expressions;
 using Microsoft.Azure.Cosmos.Linq;
 
 namespace eQuantic.Core.Data.CosmosDb;
@@ -220,7 +221,7 @@ internal static class CosmosPredicates
 
             return visited is BinaryExpression { NodeType: ExpressionType.NotEqual } inequality
                    && (Folded(inequality.Left) ?? Folded(inequality.Right)) is { } member
-                   && (!Reads(inequality.Left) || !Reads(inequality.Right))
+                   && (!inequality.Left.ReadsParameter() || !inequality.Right.ReadsParameter())
                 ? Expression.OrElse(inequality, NullOrAbsent(member))
                 : visited;
         }
@@ -233,14 +234,14 @@ internal static class CosmosPredicates
         private static Expression? NullGuard(Expression expression) => expression switch
         {
             MethodCallExpression { Object: { } receiver, Arguments: [var argument, _] } call when TextEquals(call) is not null =>
-                (Reads(receiver), Reads(argument)) switch
+                (receiver.ReadsParameter(), argument.ReadsParameter()) switch
                 {
                     (true, true) => Expression.OrElse(NullOrAbsent(receiver), NullOrAbsent(argument)),
                     (true, false) => NullOrAbsent(receiver),
                     (false, true) => NullOrAbsent(argument),
                     _ => null,
                 },
-            BinaryExpression { NodeType: ExpressionType.Equal } equality when !Reads(equality.Left) || !Reads(equality.Right) =>
+            BinaryExpression { NodeType: ExpressionType.Equal } equality when !equality.Left.ReadsParameter() || !equality.Right.ReadsParameter() =>
                 (Folded(equality.Left) ?? Folded(equality.Right)) is { } member ? NullOrAbsent(member) : null,
             _ => null,
         };
@@ -256,13 +257,13 @@ internal static class CosmosPredicates
         /// <summary>The member of <c>x.Name.ToLower()</c> / <c>ToUpper()</c>, or <c>null</c>.</summary>
         private static Expression? Folded(Expression expression) =>
             expression is MethodCallExpression { Object: { } member, Arguments.Count: 0, Method.Name: nameof(string.ToLower) or nameof(string.ToUpper) } call
-            && call.Method.DeclaringType == typeof(string) && Reads(member)
+            && call.Method.DeclaringType == typeof(string) && member.ReadsParameter()
                 ? member
                 : null;
 
         /// <summary>Whether a parameter-free expression evaluates to null.</summary>
         private static bool IsNull(Expression expression) =>
-            !Reads(expression)
+            !expression.ReadsParameter()
             && (expression is ConstantExpression constant
                 ? constant.Value
                 : Expression.Lambda(Expression.Convert(expression, typeof(object))).Compile(preferInterpretation: true).DynamicInvoke()) is null;
@@ -288,7 +289,7 @@ internal static class CosmosPredicates
             {
                 var (left, right) = equals.Object is null ? (equals.Arguments[0], equals.Arguments[1]) : (equals.Object, equals.Arguments[0]);
                 var comparison = equals.Arguments[^1];
-                switch (Reads(left), Reads(right))
+                switch (left.ReadsParameter(), right.ReadsParameter())
                 {
                     case (false, false):
                         // No member: the SDK evaluates it, as C# does (a null among the values included).
@@ -306,7 +307,7 @@ internal static class CosmosPredicates
                             Expression.AndAlso(Expression.AndAlso(Expression.Not(leftMissing), Expression.Not(rightMissing)),
                                 Expression.Call(left, InstanceEquals, right, comparison)));
                     default:
-                        var (member, value) = Reads(left) ? (left, right) : (right, left);
+                        var (member, value) = left.ReadsParameter() ? (left, right) : (right, left);
                         if (IsNull(value))
                         {
                             // A member equal to null is its null test, on every engine; STRINGEQUALS would answer undefined.
@@ -318,7 +319,7 @@ internal static class CosmosPredicates
             }
 
             if (visited is { Method.Name: nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains), Object: { } matched }
-                && visited.Arguments.Count > 0 && visited.Arguments[0].Type == typeof(string) && Reads(matched) && IsNull(visited.Arguments[0]))
+                && visited.Arguments.Count > 0 && visited.Arguments[0].Type == typeof(string) && matched.ReadsParameter() && IsNull(visited.Arguments[0]))
             {
                 // C# refuses a match against null; Cosmos DB would answer undefined, which reads as "no row".
                 throw new NotSupportedException($"A text match of '{matched}' needs a string value; '{visited.Method.Name}' was given null.");
@@ -337,22 +338,6 @@ internal static class CosmosPredicates
                 { Object: { } receiver, Method.Name: nameof(string.ToUpperInvariant), Arguments.Count: 0 } => Expression.Call(receiver, ToUpper),
                 _ => visited,
             };
-        }
-
-        private static bool Reads(Expression expression)
-        {
-            var reads = false;
-            new ParameterSeeker(() => reads = true).Visit(expression);
-            return reads;
-        }
-
-        private sealed class ParameterSeeker(Action found) : ExpressionVisitor
-        {
-            protected override Expression VisitParameter(ParameterExpression node)
-            {
-                found();
-                return node;
-            }
         }
     }
 

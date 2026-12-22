@@ -652,7 +652,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         NotNull(selector);
         ReadShapes.RefuseForDistinct(options);
         ReadShapes.RefuseRowLocks(options, "a distinct read");
-        var members = MapColumns(selector) ?? throw new NotSupportedException(DistinctMembersOnly);
+        var members = EntityReads.Members(selector) ?? throw new NotSupportedException(DistinctMembersOnly);
         var plan = GatedPlan(options, filter);
 
         if (plan.Residual.Count > 0)
@@ -781,7 +781,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 .ConfigureAwait(false);
         }
 
-        var mapColumns = MapColumns(map);
+        var mapColumns = EntityReads.Members(map);
 
         if (mapColumns is not null && options is not { IncludePaths.Count: > 0 })
         {
@@ -1159,7 +1159,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         var names = new HashSet<string>(mapColumns, StringComparer.OrdinalIgnoreCase);
         if (plan.Residual.Count > 0)
         {
-            var residualColumns = ColumnsOf(plan.Residual);
+            var residualColumns = EntityReads.Members(plan.Residual);
             if (residualColumns is null)
             {
                 return _configuration.Columns;
@@ -1241,76 +1241,5 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     private static List<Func<TEntity, bool>> Compile(IReadOnlyList<LambdaExpression> residual) =>
         residual.Select(PredicateNormalizer.CompileResidual<TEntity>).ToList();
 
-    /// <summary>The first-segment members the map reads from the entity, or null when it needs the whole entity.</summary>
-    private static IReadOnlyCollection<string>? MapColumns(LambdaExpression map)
-    {
-        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return ColumnCollector.TryCollect(map, columns) ? columns : null;
-    }
-
-    private static HashSet<string>? ColumnsOf(IReadOnlyList<LambdaExpression> predicates)
-    {
-        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var predicate in predicates)
-        {
-            if (!ColumnCollector.TryCollect(predicate, columns))
-            {
-                return null;
-            }
-        }
-
-        return columns;
-    }
-
     private static T NotNull<T>(T value) where T : class => value ?? throw new ArgumentNullException(typeof(T).Name);
-
-    /// <summary>Collects the first-segment members a lambda reads from its parameter; false when it needs the whole entity.</summary>
-    private sealed class ColumnCollector : ExpressionVisitor
-    {
-        private readonly ParameterExpression _parameter;
-        private readonly HashSet<string> _columns;
-        private bool _wholeEntity;
-
-        private ColumnCollector(ParameterExpression parameter, HashSet<string> columns)
-        {
-            _parameter = parameter;
-            _columns = columns;
-        }
-
-        public static bool TryCollect(LambdaExpression lambda, HashSet<string> columns)
-        {
-            var collector = new ColumnCollector(lambda.Parameters[0], columns);
-            collector.Visit(lambda.Body);
-            return !collector._wholeEntity;
-        }
-
-        protected override Expression VisitMember(MemberExpression node)
-        {
-            Expression? root = node;
-            MemberExpression? closest = null;
-            while (root is MemberExpression member)
-            {
-                closest = member;
-                root = member.Expression;
-            }
-
-            if (ReferenceEquals(root, _parameter))
-            {
-                _columns.Add(closest!.Member.Name);
-                return node;
-            }
-
-            return base.VisitMember(node);
-        }
-
-        protected override Expression VisitParameter(ParameterExpression node)
-        {
-            if (ReferenceEquals(node, _parameter))
-            {
-                _wholeEntity = true;
-            }
-
-            return node;
-        }
-    }
 }

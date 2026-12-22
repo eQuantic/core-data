@@ -7,6 +7,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Query;
 
@@ -372,7 +373,7 @@ public static class RelationPredicates
             var condition = call.Arguments.Count > 1
                 ? Condition(call.Arguments[1], $"{first.Navigation.Member.Name}.{call.Method.Name}")
                 : null;
-            if (condition is not null && References(condition.Body, root))
+            if (condition is not null && condition.Body.ReadsParameter(root))
             {
                 throw new NotSupportedException(
                     $"'{atom}' compares the related rows with the entity's own members; a relation predicate tests the related rows " +
@@ -623,8 +624,8 @@ public static class RelationPredicates
             return lambda;
         }
 
-        if (typeof(LambdaExpression).IsAssignableFrom(stripped.Type) && !ReadsParameter(stripped)
-                                                                     && Evaluate(stripped) is LambdaExpression held)
+        if (typeof(LambdaExpression).IsAssignableFrom(stripped.Type) && !stripped.ReadsParameter()
+                                                                     && stripped.GetValue() is LambdaExpression held)
         {
             return held;
         }
@@ -635,37 +636,7 @@ public static class RelationPredicates
             $"Write the lambda inline: x.{test}(item => …).");
     }
 
-    private static object? Evaluate(Expression expression) =>
-        expression is ConstantExpression constant
-            ? constant.Value
-            : Expression.Lambda<Func<object?>>(Expression.Convert(expression, typeof(object))).Compile(preferInterpretation: true)();
-
-    private static bool ReadsParameter(Expression expression)
-    {
-        var finder = new AnyParameter();
-        finder.Visit(expression);
-        return finder.Found;
-    }
-
-    private sealed class AnyParameter : ExpressionVisitor
-    {
-        public bool Found { get; private set; }
-
-        protected override Expression VisitParameter(ParameterExpression node)
-        {
-            Found = true;
-            return node;
-        }
-    }
-
     private static bool IsNull(Expression expression) => Strip(expression) is ConstantExpression { Value: null };
-
-    private static bool References(Expression expression, ParameterExpression parameter)
-    {
-        var found = false;
-        new ParameterFinder(parameter, () => found = true).Visit(expression);
-        return found;
-    }
 
     private static Expression Strip(Expression expression)
     {
@@ -675,18 +646,5 @@ public static class RelationPredicates
         }
 
         return expression;
-    }
-
-    private sealed class ParameterFinder(ParameterExpression parameter, Action found) : ExpressionVisitor
-    {
-        protected override Expression VisitParameter(ParameterExpression node)
-        {
-            if (node == parameter)
-            {
-                found();
-            }
-
-            return node;
-        }
     }
 }

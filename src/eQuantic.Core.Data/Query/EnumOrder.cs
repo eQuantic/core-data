@@ -6,6 +6,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using eQuantic.Core.Data.Modeling;
+using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Query;
 
@@ -255,14 +256,14 @@ public static class EnumOrder
         {
             var unwrapped = Unwrap(side);
             var type = Nullable.GetUnderlyingType(unwrapped.Type) ?? unwrapped.Type;
-            return unwrapped is MemberExpression && type.IsEnum && isLabelEnum(type) && Reads(unwrapped) ? unwrapped : null;
+            return unwrapped is MemberExpression && type.IsEnum && isLabelEnum(type) && unwrapped.ReadsParameter() ? unwrapped : null;
         }
 
         /// <summary>The value of a side that reads no parameter.</summary>
         private static bool Value(Expression side, out object? value)
         {
             value = null;
-            if (Reads(side))
+            if (side.ReadsParameter())
             {
                 return false;
             }
@@ -284,13 +285,6 @@ public static class EnumOrder
             return expression;
         }
 
-        private static bool Reads(Expression expression)
-        {
-            var finder = new ParameterFinder();
-            finder.Visit(expression);
-            return finder.Found;
-        }
-
         private static ComparisonOperator? Operator(ExpressionType type) => type switch
         {
             ExpressionType.GreaterThan => ComparisonOperator.GreaterThan,
@@ -307,17 +301,6 @@ public static class EnumOrder
             ComparisonOperator.LessThan => ComparisonOperator.GreaterThan,
             _ => ComparisonOperator.GreaterThanOrEqual,
         };
-
-        private sealed class ParameterFinder : ExpressionVisitor
-        {
-            public bool Found { get; private set; }
-
-            protected override Expression VisitParameter(ParameterExpression node)
-            {
-                Found = true;
-                return node;
-            }
-        }
     }
 
     private static IReadOnlyList<(string Label, Enum Member, decimal Value)> Members(Type enumType)

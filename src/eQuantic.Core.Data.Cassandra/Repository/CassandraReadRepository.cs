@@ -952,7 +952,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     {
         NotNull(selector);
         ReadShapes.RefuseForDistinct(options);
-        var members = MapColumns(selector)
+        var members = EntityReads.Members(selector)
                       ?? throw new NotSupportedException(
                           "GetDistinctAsync selects mapped members: one (x => x.Repository), or several (x => new { x.Repository, x.IssueNumber }).");
         var columns = members.Select(_configuration.ColumnFor).ToList();
@@ -1021,7 +1021,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             return entities.Select((entity, index) => project(entity, counts[index])).ToList();
         }
 
-        var rows = await SelectAsync(options, limit, cancellationToken, null, MapColumns(map), offset).ConfigureAwait(false);
+        var rows = await SelectAsync(options, limit, cancellationToken, null, EntityReads.Members(map), offset).ConfigureAwait(false);
         return rows.Select(map.Compile()).ToList();
     }
 
@@ -1346,7 +1346,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
 
         if (plan.Residual.Count > 0)
         {
-            var residualColumns = ColumnsOf(plan.Residual);
+            var residualColumns = EntityReads.Members(plan.Residual);
             if (residualColumns is null)
             {
                 return null;
@@ -1487,83 +1487,5 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     private static List<Func<TEntity, bool>> Compile(IReadOnlyList<LambdaExpression> residual) =>
         residual.Select(PredicateNormalizer.CompileResidual<TEntity>).ToList();
 
-    /// <summary>The first-segment columns the map reads from the entity, or null when it needs the whole entity.</summary>
-    private static IReadOnlyCollection<string>? MapColumns(LambdaExpression map)
-    {
-        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return ColumnCollector.TryCollect(map, columns) ? columns : null;
-    }
-
-    /// <summary>The union of the columns the residual predicates read, or null when one needs the whole entity.</summary>
-    private static HashSet<string>? ColumnsOf(IReadOnlyList<LambdaExpression> predicates)
-    {
-        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var predicate in predicates)
-        {
-            if (!ColumnCollector.TryCollect(predicate, columns))
-            {
-                return null;
-            }
-        }
-
-        return columns;
-    }
-
     private static T NotNull<T>(T value) where T : class => value ?? throw new ArgumentNullException(typeof(T).Name);
-
-    /// <summary>
-    ///     Collects the first-segment members a lambda reads from its parameter (the columns a projected
-    ///     <c>SELECT</c> must fetch); reports failure when the lambda uses the parameter itself, meaning the whole
-    ///     entity is needed.
-    /// </summary>
-    private sealed class ColumnCollector : ExpressionVisitor
-    {
-        private readonly ParameterExpression _parameter;
-        private readonly HashSet<string> _columns;
-        private bool _wholeEntity;
-
-        private ColumnCollector(ParameterExpression parameter, HashSet<string> columns)
-        {
-            _parameter = parameter;
-            _columns = columns;
-        }
-
-        public static bool TryCollect(LambdaExpression lambda, HashSet<string> columns)
-        {
-            var collector = new ColumnCollector(lambda.Parameters[0], columns);
-            collector.Visit(lambda.Body);
-            return !collector._wholeEntity;
-        }
-
-        protected override Expression VisitMember(MemberExpression node)
-        {
-            Expression? root = node;
-            MemberExpression? closest = null;
-            while (root is MemberExpression member)
-            {
-                closest = member;
-                root = member.Expression;
-            }
-
-            if (ReferenceEquals(root, _parameter))
-            {
-                // The chain roots at the entity: its first segment is the fetched column; don't descend
-                // into the chain, or the parameter underneath would read as a whole-entity use.
-                _columns.Add(closest!.Member.Name);
-                return node;
-            }
-
-            return base.VisitMember(node);
-        }
-
-        protected override Expression VisitParameter(ParameterExpression node)
-        {
-            if (ReferenceEquals(node, _parameter))
-            {
-                _wholeEntity = true;
-            }
-
-            return node;
-        }
-    }
 }

@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text;
 using eQuantic.Core.Data.MongoDb.Repository;
 using eQuantic.Core.Data.Query;
+using eQuantic.Linq.Expressions;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Bson.Serialization.Serializers;
@@ -279,8 +280,7 @@ internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronou
             return left ?? right;
         }
 
-        var body = new ParameterSwap(right.Parameters[0], left.Parameters[0]).Visit(right.Body);
-        return Expression.Lambda(left.Type, Expression.AndAlso(left.Body, body), left.Parameters);
+        return Expression.Lambda(left.Type, Expression.AndAlso(left.Body, right.Inline(left.Parameters[0])), left.Parameters);
     }
 
     // ---------------------------------------------------------------- a set-based write
@@ -335,7 +335,7 @@ internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronou
         {
             // The rest of the filter is tested again by the write; the relations, as they held when they were read.
             var answered = new FieldAnswers(resolved.Fields, answers).Visit(predicate.Body);
-            var rest = new ConstantFolder().Visit(answered);
+            var rest = PredicateNormalizer.Settled(answered);
             if (rest is ConstantExpression { Value: false })
             {
                 continue;
@@ -498,46 +498,6 @@ internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronou
 
             return -1;
         }
-    }
-
-    /// <summary>Folds the boolean constants an answered filter holds (<c>true &amp;&amp; x</c> is <c>x</c>, <c>!false</c> is <c>true</c>).</summary>
-    private sealed class ConstantFolder : ExpressionVisitor
-    {
-        protected override Expression VisitBinary(BinaryExpression node)
-        {
-            if (node.Type != typeof(bool) || node.NodeType is not (ExpressionType.AndAlso or ExpressionType.OrElse))
-            {
-                return base.VisitBinary(node);
-            }
-
-            var left = Visit(node.Left);
-            var right = Visit(node.Right);
-            var and = node.NodeType == ExpressionType.AndAlso;
-            if (left is ConstantExpression { Value: bool l })
-            {
-                return l == and ? right : Expression.Constant(l);
-            }
-
-            if (right is ConstantExpression { Value: bool r })
-            {
-                return r == and ? left : Expression.Constant(r);
-            }
-
-            return node.Update(left, node.Conversion, right);
-        }
-
-        protected override Expression VisitUnary(UnaryExpression node)
-        {
-            var operand = Visit(node.Operand);
-            return node.NodeType == ExpressionType.Not && operand is ConstantExpression { Value: bool value }
-                ? Expression.Constant(!value)
-                : node.Update(operand);
-        }
-    }
-
-    private sealed class ParameterSwap(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
-    {
-        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
     }
 
     private static Expression Strip(Expression expression)

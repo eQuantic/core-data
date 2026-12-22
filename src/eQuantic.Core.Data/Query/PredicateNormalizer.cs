@@ -29,6 +29,10 @@ public static class PredicateNormalizer
     public static TExpression Normalize<TExpression>(TExpression expression, Func<Expression, bool>? keep) where TExpression : Expression =>
         (TExpression)new Predicates(keep).Visit(((Expression)expression).ReplaceSpans());
 
+    /// <summary>The expression without the clauses that are known (<c>true &amp;&amp; x</c> is <c>x</c>, <c>!false</c> is <c>true</c>).</summary>
+    /// <param name="expression">A predicate's body, its values already written in.</param>
+    public static Expression Settled(Expression expression) => Settle.Instance.Visit(expression);
+
     /// <summary>
     ///     Whether an expression calls a method the assembly of <paramref name="driver" /> declares: what a driver's
     ///     translator reads, and throws anywhere else.

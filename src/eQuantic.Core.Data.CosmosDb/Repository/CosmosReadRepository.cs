@@ -638,7 +638,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
             // by, so its rows go where nulls go, as an ORDER BY of the labels' ranks places them, and are never left out.
             var anyMember = IsMember(first.Key, members);
             var unranked = Expression.Lambda<Func<TEntity, bool>>(Expression.OrElse(isNull.Body,
-                Expression.Not(new ParameterSwap(anyMember.Parameters[0], isNull.Parameters[0]).Visit(anyMember.Body))), isNull.Parameters);
+                Expression.Not(anyMember.Inline(isNull.Parameters[0]))), isNull.Parameters);
             return nullsFirst ? [unranked, .. values] : [.. values, unranked];
         }
         else
@@ -660,7 +660,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     private static Expression<Func<TEntity, bool>> IsMember(LambdaExpression key, IReadOnlyList<Enum> members)
     {
         var parameter = Expression.Parameter(typeof(TEntity), "x");
-        var body = new ParameterSwap(key.Parameters[0], parameter).Visit(Unconverted(key).Body);
+        var body = Unconverted(key).Inline(parameter);
         var array = Array.CreateInstance(body.Type, members.Count);
         for (var index = 0; index < members.Count; index++)
         {
@@ -712,7 +712,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     private static Expression<Func<TEntity, bool>> IsNull(LambdaExpression key)
     {
         var parameter = Expression.Parameter(typeof(TEntity), "x");
-        var member = new ParameterSwap(key.Parameters[0], parameter).Visit(key.Body);
+        var member = key.Inline(parameter);
         var boxed = Expression.Convert(member, typeof(object));
         var defined = Expression.Call(typeof(CosmosLinqExtensions), nameof(CosmosLinqExtensions.IsDefined), null, boxed);
         var isNull = Expression.Call(typeof(CosmosLinqExtensions), nameof(CosmosLinqExtensions.IsNull), null, boxed);
@@ -726,7 +726,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
             return right;
         }
 
-        var body = new ParameterSwap(right.Parameters[0], left.Parameters[0]).Visit(right.Body);
+        var body = right.Inline(left.Parameters[0]);
         return Expression.Lambda<Func<TEntity, bool>>(Expression.AndAlso(left.Body, body), left.Parameters);
     }
 
@@ -735,11 +735,6 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     {
         ReadShapes.RefuseRowWindow(options, read);
         return Query(options);
-    }
-
-    private sealed class ParameterSwap(ParameterExpression from, Expression to) : ExpressionVisitor
-    {
-        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
     }
 
     // ---------------------------------------------------------------- dispose

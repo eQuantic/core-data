@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using System.Reflection;
 using eQuantic.Core.Data.Query;
+using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Relational;
 
@@ -106,12 +107,6 @@ internal sealed class RelationalRelations(RelationalModel model, Func<Type, Lamb
             return left ?? right;
         }
 
-        var body = new Substitution(right.Parameters[0], left.Parameters[0]).Visit(right.Body);
-        return Expression.Lambda(left.Type, Expression.AndAlso(left.Body, body), left.Parameters);
-    }
-
-    private sealed class Substitution(ParameterExpression from, Expression to) : ExpressionVisitor
-    {
-        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
+        return Expression.Lambda(left.Type, Expression.AndAlso(left.Body, right.Inline(left.Parameters[0])), left.Parameters);
     }
 }

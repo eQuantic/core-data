@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Query;
 
@@ -176,15 +177,8 @@ public static class ReadShapes
     private static Func<T, object?> Compile<T>(LambdaExpression key)
     {
         var parameter = Expression.Parameter(typeof(T), "row");
-        var body = new Rebind(key.Parameters[0], parameter.Type == key.Parameters[0].Type
-            ? parameter
-            : Expression.Convert(parameter, key.Parameters[0].Type)).Visit(key.Body);
+        var body = key.Inline(parameter.Type == key.Parameters[0].Type ? parameter : Expression.Convert(parameter, key.Parameters[0].Type));
         return Expression.Lambda<Func<T, object?>>(Expression.Convert(body, typeof(object)), parameter).Compile();
-    }
-
-    private sealed class Rebind(ParameterExpression from, Expression to) : ExpressionVisitor
-    {
-        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
     }
 
     /// <summary>
