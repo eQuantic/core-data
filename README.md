@@ -194,9 +194,9 @@ await serviceProvider.GetRequiredService<IMigrationRunner>().RunAsync();
 
 The typed filtered-index predicate goes through the **same interpretation as query filters** —
 rendered to a SQL `WHERE` with inlined literals on PostgreSQL/SQL Server, a partial filter
-expression on MongoDB — and every option a store cannot build is rejected with guidance
-(MySQL has no filtered indexes, Cassandra points you to `SearchIndex(...)`, Cosmos to its
-indexing policy).
+expression on MongoDB, one more member of a unique index on MySQL/MariaDB — and every option a
+store cannot build is rejected with guidance (Cassandra points you to `SearchIndex(...)`, Cosmos
+to its indexing policy).
 
 ### The engine — what the providers add on top of the drivers
 

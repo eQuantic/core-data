@@ -25,6 +25,27 @@ public class MariaDbDialect : MySqlDialect
     };
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     MariaDB indexes no expression, so a column of its own holds it, under the index's name: virtual, so it takes no
+    ///     room in the row, and invisible, so only the statement that names it sees it.
+    /// </remarks>
+    protected override string CreateFilteredUniqueIndexSql(string quotedName, string quotedTable, string columns, string filter) =>
+        $"ALTER TABLE {quotedTable} ADD COLUMN {quotedName} tinyint(1) GENERATED ALWAYS AS ({TakenBy(filter)}) VIRTUAL INVISIBLE, " +
+        $"ADD UNIQUE INDEX {quotedName} ({columns}, {quotedName})";
+
+    /// <inheritdoc />
+    /// <remarks>Without the columns <see cref="CreateFilteredUniqueIndexSql" /> gave its indexes, which no model declares.</remarks>
+    public override string? IntrospectColumnsSql =>
+        """
+        SELECT c.table_name, c.column_name, c.column_type, c.is_nullable = 'YES', c.collation_name
+        FROM information_schema.columns c
+        WHERE c.table_schema = database()
+          AND NOT (c.extra LIKE '%INVISIBLE%' AND c.generation_expression IS NOT NULL AND EXISTS (
+            SELECT 1 FROM information_schema.statistics s
+            WHERE s.table_schema = c.table_schema AND s.table_name = c.table_name AND s.index_name = c.column_name))
+        """;
+
+    /// <inheritdoc />
     /// <remarks><c>GET_LOCK</c> as on MySQL, waiting for fractions of a second.</remarks>
     public override SqlNamedLocks NamedLocks => MySqlNamedLocks.MariaDb;
 

@@ -311,21 +311,7 @@ internal static class ConstraintScenarios
     public static async Task ANamedFilteredCompositeIndex(Func<IServiceScope> newScope)
     {
         using var scope = newScope();
-        var filtered = scope.ServiceProvider.GetRequiredService<SqlDialect>().System is "postgresql" or "mssql";
         await ApplyAsync(scope, migration => migration.For<Shelf>(shelf => shelf.EnsureCollection()));
-
-        if (!filtered)
-        {
-            Assert.That(() => ApplyAsync(scope, migration => migration.For<Shelf>(shelf => shelf.CompositeIndex(
-                    keys => keys.Ascending(x => x.Aisle).Ascending(x => x.Capacity),
-                    options => options.Unique().Named("ix_shelf_open").Filtered(x => x.Open == true)))),
-                Throws.TypeOf<NotSupportedException>().With.Message.Contain("filtered"));
-            await ApplyAsync(scope, migration => migration.For<Shelf>(shelf => shelf.CompositeIndex(
-                keys => keys.Ascending(x => x.Aisle).Ascending(x => x.Capacity), options => options.Named("ix_shelf_aisle"))));
-            Assert.That(await IndexExistsAsync(scope, "ix_shelf_aisle"), Is.True);
-            return;
-        }
-
         await ApplyAsync(scope, migration => migration.For<Shelf>(shelf => shelf.CompositeIndex(
             keys => keys.Ascending(x => x.Aisle).Ascending(x => x.Capacity),
             options => options.Unique().Named("ix_shelf_open").Filtered(x => x.Open == true))));

@@ -198,19 +198,14 @@ internal static class WriteOutcomeSchema
         .Entity<Revisioned>(entity => entity.ConcurrencyToken(x => x.Version))
         .Entity<TickedNote>(entity => entity.Converts(x => x.UpdatedAt, at => at!.Value.Ticks, ticks => (DateTime?)new DateTime(ticks, DateTimeKind.Utc)));
 
-    /// <summary>The tables and their unique indexes; a partial one only where the store has them.</summary>
-    public static IMigrationBuilder Migrate(IMigrationBuilder migration, bool partialIndexes) => migration
+    /// <summary>The tables and their unique indexes, two of them over some rows only.</summary>
+    public static IMigrationBuilder Migrate(IMigrationBuilder migration) => migration
         .For<Secret>(secret => secret
             .EnsureCollection()
             .CompositeIndex(keys => keys.Ascending(x => x.WorkspaceId).Ascending(x => x.Name), unique: true))
-        .For<Label>(label =>
-        {
-            label.EnsureCollection();
-            if (partialIndexes)
-            {
-                label.Index(x => x.Name, options => options.Unique().Filtered(x => x.DeletedAt == null).Named("ux_label_live_name"));
-            }
-        })
+        .For<Label>(label => label
+            .EnsureCollection()
+            .Index(x => x.Name, options => options.Unique().Filtered(x => x.DeletedAt == null).Named("ux_label_live_name")))
         .For<Job>(job => job.EnsureCollection())
         .For<ItemType>(itemType => itemType.EnsureCollection())
         .For<Page>(page => page.EnsureCollection())
@@ -221,14 +216,9 @@ internal static class WriteOutcomeSchema
         .For<Sprint>(sprint => sprint.EnsureCollection())
         .For<Revisioned>(revisioned => revisioned.EnsureCollection())
         .For<TickedNote>(note => note.EnsureCollection())
-        .For<Runner>(runner =>
-        {
-            runner.EnsureCollection();
-            if (partialIndexes)
-            {
-                runner.Index(x => x.Name, options => options.Unique().Filtered(x => x.State == "active").Named("ux_runner_active_name"));
-            }
-        });
+        .For<Runner>(runner => runner
+            .EnsureCollection()
+            .Index(x => x.Name, options => options.Unique().Filtered(x => x.State == "active").Named("ux_runner_active_name")));
 }
 
 /// <summary>

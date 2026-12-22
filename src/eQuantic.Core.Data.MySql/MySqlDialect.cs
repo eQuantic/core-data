@@ -112,6 +112,12 @@ public class MySqlDialect : SqlDialect
     protected override string CollateSql(string collation) => $"CHARACTER SET utf8mb4 COLLATE {collation}";
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     The engine has no filtered index, and holds what one means. One that is not unique only saves room by leaving rows
+    ///     out, so it covers them all. A unique one compares the rows its filter takes, and no index of these engines
+    ///     compares a row with a null in one of its members, so <see cref="CreateFilteredUniqueIndexSql" /> gives it one
+    ///     more, null for the rows the filter leaves out.
+    /// </remarks>
     public override string CreateIndexSql(string quotedName, string quotedTable, string columns, bool unique,
         eQuantic.Core.Data.Migration.IndexMethod method, string? filter)
     {
@@ -121,15 +127,30 @@ public class MySqlDialect : SqlDialect
                 $"MySQL has no '{method}' index structure; use a default index, or the store's native tooling via Run(...).");
         }
 
-        if (filter is not null)
+        // A row whose key is null is out of the index's comparison as it is: a filter that says no more adds nothing.
+        if (unique && filter is not null && filter != $"{columns} IS NOT NULL")
         {
-            throw new NotSupportedException(
-                "MySQL has no filtered indexes; index the whole column, or restructure with a generated column via Run(...).");
+            return CreateFilteredUniqueIndexSql(quotedName, quotedTable, columns, filter);
         }
 
         // MySQL has no CREATE INDEX IF NOT EXISTS; the migration history guards re-runs.
         return $"CREATE {(unique ? "UNIQUE " : string.Empty)}INDEX {quotedName} ON {quotedTable} ({columns})";
     }
+
+    /// <summary>
+    ///     The DDL of a unique index over the rows a filter takes: the key's own columns first, so a lookup by them uses it,
+    ///     then <see cref="TakenBy" /> as an expression (MySQL 8.0.13 or later).
+    /// </summary>
+    /// <param name="quotedName">The quoted index name.</param>
+    /// <param name="quotedTable">The quoted table.</param>
+    /// <param name="columns">The rendered key column list.</param>
+    /// <param name="filter">The rendered predicate.</param>
+    protected virtual string CreateFilteredUniqueIndexSql(string quotedName, string quotedTable, string columns, string filter) =>
+        $"CREATE UNIQUE INDEX {quotedName} ON {quotedTable} ({columns}, ({TakenBy(filter)}))";
+
+    /// <summary>1 for a row the filter takes, and null for every other one.</summary>
+    /// <param name="filter">The rendered predicate.</param>
+    protected static string TakenBy(string filter) => $"CASE WHEN {filter} THEN 1 END";
 
     /// <inheritdoc />
     /// <remarks>

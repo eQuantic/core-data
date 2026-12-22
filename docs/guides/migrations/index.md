@@ -140,8 +140,8 @@ A composite index takes the options a single-key index takes, its keys carrying 
     options => options.Named("ix_outbox_messages_deliverable").Filtered(x => x.State == 0))
 ```
 
-A store that cannot build it refuses it as it refuses a single key: MySQL and MariaDB have no
-filtered index.
+A store that cannot build it refuses it as it refuses a single key. MySQL and MariaDB have no filtered
+index of their own, and [hold what one means](../providers/mysql.md#filtered-indexes).
 
 ### Steps on a database created from a newer model
 
@@ -182,7 +182,7 @@ Operations that a store cannot express refuse with guidance rather than approxim
 
 - Cassandra cannot change a column's type → `ConvertField` points you to add-and-backfill via `Run`.
 - Cosmos has no set-based unset → `DropField` explains the per-document rewrite path.
-- MySQL has no filtered indexes → `Filtered(...)` says so.
+- Cosmos DB and Cassandra have no filtered indexes → `Filtered(...)` says so.
 - Cassandra secondary indexes are single-column → `CompositeIndex` points to the primary key or `Run`.
 
 The same message discipline as queries: what, why, and the way out.

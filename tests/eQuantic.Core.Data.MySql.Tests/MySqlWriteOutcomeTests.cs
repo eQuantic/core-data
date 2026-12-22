@@ -3,12 +3,12 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace eQuantic.Core.Data.MySql.Tests;
 
-/// <summary>The write-outcome tables (MySQL has no filtered indexes).</summary>
+/// <summary>The write-outcome tables.</summary>
 [Migration("MySQL write outcomes", 2026, 1, 1, 0, 0, 2)]
 public sealed class WriteOutcomeMigration : Data.Migration.Migration
 {
     /// <inheritdoc />
-    public override void Up(IMigrationBuilder migration) => WriteOutcomeSchema.Migrate(migration, partialIndexes: false);
+    public override void Up(IMigrationBuilder migration) => WriteOutcomeSchema.Migrate(migration);
 }
 
 /// <summary>

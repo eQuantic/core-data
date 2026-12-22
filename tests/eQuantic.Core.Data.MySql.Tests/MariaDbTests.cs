@@ -137,6 +137,10 @@ public sealed class MariaDbTests
         await FlushOrderScenarios.AnInsertWaitsForTheDeleteThatFreesItsValue(await NewDatabaseAsync(FlushOrderScenarios.Register));
 
     [Test]
+    public async Task A_filtered_value_is_freed_before_it_is_taken() =>
+        await FlushOrderScenarios.AFilteredValueIsFreedBeforeItIsTaken(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
     public async Task The_rows_that_reference_a_waiting_insert_wait_with_it() =>
         await FlushOrderScenarios.TheRowsThatReferenceAWaitingInsertWaitWithIt(await NewDatabaseAsync(FlushOrderScenarios.Register));
 
@@ -298,6 +302,22 @@ public sealed class MariaDbTests
     [Test]
     public async Task The_drift_check_knows_what_the_migrations_create() =>
         await TextAndSizeScenarios.TheDriftCheckKnowsWhatTheMigrationsCreate(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task A_unique_index_compares_the_rows_its_filter_takes() =>
+        await FilteredIndexScenarios.AUniqueIndexComparesTheRowsItsFilterTakes(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task A_row_that_stops_matching_the_filter_frees_its_key() =>
+        await FilteredIndexScenarios.ARowThatStopsMatchingTheFilterFreesItsKey(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task An_index_is_created_over_the_rows_already_there() =>
+        await FilteredIndexScenarios.AnIndexIsCreatedOverTheRowsAlreadyThere(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task What_holds_the_filter_is_no_column_of_the_model() =>
+        await FilteredIndexScenarios.WhatHoldsTheFilterIsNoColumnOfTheModel(await NewDatabaseAsync(FilteredIndexScenarios.Register));
 
     [Test]
     public async Task An_empty_database_has_no_applied_migration() =>

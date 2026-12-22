@@ -27,6 +27,9 @@ public sealed class MySqlFlushOrderTests : MySqlIntegrationTest
     public Task An_insert_waits_for_the_delete_that_frees_its_value() => FlushOrderScenarios.AnInsertWaitsForTheDeleteThatFreesItsValue(_newScope);
 
     [Test]
+    public Task A_filtered_value_is_freed_before_it_is_taken() => FlushOrderScenarios.AFilteredValueIsFreedBeforeItIsTaken(_newScope);
+
+    [Test]
     public Task The_rows_that_reference_a_waiting_insert_wait_with_it() => FlushOrderScenarios.TheRowsThatReferenceAWaitingInsertWaitWithIt(_newScope);
 
     [Test]

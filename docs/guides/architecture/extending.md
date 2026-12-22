@@ -25,7 +25,7 @@ Register it the way the shipped providers do (their `Extensions/` folders are th
 package is a complete worked example of "same engine, different truths" — it overrides generated-key
 retrieval and nothing else.
 
-**The dialect contract is honesty**: for a structure your engine lacks (filtered indexes, GIN),
+**The dialect contract is honesty**: for a structure your engine lacks and cannot hold another way (GIN),
 throw `NotSupportedException` with guidance — the base class shows the message style. Never emit
 approximate DDL.
 

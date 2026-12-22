@@ -9,7 +9,7 @@ truth lives.
 |---|---|---|
 | Registration | `AddMySqlDatabase(…)` | `AddMariaDbDatabase(…)` |
 | Generated keys | `LAST_INSERT_ID`-based readback | **`INSERT … RETURNING`** (native) |
-| Filtered (partial) indexes | refused with guidance — the engine has none | refused with guidance |
+| Filtered unique index | an expression after the key (MySQL 8.0.13 or later) | a virtual, invisible generated column after the key |
 | Everything else | identical — both run the shared relational engine over MySqlConnector | identical |
 
 ## Capabilities
@@ -75,10 +75,32 @@ load is undone whole: its own transaction rolled back, or, inside the caller's, 
 set before it. See
 [Upserts and write outcomes](../writing/upserts.md).
 
+## Filtered indexes
+
+Neither engine has them, and the same migration still means the same:
+
+- **`Unique().Filtered(x => …)`** compares only the rows the filter takes. Both engines leave a row out of
+  a unique index's comparison when one of its members is null, so the index gets one member more, `1` for
+  the rows the filter takes and null for the others:
+
+  ```sql
+  -- MySQL
+  CREATE UNIQUE INDEX `ux_invites_open` ON `invites` (`email`, (CASE WHEN `accepted_at` IS NULL THEN 1 END));
+  -- MariaDB
+  ALTER TABLE `invites`
+    ADD COLUMN `ux_invites_open` tinyint(1) GENERATED ALWAYS AS (CASE WHEN `accepted_at` IS NULL THEN 1 END) VIRTUAL INVISIBLE,
+    ADD UNIQUE INDEX `ux_invites_open` (`email`, `ux_invites_open`);
+  ```
+
+  The key's own columns come first, so a lookup by them uses the index. MariaDB's column has the index's
+  name. It takes no room in the row, no `SELECT *` or insert sees it, and the drift check leaves it out.
+  Drop it with the index: `ALTER TABLE … DROP INDEX …, DROP COLUMN …`.
+- **`Filtered(x => …)` on an index that is not unique** only says which rows are worth indexing. The index
+  covers them all: it answers the same queries and takes more room.
+
 ## Honest refusals you may meet
 
-> `MySqlDialect has no filtered-index structure; use a default index, or the store's native tooling
-> via Run(...).`
+> `MySQL has no 'Gin' index structure; use a default index, or the store's native tooling via Run(...).`
 
 The fluent surface never pretends: what the engine cannot do, the dialect names, and the `Run(...)`
 escape hatch in [migrations](../migrations/index.md) remains for engine-specific DDL.
