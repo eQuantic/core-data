@@ -70,5 +70,17 @@ public class MariaDbDialect : MySqlDialect
             : normalized;
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    ///     MariaDB compares two JSON numbers as doubles, which cannot tell two long integers apart. It keeps a JSON column's
+    ///     text as it was written, so an integer of sixteen characters or more is looked for in the text as well, between the
+    ///     commas of its list.
+    /// </remarks>
+    public override string CollectionContains(string column, string parameter, bool key) =>
+        key
+            ? base.CollectionContains(column, parameter, key)
+            : $"({base.CollectionContains(column, parameter, key)} AND (JSON_TYPE({parameter}) <> 'INTEGER' OR CHAR_LENGTH({parameter}) < 16 " +
+              $"OR LOCATE(CONCAT(',', {parameter}, ','), CONCAT(',', REPLACE(SUBSTRING({column}, 2, CHAR_LENGTH({column}) - 2), ' ', ''), ',')) > 0))";
+
     private static string SequenceName(string table, RelationalColumn column) => $"{table}_{column.Name}_seq";
 }

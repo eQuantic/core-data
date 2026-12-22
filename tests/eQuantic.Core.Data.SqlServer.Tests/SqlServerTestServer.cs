@@ -10,7 +10,7 @@ using eQuantic.Core.Data.Relational.Extensions;
 
 namespace eQuantic.Core.Data.SqlServer.Tests;
 
-/// <summary>An order entity for the SQL Server tests (no collection members — no array columns).</summary>
+/// <summary>An order entity for the SQL Server tests.</summary>
 public sealed class SaleOrder : IEntity<Guid>
 {
     public Guid Id { get; set; }
@@ -259,6 +259,7 @@ public sealed class SqlServerTestDatabase : IDisposable
         // A module's own mappings, contributed before the database: the appointments' table composes into its model.
         services.AddRelationalModel(model => MomentSchema.Configure(model));
         services.AddRelationalModel(model => JsonTextSchema.Configure(model));
+        services.AddRelationalModel(model => ScalarListSchema.Configure(model));
         services.AddRelationalModel(model => RowClaimSchema.Configure(model));
         services.AddSqlServerDatabase(connectionString, model => TestSchema.Configure(ReadShapesSchema.Configure(model)));
         services.AddSqlServerRepositories();

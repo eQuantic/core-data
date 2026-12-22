@@ -101,6 +101,89 @@ public sealed class FilterInterpreterTests
     }
 
     [Test]
+    public void A_member_array_contains_value_becomes_contains()
+    {
+        // Compiled as C# 14, which binds the call to MemoryExtensions.Contains over a span of the array.
+        var filter = (CollectionFilter)FilterInterpreter.Interpret<Sample>(x => x.EventTypes.Contains("user.created"));
+
+        Assert.That(filter.Member, Is.EqualTo("EventTypes"));
+        Assert.That(filter.Value, Is.EqualTo("user.created"));
+        Assert.That(filter.Key, Is.False);
+    }
+
+    [Test]
+    public void A_member_array_contains_value_becomes_contains_once_normalized()
+    {
+        var filter = (CollectionFilter)FilterInterpreter.Interpret(
+            PredicateNormalizer.Normalize<System.Linq.Expressions.Expression<Func<Sample, bool>>>(x => x.EventTypes.Contains("user.created")));
+
+        Assert.That(filter.Member, Is.EqualTo("EventTypes"));
+        Assert.That(filter.Value, Is.EqualTo("user.created"));
+    }
+
+    [Test]
+    public void A_member_sequence_contains_value_as_a_static_call_becomes_contains()
+    {
+        var array = (CollectionFilter)FilterInterpreter.Interpret<Sample>(x => Enumerable.Contains(x.EventTypes, "user.created"));
+        Assert.That(array.Member, Is.EqualTo("EventTypes"));
+
+        var list = (CollectionFilter)FilterInterpreter.Interpret<Sample>(x => x.Codes.Contains(3));
+        Assert.That(list.Member, Is.EqualTo("Codes"));
+        Assert.That(list.Value, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void Two_membership_tests_of_a_member_array_stay_two()
+    {
+        var either = (LogicalFilter)FilterInterpreter.Interpret<Sample>(x => x.EventTypes.Contains("*") || x.EventTypes.Contains("user.created"));
+
+        Assert.That(either.Operator, Is.EqualTo(LogicalOperator.Or));
+        Assert.That(either.Operands, Is.All.InstanceOf<CollectionFilter>());
+    }
+
+    [Test]
+    public void A_membership_test_with_its_own_comparer_is_refused()
+    {
+        Assert.That(() => FilterInterpreter.Interpret<Sample>(x => x.EventTypes.Contains("A", StringComparer.OrdinalIgnoreCase)),
+            Throws.TypeOf<NotSupportedException>());
+    }
+
+    [Test]
+    public void A_list_of_characters_is_searched_as_any_other()
+    {
+        var filter = (CollectionFilter)FilterInterpreter.Interpret<Graded>(x => x.Letters.Contains('a'));
+
+        Assert.That(filter.Member, Is.EqualTo("Letters"));
+        Assert.That(filter.Value, Is.EqualTo('a'));
+    }
+
+    private sealed class Graded
+    {
+        public char[] Letters { get; set; } = [];
+    }
+
+    [Test]
+    public void A_marker_named_Contains_is_a_function()
+    {
+        var filter = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => FullText.Contains(x.Name, "word"));
+
+        Assert.That(filter.Function, Is.EqualTo("Contains"));
+        Assert.That(filter.Member, Is.EqualTo("Name"));
+        Assert.That(filter.Arguments, Is.EqualTo(new object?[] { "word" }));
+
+        // A third argument is one of the marker's own, not a comparer.
+        var near = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => FullText.Contains(x.Name, "word", 3));
+        Assert.That(near.Arguments, Is.EqualTo(new object?[] { "word", 3 }));
+    }
+
+    private static class FullText
+    {
+        public static bool Contains(string text, string word) => text.Contains(word);
+
+        public static bool Contains(string text, string word, int distance) => distance >= 0 && text.Contains(word);
+    }
+
+    [Test]
     public void Member_map_contains_key_becomes_contains_key()
     {
         var filter = (CollectionFilter)FilterInterpreter.Interpret<Sample>(x => x.Attributes.ContainsKey("tier"));

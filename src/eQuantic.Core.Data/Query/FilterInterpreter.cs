@@ -259,32 +259,9 @@ public static class FilterInterpreter
             return new StringFilter(textMember, StringOperator.Contains, fragment);
         }
 
-        if (call.Method.Name == "Contains" && !IsStringMethod(call.Method))
+        if (call.Method.Name == "Contains" && !IsStringMethod(call.Method) && TryMembership(call, out var membership))
         {
-            // Gather the receiver and arguments; the parameter-rooted one is the column, the other is the collection.
-            var operands = new List<ExpressionNode>();
-            if (call.Object is not null)
-            {
-                operands.Add(call.Object);
-            }
-
-            if (call.Arguments is not null)
-            {
-                operands.AddRange(call.Arguments);
-            }
-
-            var member = operands.FirstOrDefault(operand => Path(operand) is not null);
-            if (member is not null)
-            {
-                var column = Path(member)!;
-                var other = operands.Single(operand => !ReferenceEquals(operand, member));
-
-                // member.Contains(value): the collection is a column -> CONTAINS. Otherwise
-                // source.Contains(member) / Enumerable.Contains(source, member) / MemoryExtensions.Contains(span, member) -> IN.
-                return ReferenceEquals(call.Object, member)
-                    ? new CollectionFilter(column, Value(other), key: false)
-                    : new InFilter(column, Values(other));
-            }
+            return membership;
         }
 
         if (call.Method.Name == "ContainsKey" && call.Object is { } map && Path(map) is { } mapMember && call.Arguments is [var keyArgument])
@@ -302,6 +279,63 @@ public static class FilterInterpreter
 
         throw Unsupported(call);
     }
+
+    /// <summary>
+    ///     Recognizes a membership test. What holds the values is the receiver of an instance call and the first argument of a
+    ///     static one (<c>Enumerable.Contains(source, value)</c>, or the span form C# 14 binds an array to), whichever
+    ///     operand is a member: a member there is a collection column the value is looked for in, and a member on the other side
+    ///     is a column tested against a list of values.
+    /// </summary>
+    private static bool TryMembership(MethodCallNode call, out QueryFilter filter)
+    {
+        filter = null!;
+        var operands = new List<ExpressionNode>();
+        if (call.Object is not null)
+        {
+            operands.Add(call.Object);
+        }
+
+        if (call.Arguments is not null)
+        {
+            operands.AddRange(call.Arguments);
+        }
+
+        if (operands.Count is < 2 or > 3)
+        {
+            return false;
+        }
+
+        // The third operand is a comparer: with none, the values compare by the store's own equality; no store takes another.
+        // A static call with three that is not the framework's own is a function a dialect may translate.
+        if (operands.Count == 3 && !(NodeEvaluation.TryValue(operands[2], out var comparer) && comparer is null))
+        {
+            return call.Object is null && !IsSequenceMethod(call.Method) ? false : throw Unsupported(call);
+        }
+
+        if (Path(operands[0]) is { } collection)
+        {
+            // A static call that is not the framework's own is a function a dialect may translate by its name.
+            if (call.Object is null && !IsSequenceMethod(call.Method))
+            {
+                return false;
+            }
+
+            filter = new CollectionFilter(collection, Value(operands[1]), key: false);
+            return true;
+        }
+
+        if (Path(operands[1]) is { } column)
+        {
+            filter = new InFilter(column, Values(operands[0]));
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsSequenceMethod(eQuantic.Linq.Expressions.Metadata.MethodRef method) =>
+        method.DeclaringType?.Name is { } name
+        && (name.EndsWith(nameof(Enumerable), StringComparison.Ordinal) || name.EndsWith(nameof(MemoryExtensions), StringComparison.Ordinal));
 
     // ---------------------------------------------------------------- text without regard to case
 

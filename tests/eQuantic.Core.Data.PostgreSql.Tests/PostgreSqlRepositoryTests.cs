@@ -710,6 +710,10 @@ public sealed class PostgreSqlRepositoryTests : PostgreSqlIntegrationTest
         var byKey = await repo.GetFilteredAsync(x => x.Attributes.ContainsKey("tier"));
         Assert.That(byKey.Single().Customer, Is.EqualTo("doc"), "ContainsKey pushed down as the jsonb ? operator");
 
+        var pair = byKey.Single().Attributes.First();
+        Assert.That(async () => await repo.GetFilteredAsync(x => Enumerable.Contains(x.Attributes, pair)),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contains("cannot be expressed in SQL"), "a map is no list to look inside");
+
         var byValue = await repo.GetFilteredAsync(x => x.Attributes["tier"] == "gold");
         Assert.That(byValue.Single().Customer, Is.EqualTo("doc"), "the indexer pushed down as jsonb ->>");
 

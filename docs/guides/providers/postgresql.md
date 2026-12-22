@@ -9,13 +9,14 @@ the shared relational engine exercises all of it.
 |---|---|
 | Atomic commit | one batched flush in a transaction, `RETURNING` for identity keys |
 | jsonb | dictionary/document members map to `jsonb` columns; GIN-indexable |
+| Arrays | a list of scalars is an array column (`text[]`, `uuid[]`): `x.Tags.Contains(v)` is `@p = ANY(col)`, and a set-based update appends to it and removes from it in place |
 | Search | `[SearchIndex]` → **GIN trigram** (`pg_trgm`): `Contains`/`EndsWith` stop scanning |
 | Indexes | filtered (partial) with typed predicates, GIN, composite with directions, unique |
 | Concurrency | versioned token (`int`/`long`/`Guid`) — see [Concurrency](../writing/concurrency.md) |
 | Named locks | advisory locks on a SHA-256-derived `bigint`: `pg_try_advisory_xact_lock` inside a transaction (the commit or rollback releases it), `pg_try_advisory_lock` on a pinned session outside one; polled, so a wait never aborts the transaction — see [Named locks](../writing/locks.md) |
 | Composite keys | `Key(x => new { … })`, tuple point-lookups, composite `PRIMARY KEY` DDL |
 | Facets | `varchar(n)`, `numeric(p,s)`, `NOT NULL` for a member declared required |
-| Dates | a `DateTime` is `timestamp with time zone`; `[DateStorage(WithoutZone = true, Precision = p)]` is `timestamp(p) without time zone` holding the UTC wall time, bound as `timestamp` so the session's time zone never moves it, rounded to `p`, read back as UTC. A `DateTime` over a `date` column reads as the date at midnight with no kind, and a `TimeSpan` over a `time` column as the time of day, as they did before Npgsql 10 read those types as `DateOnly`/`TimeOnly` |
+| Dates | a `DateTime` is `timestamp with time zone`, an instant: a `Local` value is written and compared in UTC, and one with no kind is taken as UTC; `[DateStorage(WithoutZone = true, Precision = p)]` is `timestamp(p) without time zone` holding the UTC wall time, bound as `timestamp` so the session's time zone never moves it, rounded to `p`, read back as UTC. A `DateTime` over a `date` column reads as the date at midnight with no kind, and a `TimeSpan` over a `time` column as the time of day, as they did before Npgsql 10 read those types as `DateOnly`/`TimeOnly` |
 | Enums as labels | `[EnumType]` is a PostgreSQL enum type, and a list of such an enum is an array of it. The data source maps the type for writes, and a read takes each label as text, so a label this version does not declare reads as the member marked `[UnknownLabel]` (Npgsql's own conversion would fail on it), and a `string` member over such a column reads the label the row holds, as on every other engine |
 | Includes | reference/collection with follow-up `IN` queries, dotted nested paths; a shaped include ranks each parent's rows with `ROW_NUMBER()` |
 | Read shapes | relation counts as correlated `COUNT(*)` subqueries, native `NULLS FIRST`/`NULLS LAST`, `LIMIT`/`OFFSET` pages without a count, `SELECT DISTINCT` — see [Querying](../querying/includes.md) |

@@ -106,7 +106,7 @@ internal static class CassandraCqlRenderer
                 clauses.Add(In(inFilter, Column(configuration, inFilter.Member), configuration, values, ref requiresFiltering));
                 return;
             case CollectionFilter collection:
-                clauses.Add(Collection(collection, Column(configuration, collection.Member), values, ref requiresFiltering));
+                clauses.Add(Collection(collection, Column(configuration, collection.Member), configuration, values, ref requiresFiltering));
                 return;
             case TupleComparisonFilter tuple:
                 clauses.Add(Tuple(tuple, tuple.Members.Select(member => Column(configuration, member)).ToList(),
@@ -293,8 +293,16 @@ internal static class CassandraCqlRenderer
         return $"{column} IN ({string.Join(", ", filter.Values.Select(_ => "?"))})";
     }
 
-    private static string Collection(CollectionFilter filter, string column, List<object?> values, ref bool requiresFiltering)
+    private static string Collection(CollectionFilter filter, string column, CassandraEntityConfiguration configuration,
+        List<object?> values, ref bool requiresFiltering)
     {
+        // A text or a blob is a sequence to C#, and one value to the store: only a list, a set or a map is looked inside.
+        if (configuration.Column(column) is { } stored && !stored.CqlType.Contains('<'))
+        {
+            throw new NotSupportedException(
+                $"'{filter.Member}' is stored as {stored.CqlType}, which is no collection, so Cassandra cannot look inside it.");
+        }
+
         if (filter.Value is null)
         {
             throw new NotSupportedException(

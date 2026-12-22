@@ -55,6 +55,30 @@ and key order, so compare it as JSON, not as a string. A null test (`x.Metadata 
 same on every engine; any other comparison compares as the store compares JSON. Only a `string`
 member can declare it, and not one with its own converter.
 
+**Lists of scalars.** A member that is a list, an array or a set of scalars (`List<string>`, `Guid[]`,
+`int?[]`, `HashSet<string>`) needs no declaration. PostgreSQL stores it as an array column. SQL Server, MySQL and MariaDB
+have none, so there it is a JSON array in the same column `Json(...)` gets, written by entity writes,
+upserts, bulk inserts and a set-based update that assigns the whole list:
+
+```csharp
+public List<string>? Tags { get; set; }        // text[]      | ["vip","early"]
+public Guid[] Owners { get; set; } = [];       // uuid[]      | ["0197c0de-…"]
+public decimal[] Rates { get; set; } = [];     // numeric[]   | ["1.5","0.25"]
+```
+
+- The elements keep their order, a null list stays null and an empty one empty.
+- In JSON, text, whole numbers, `float`, `double` and booleans are what they look like. A `decimal` is
+  text, because MySQL holds a JSON number with a fraction as a double; so are a `Guid`, a `TimeSpan`, a
+  date (UTC, ISO 8601), and bytes (base64). An `[EnumType]` enum is its label and any other its number.
+- Dates in a list are instants: a `DateTime` without a kind is taken as UTC, and reads back as UTC.
+- `x.Tags.Contains("vip")` runs in the store (see
+  [Contains on lists and arrays](../querying/predicates.md)). Comparing the whole list with another one
+  does not, on a JSON column.
+- `Tags = x.Tags.Append("vip")` in a set-based update is PostgreSQL's alone; the others throw
+  `NotSupportedException` and write nothing. Assign the whole list, or load the row and modify it.
+- `Converts(...)` on the member wins: the column then holds what the converter writes, which no filter
+  looks inside.
+
 **Foreign keys.** `ForeignKey<TPrincipal>(selector, onDelete, name)` declares a constraint from the
 member to the principal's key: the store refuses a row that points at a row that is not there, and
 deleting the referenced row does what `onDelete` says (`NoAction`, `Restrict`, `Cascade`, `SetNull`).
@@ -66,7 +90,8 @@ relation, it is about the schema, and the two are declared independently.
   exist, so the order of its `EnsureCollection` steps does not matter; a table that already existed is
   left as it is.
 - A commit writes in an order the foreign keys accept: a referenced row is inserted before the rows
-  that reference it, and those are deleted before it, whatever order you staged them in.
+  that reference it, and those are deleted before it, whatever order you staged them in. Unique values
+  have their own rule: see [the write model](../concepts/write-model.md).
 - The model refuses, when it is built, a principal it does not map, a principal with a composite key,
   a member whose stored type is not the key's, and `SetNull` on a required member.
 - On SQL Server, `Restrict` is `NO ACTION`, which refuses the delete the same way, and the server

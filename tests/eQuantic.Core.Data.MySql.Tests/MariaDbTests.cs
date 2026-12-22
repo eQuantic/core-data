@@ -41,6 +41,7 @@ public sealed class MariaDbTests
             // Contributed after the database this time: the appointments' table composes into its model all the same.
             services.AddRelationalModel(model => MomentSchema.Configure(model));
             services.AddRelationalModel(model => JsonTextSchema.Configure(model));
+            services.AddRelationalModel(model => ScalarListSchema.Configure(model));
             services.AddRelationalModel(model => RowClaimSchema.Configure(model));
             services.AddMySqlRepositories();
             services.AddMySqlMigrations(typeof(MariaDbTests).Assembly);
@@ -128,6 +129,38 @@ public sealed class MariaDbTests
     public Task An_upsert_inserts_then_updates() => WriteOutcomeScenarios.UpsertInsertsThenUpdates(NewScope);
 
     [Test]
+    public async Task An_insert_waits_for_the_update_that_frees_its_value() =>
+        await FlushOrderScenarios.AnInsertWaitsForTheUpdateThatFreesItsValue(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task An_insert_waits_for_the_delete_that_frees_its_value() =>
+        await FlushOrderScenarios.AnInsertWaitsForTheDeleteThatFreesItsValue(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task The_rows_that_reference_a_waiting_insert_wait_with_it() =>
+        await FlushOrderScenarios.TheRowsThatReferenceAWaitingInsertWaitWithIt(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task An_update_that_needs_the_new_row_runs_after_it() =>
+        await FlushOrderScenarios.AnUpdateThatNeedsTheNewRowRunsAfterIt(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task A_row_is_replaced_and_the_old_one_deleted() =>
+        await FlushOrderScenarios.ARowIsReplacedAndTheOldOneDeleted(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task A_row_added_and_then_modified_in_one_commit() =>
+        await FlushOrderScenarios.ARowAddedAndThenModifiedInOneCommit(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task Two_rows_that_exchange_a_value_are_refused() =>
+        await FlushOrderScenarios.TwoRowsThatExchangeAValueAreRefused(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
+    public async Task A_taken_value_nothing_frees_is_refused_plainly() =>
+        await FlushOrderScenarios.ATakenValueNothingFreesIsRefusedPlainly(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
     public Task A_json_text_member_round_trips() => JsonTextScenarios.JsonTextRoundTrips(NewScope);
 
     [Test]
@@ -138,6 +171,43 @@ public sealed class MariaDbTests
 
     [Test]
     public Task What_is_not_json_is_refused() => JsonTextScenarios.WhatIsNotJsonIsRefused(NewScope);
+
+    [Test]
+    public Task Every_scalar_round_trips() => ScalarListScenarios.EveryScalarRoundTrips(NewScope);
+
+    [Test]
+    public Task Null_stays_null_and_empty_stays_empty() => ScalarListScenarios.NullStaysNullAndEmptyStaysEmpty(NewScope);
+
+    [Test]
+    public Task A_set_based_update_replaces_the_list() => ScalarListScenarios.ASetBasedUpdateReplacesTheList(NewScope);
+
+    [Test]
+    public Task Adding_to_a_json_list_in_a_set_based_update_is_refused() => ScalarListScenarios.AddingToAJsonListInASetBasedUpdateIsRefused(NewScope);
+
+    [Test]
+    public Task An_upsert_and_a_bulk_insert_write_lists() => ScalarListScenarios.AnUpsertAndABulkInsertWriteLists(NewScope);
+
+    [Test]
+    public Task A_projection_and_raw_sql_read_lists() => ScalarListScenarios.AProjectionAndRawSqlReadLists(NewScope);
+
+    [Test]
+    public Task An_array_member_takes_contains() => ScalarListScenarios.AnArrayMemberTakesContains(NewScope);
+
+    [Test]
+    public Task Text_compares_exactly() => ScalarListScenarios.TextComparesExactly(NewScope);
+
+    [Test]
+    public Task A_null_list_matches_neither_the_test_nor_its_negation() => ScalarListScenarios.ANullListMatchesNeitherTheTestNorItsNegation(NewScope);
+
+    [Test]
+    public Task Every_scalar_is_found_in_its_list() => ScalarListScenarios.EveryScalarIsFoundInItsList(NewScope);
+
+    [Test]
+    public Task What_is_not_a_list_is_not_searched() => ScalarListScenarios.WhatIsNotAListIsNotSearched(NewScope);
+
+    [Test]
+    public async Task A_required_list_is_added_with_its_default() =>
+        await ScalarListScenarios.ARequiredListIsAddedWithItsDefault(await NewDatabaseAsync(ScalarListScenarios.RegisterPreset));
 
     [Test]
     public Task Two_row_claims_never_share_a_row() => RowClaimScenarios.TwoClaimsNeverShareARow(NewScope);

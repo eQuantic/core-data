@@ -149,8 +149,18 @@ public sealed class PostgreSqlDialect : SqlDialect
         DateTime { Kind: DateTimeKind.Unspecified } wallTime => $"'{wallTime:yyyy-MM-dd HH:mm:ss.ffffff}'",
         DateTime dateTime => $"'{(dateTime.Kind == DateTimeKind.Local ? dateTime.ToUniversalTime() : dateTime):yyyy-MM-dd HH:mm:ss.ffffff}+00'",
         DateTimeOffset moment => $"'{moment.UtcDateTime:yyyy-MM-dd HH:mm:ss.ffffff}+00'",
+        // A list's elements, each as its own literal; DefaultSql gives the array its type.
+        System.Collections.IList items and not byte[] => items.Count == 0
+            ? "'{}'"
+            : "ARRAY[" + string.Join(", ", items.Cast<object?>().Select(item => Literal(BindValue(item)))) + "]",
+        IEnumerable items and not string when AsArray(items) is { } array => Literal(array),
         _ => base.Literal(value),
     };
+
+    /// <inheritdoc />
+    /// <remarks>An array literal takes the type of its elements (<c>text[]</c> for quoted ones), so it is cast to the column's.</remarks>
+    public override string DefaultSql(RelationalColumn column, string literal) =>
+        SqlType(column).EndsWith("[]", StringComparison.Ordinal) ? $"{literal}::{SqlType(column)}" : literal;
 
     /// <inheritdoc />
     /// <remarks><c>ON CONFLICT DO NOTHING</c> with no target leaves out a row that would take any unique key.</remarks>
@@ -380,6 +390,12 @@ public sealed class PostgreSqlDialect : SqlDialect
                     // Binary COPY writes each value in its column's format: JSON text goes as jsonb, never as text.
                     await writer.WriteAsync(json.Value, NpgsqlTypes.NpgsqlDbType.Jsonb, cancellationToken).ConfigureAwait(false);
                 }
+                else if (value is DateTime[] or DateTime?[])
+                {
+                    // An empty array has no date to infer the zone from, and COPY converts nothing.
+                    await writer.WriteAsync(value, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz, cancellationToken)
+                        .ConfigureAwait(false);
+                }
                 else
                 {
                     await writer.WriteAsync(value, cancellationToken).ConfigureAwait(false);
@@ -456,8 +472,12 @@ public sealed class PostgreSqlDialect : SqlDialect
         ZonelessDate zoneless => DateTime.SpecifyKind(zoneless.Value, DateTimeKind.Unspecified),
         // JSON text goes as itself, so ConfigureParameter can send its text typed as jsonb: as text, the server refuses it.
         JsonText json => json,
-        // timestamptz demands a UTC kind; an Unspecified value is taken as UTC (matching the storage semantics).
-        DateTime { Kind: DateTimeKind.Unspecified } dateTime => DateTime.SpecifyKind(dateTime, DateTimeKind.Utc),
+        // timestamptz demands a UTC kind; an Unspecified value is taken as UTC (matching the storage semantics), and a
+        // Local one goes as its instant: Npgsql would send either as `timestamp`, read in the session's time zone.
+        DateTime dateTime => AsUtc(dateTime),
+        // A list of dates the same way.
+        IEnumerable<DateTime> dates => dates.Select(AsUtc).ToArray(),
+        IEnumerable<DateTime?> dates => dates.Select(each => each is { } date ? AsUtc(date) : (DateTime?)null).ToArray(),
         // timestamptz holds an instant and Npgsql takes it only at offset zero: any other offset goes as the same
         // instant in UTC, which is what the column stores anyway.
         DateTimeOffset moment when moment.Offset != TimeSpan.Zero => moment.ToUniversalTime(),
@@ -473,8 +493,35 @@ public sealed class PostgreSqlDialect : SqlDialect
         _ when JsonMembers.IsValue(value) => value,
         System.Collections.IList { Count: > 0 } items when FirstEnum(items) is { } first && NativeEnumOf(first.GetType()) is not null =>
             Labelled(items),
+        // Any other enum is stored as its number, so a list of them goes to an integer[] as their numbers, an empty one too.
+        System.Collections.IList items when EnumElement(items.GetType()) is { } element && NativeEnumOf(element) is null => Numbers(items),
+        // Npgsql writes an array from a list alone: a set (or any other sequence of scalars) goes as an array of its elements.
+        IEnumerable items and not (IList or string) when AsArray(items) is { } array => BindValue(array),
         _ => value,
     };
+
+    private static DateTime AsUtc(DateTime date) => date.Kind switch
+    {
+        DateTimeKind.Unspecified => DateTime.SpecifyKind(date, DateTimeKind.Utc),
+        DateTimeKind.Local => date.ToUniversalTime(),
+        _ => date,
+    };
+
+    /// <summary>The elements of a sequence of scalars as an array of their type, or <c>null</c> for anything else.</summary>
+    private static Array? AsArray(IEnumerable items) => ScalarLists.ElementOf(items.GetType()) is { } element
+        ? (Array)ScalarLists.Shape(items.Cast<object?>().ToList(), element.MakeArrayType(), element)
+        : null;
+
+    /// <summary>The enum a list or an array type holds, or <c>null</c>.</summary>
+    private static Type? EnumElement(Type list)
+    {
+        var element = list.IsArray ? list.GetElementType() : list.IsGenericType ? list.GetGenericArguments()[0] : null;
+        element = element is null ? null : Nullable.GetUnderlyingType(element) ?? element;
+        return element is { IsEnum: true } ? element : null;
+    }
+
+    private static int?[] Numbers(System.Collections.IList members) =>
+        members.Cast<Enum?>().Select(member => member is null ? (int?)null : Convert.ToInt32(member)).ToArray();
 
     private static object Labelled(Enum value)
     {

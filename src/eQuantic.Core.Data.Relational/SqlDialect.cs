@@ -545,8 +545,25 @@ public abstract class SqlDialect
     };
 
     /// <summary>
+    ///     Whether the dialect, having no array columns, stores a member that is a list of scalars
+    ///     (<c>List&lt;string&gt;</c>, <c>Guid[]</c>) as a JSON array in its JSON column. A dialect that says so renders
+    ///     <see cref="CollectionContains" /> over one.
+    /// </summary>
+    public virtual bool StoresListsAsJson => false;
+
+    /// <summary>
+    ///     The text a membership test over a JSON list binds for the element it looks for: its JSON (<c>"vip"</c> in its
+    ///     quotes, <c>5</c>), exactly as the list was written with it, or whatever form of it
+    ///     <see cref="CollectionContains" /> compares.
+    /// </summary>
+    /// <param name="json">The element's JSON.</param>
+    public virtual string ListItem(string json) => json;
+
+    /// <summary>
     ///     Renders a collection-membership test (<c>member CONTAINS value</c> / <c>CONTAINS KEY</c>) for stores
-    ///     with native collection columns; the base dialect cannot express it (the clause degrades to residual).
+    ///     with native collection columns, or with lists stored as JSON (<see cref="StoresListsAsJson" />); the base
+    ///     dialect cannot express it (the clause degrades to residual). A null list has to answer NULL, so that neither
+    ///     the test nor its negation matches it.
     /// </summary>
     /// <param name="column">The quoted column.</param>
     /// <param name="parameter">The bound value's parameter marker.</param>
@@ -619,6 +636,14 @@ public abstract class SqlDialect
         !EnumTypeRestrictsLabels && NativeEnumOf(column.StoredType) is { } native
             ? $"CHECK ({quotedColumn} IN ({string.Join(", ", native.Labels.Values.Select(TextLiteral))}))"
             : null;
+
+    /// <summary>
+    ///     The value of an added column's <c>DEFAULT</c>, from its literal: the literal itself, where the store takes one
+    ///     for every type.
+    /// </summary>
+    /// <param name="column">The column.</param>
+    /// <param name="literal">The default value as the dialect's literal (<see cref="Literal" />).</param>
+    public virtual string DefaultSql(RelationalColumn column, string literal) => literal;
 
     /// <summary>A text literal (quotes doubled), for DDL that cannot take parameters.</summary>
     /// <param name="text">The text.</param>
@@ -703,13 +728,13 @@ public abstract class SqlDialect
 
     /// <summary>
     ///     The CLR type a bulk loader declares for a column: the stored type, except where a value is bound in
-    ///     another form (an enum stored as its labels and a JSON member are bound as text).
+    ///     another form (an enum stored as its labels, a JSON member and a list stored as JSON are bound as text).
     /// </summary>
     /// <param name="column">The column.</param>
     public virtual Type BoundType(RelationalColumn column)
     {
         var stored = Nullable.GetUnderlyingType(column.StoredType) ?? column.StoredType;
-        return NativeEnumOf(stored) is not null || Modeling.JsonMembers.Is(stored) ? typeof(string) : stored;
+        return column.IsJsonText || NativeEnumOf(stored) is not null || Modeling.JsonMembers.Is(stored) ? typeof(string) : stored;
     }
 
     /// <summary>

@@ -153,6 +153,14 @@ internal static class RelationalMaterializer
             return Modeling.JsonMembers.Parse(json, type);
         }
 
+        // A list: the array a driver hands over, element by element, or the JSON array a dialect without array columns holds.
+        if (value is Array or string && ScalarLists.ElementOf(type) is { } element)
+        {
+            return value is Array source
+                ? ScalarLists.Shape(source.Cast<object?>().Select(item => ChangeValue(item, element)).ToList(), type, element)
+                : ScalarLists.Read((string)value, type, element);
+        }
+
         if (type.IsEnum && value is string label)
         {
             return Modeling.EnumLabels.Parse(type, label);
@@ -207,7 +215,7 @@ internal static class RelationalMaterializer
     private static void Assign(object entity, RelationalColumn column, object value) =>
         column.Property.SetValue(entity, Cell(column, value, column.Property.PropertyType));
 
-    /// <summary>Coerces a provider value into a member type (nullable unwrap, jsonb, arrays, enum/numeric).</summary>
+    /// <summary>Coerces a provider value into a member type (nullable unwrap, jsonb, lists, enum/numeric).</summary>
     private static object? Coerce(object value, Type memberType)
     {
         var target = Nullable.GetUnderlyingType(memberType) ?? memberType;
@@ -227,31 +235,6 @@ internal static class RelationalMaterializer
         if (value is string json && typeof(System.Collections.IDictionary).IsAssignableFrom(target))
         {
             return System.Text.Json.JsonSerializer.Deserialize(json, target);
-        }
-
-        // An array of another element type (an enum array read as its labels) converts element by element.
-        if (value is Array source && target.IsArray && target.GetElementType() is { } elementType)
-        {
-            var converted = Array.CreateInstance(elementType, source.Length);
-            for (var index = 0; index < source.Length; index++)
-            {
-                converted.SetValue(ChangeValue(source.GetValue(index), elementType), index);
-            }
-
-            return converted;
-        }
-
-        // A driver hands collections back as arrays; shape them into the member's List<T>.
-        if (value is Array array && !target.IsArray && typeof(IEnumerable).IsAssignableFrom(target) && target.IsGenericType)
-        {
-            var element = target.GetGenericArguments()[0];
-            var list = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(element))!;
-            foreach (var item in array)
-            {
-                list.Add(ChangeValue(item, element));
-            }
-
-            return list;
         }
 
         return ChangeValue(value, target);

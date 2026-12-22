@@ -176,10 +176,30 @@ round trips. A filter that tests text without regard to case is **never** sent a
 the emulator answers a case-insensitive `CONTAINS` or `STARTSWITH` there with 412, which reads as "no
 longer matches" and would patch nothing; such a filter always takes the `_etag` path.
 
-## An array's `Contains`
+## `Contains` on lists and arrays
 
-`ids.Contains(x.Id)` is an `IN` on every store, whether `ids` is a `List<T>` or an array. Under
-C# 14 an array's `Contains` binds to `MemoryExtensions.Contains` over a `ReadOnlySpan<T>`, which a
+What holds the values decides what `Contains` means. Over **your** list, it tests the member:
+`ids.Contains(x.Id)` is an `IN` on every store, whether `ids` is a `List<T>` or an array. Over a **member**
+that is a list of scalars, it looks inside the row:
+
+```csharp
+// The subscriptions to every event, or to this one.
+x => x.EventTypes.Contains("*") || x.EventTypes.Contains(type)
+```
+
+| Store | A test of what a list member holds |
+|---|---|
+| PostgreSQL | `@p = ANY(col)` |
+| SQL Server | `EXISTS` over `OPENJSON(col)`, compared under a binary collation (compatibility level 130 or later) |
+| MySQL, MariaDB | `JSON_CONTAINS(col, @p)` |
+
+Text compares exactly there, by case, whatever the database's collation, and wildcards are plain
+characters. A row whose list is **null** matches neither the test nor its negation: add
+`x.EventTypes == null ||` when it should. None of these seeks an index on its own (PostgreSQL's array GIN
+index does not serve `= ANY`), so on a large table narrow the read with another clause first. An
+overload with a comparer (`Contains(value, StringComparer.OrdinalIgnoreCase)`) is refused.
+
+Under C# 14 an array's `Contains` binds to `MemoryExtensions.Contains` over a `ReadOnlySpan<T>`, which a
 LINQ provider (Cosmos DB's) cannot evaluate and an expression compiler cannot always run; the engine
 rewrites it to `Enumerable.Contains` before the expression reaches a driver or the client-side
 residual, so both spellings run the same everywhere. On Cassandra, an `IN` on a column outside the

@@ -44,7 +44,7 @@ internal static class SqlFilterRenderer
                 Exists(exists.Member, relation),
             FunctionFilter function => Function(function),
             InFilter inFilter => In(inFilter),
-            CollectionFilter collection => dialect.CollectionContains(Column(collection.Member), Bind(collection.Value), collection.Key),
+            CollectionFilter collection => Membership(collection),
             TupleComparisonFilter tuple => dialect.TupleComparison(
                 tuple.Members.Select(Column).ToList(), tuple.Operator, tuple.Values.Select(Bind).ToList()),
             _ => throw new NotSupportedException($"Cannot render the filter '{node.GetType().Name}' to SQL."),
@@ -159,6 +159,24 @@ internal static class SqlFilterRenderer
             return $"EXISTS (SELECT 1 FROM {dialect.Quote(target.TableName)} {alias} WHERE {where})";
         }
 
+        // Whether the member's list holds a value, or its map a key. A converter's column holds what the converter wrote,
+        // never either. A text or a byte array is a sequence to C#, and one value to the store. A map or a list of objects
+        // is a document, whose items no engine compares with a value.
+        string Membership(CollectionFilter test)
+        {
+            var column = ColumnOf(test.Member);
+            if (column.Converter is not null || (!test.Key && ScalarLists.ElementOf(column.Property.PropertyType) is null))
+            {
+                throw new NotSupportedException(
+                    $"'{configuration.EntityType.Name}.{test.Member}' is not stored as a {(test.Key ? "map" : "list")}, so the store cannot look inside it.");
+            }
+
+            var value = column.IsJsonList && test.Value is { } item
+                ? dialect.ListItem(ScalarLists.Item(item, ScalarLists.ElementOf(column.Property.PropertyType)!, dialect))
+                : test.Value;
+            return dialect.CollectionContains(Column(test.Member), Bind(value), test.Key);
+        }
+
         string Function(FunctionFilter function)
         {
             var column = Column(function.Member);
@@ -213,6 +231,13 @@ internal static class SqlFilterRenderer
             if (configuration.ColumnFor(member) is not { } column)
             {
                 return value;
+            }
+
+            if (column.IsJsonList)
+            {
+                throw new NotSupportedException(
+                    $"'{configuration.EntityType.Name}.{member}' is stored as a JSON array, which the store does not compare as " +
+                    "a whole; test its elements with Contains(...), or the member with null.");
             }
 
             if (column.Converter is not null)

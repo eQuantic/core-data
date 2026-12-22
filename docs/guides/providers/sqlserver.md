@@ -14,6 +14,7 @@ The shared relational engine over `Microsoft.Data.SqlClient`, with SQL Server's 
 | Composite keys / facets / converters / includes | full relational engine surface |
 | Filters across relations | a correlated `EXISTS` / `NOT EXISTS` in reads, counts and set-based writes (`UPDATE … OUTPUT INSERTED` included) — see [Relations and text in filters](../querying/predicates.md) |
 | Text ignoring case | `LOWER(col) = LOWER(@p)` and `LOWER(col) LIKE LOWER(@p) ESCAPE '!'`, with `%`, `_` **and `[`** escaped (SQL Server's `LIKE` reads `[` as a character class) |
+| Lists of scalars | a JSON array in `nvarchar(max)`, held to JSON by an `ISJSON` check; `x.Tags.Contains(v)` reads it with `OPENJSON`, which needs database compatibility level 130 (SQL Server 2016) or later — see [Fluent configuration](../modeling/fluent.md) |
 | GROUP BY / HAVING / UNION | fully native |
 | Paging | `OFFSET … FETCH`; keyset continuation over the key |
 | Upserts | `MERGE … WITH (HOLDLOCK) … OUTPUT INSERTED` (race-free; a filtered unique index is the conflict filter); `InsertManyAsync(…, skipDuplicates: true)` is a `TRY…CATCH` per row; `UpdateAndGetAsync` is `UPDATE … OUTPUT INSERTED`; errors 2627/2601 are `DuplicateKeyException` — see [Upserts and write outcomes](../writing/upserts.md) |

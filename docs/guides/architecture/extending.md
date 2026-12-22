@@ -13,7 +13,8 @@ public sealed class DuckDbDialect : SqlDialect
     public override string TableName(string typeName) => ToSnakeCase(typeName);
     public override string SqlType(Type type) => /* CLR → DDL type map */;
     // paging syntax, generated-key DDL + retrieval, parameter configuration,
-    // index structures (CreateIndexSql / SearchIndexSql), sized types (SizedTextType)…
+    // index structures (CreateIndexSql / SearchIndexSql), sized types (SizedTextType),
+    // lists of scalars (an array type in SqlType, or StoresListsAsJson with CollectionContains)…
     // every member has a base implementation or a documented reason to override.
 }
 ```

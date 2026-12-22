@@ -48,6 +48,31 @@ var affected = await unitOfWork.CommitAsync();   // 3
 - **Cosmos DB**: batched point writes with bulk execution enabled.
 - **Cassandra**: statements prepared once per session, bound and executed concurrently.
 
+### The order a relational commit writes in
+
+You stage writes in the order the use case reads; the commit sends them in one the database accepts:
+
+1. A row is inserted before the rows that reference it through a
+   [declared foreign key](../modeling/fluent.md), and deleted after them.
+2. An insert waits for the updates and deletes of its own table, so a unique value is free by the time
+   the new row takes it, whichever you staged first:
+
+```csharp
+await pages.AddAsync(new Page { Slug = "home" });   // takes the slug…
+old.Slug = "home-2025";
+await pages.ModifyAsync(old);                        // …this one frees: written first
+await unitOfWork.CommitAsync();
+```
+
+3. A write that holds a new row's key is written after that row, foreign key declared or not: an update
+   that points at the new row, or a child row inserted with it.
+4. Updates and deletes keep the order you staged them in.
+
+The fourth rule leaves one thing to you. An update that takes a value another **update** frees has to be
+staged after it, and two rows cannot exchange a unique value in one commit, in any order: the store
+checks each statement. The commit throws `DuplicateKeyException` saying so and writes nothing; give one
+of the rows another value in a commit of its own (or in the same explicit transaction) first.
+
 `RollbackChanges()` discards everything staged and not yet flushed. Set-based writes
 (`UpdateManyAsync`, `DeleteManyAsync`) are the deliberate exception: they run **immediately**,
 server-side, without loading entities — that is their reason to exist.

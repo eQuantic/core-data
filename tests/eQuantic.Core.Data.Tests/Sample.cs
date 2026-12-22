@@ -13,6 +13,10 @@ public sealed class Sample
 
     public List<string> Tags { get; set; } = [];
 
+    public string[] EventTypes { get; set; } = [];
+
+    public IReadOnlyList<int> Codes { get; set; } = [];
+
     public Dictionary<string, int> Attributes { get; set; } = [];
 
     public DateTime CreatedAt { get; set; }
