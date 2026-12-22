@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.7.0](https://github.com/eQuantic/core-data/compare/v7.6.0...v7.7.0) (2026-12-22)
+
+### Features
+
+* filters with optional parts, and a model that means the same on every relational engine ([#50](https://github.com/eQuantic/core-data/issues/50)) ([d6547cb](https://github.com/eQuantic/core-data/commit/d6547cbc42bed80bcd6ab976f290dca754456625)), closes [#42](https://github.com/eQuantic/core-data/issues/42) [#43](https://github.com/eQuantic/core-data/issues/43) [#44](https://github.com/eQuantic/core-data/issues/44) [#45](https://github.com/eQuantic/core-data/issues/45) [#46](https://github.com/eQuantic/core-data/issues/46) [#47](https://github.com/eQuantic/core-data/issues/47) [#48](https://github.com/eQuantic/core-data/issues/48) [#49](https://github.com/eQuantic/core-data/issues/49)
+
 ## [7.6.0](https://github.com/eQuantic/core-data/compare/v7.5.0...v7.6.0) (2026-12-22)
 
 ### Features
