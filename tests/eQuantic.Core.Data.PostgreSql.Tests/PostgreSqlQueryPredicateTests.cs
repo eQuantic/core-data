@@ -24,6 +24,9 @@ public sealed class PostgreSqlQueryPredicateTests : PostgreSqlIntegrationTest
     public Task Any_with_a_condition() => QueryPredicateScenarios.AnyWithACondition(NewScope);
 
     [Test]
+    public Task A_clause_that_is_already_known_decides() => QueryPredicateScenarios.KnownClausesDecide(NewScope);
+
+    [Test]
     public Task A_reference_member_in_a_set_based_delete() => QueryPredicateScenarios.ReferenceMemberInSetBasedDelete(NewScope);
 
     [Test]

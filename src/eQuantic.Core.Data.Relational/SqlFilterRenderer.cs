@@ -37,6 +37,7 @@ internal static class SqlFilterRenderer
                 "(" + string.Join(" OR ", or.Operands.Select(Visit)) + ")",
             LogicalFilter { Operator: LogicalOperator.Not, Operands: [var operand] } =>
                 "NOT (" + Visit(operand) + ")",
+            ConstantFilter known => known.Value ? "1 = 1" : "1 = 0",
             ComparisonFilter comparison => Comparison(comparison),
             StringFilter text => Like(text),
             TextFilter text => Text(text),

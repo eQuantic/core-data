@@ -20,6 +20,64 @@ public sealed class FilterInterpreterTests
         Assert.That(filter.Value, Is.EqualTo(5));
     }
 
+    private static class Remote
+    {
+        public static bool Always() => throw new InvalidOperationException("The store runs this.");
+    }
+
+    [Test]
+    public void A_clause_that_is_known_decides_or_goes_away()
+    {
+        string? name = null;
+        Sample? wanted = null;
+        var all = true;
+        static string Shape(Expression<Func<Sample, bool>> predicate) => FilterInterpreter.Interpret(predicate) switch
+        {
+            ConstantFilter known => known.Value ? "all" : "none",
+            ComparisonFilter comparison => $"{comparison.Member} {comparison.Operator} {comparison.Value}",
+            var other => other.GetType().Name,
+        };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Shape(x => name == null || x.Name == name), Is.EqualTo("all"));
+            Assert.That(Shape(x => wanted == null || x.Name == wanted.Name), Is.EqualTo("all"));
+            Assert.That(Shape(x => x.TenantId == 5 || all), Is.EqualTo("all"));
+            Assert.That(Shape(x => x.TenantId == 5 && !all), Is.EqualTo("none"));
+            Assert.That(Shape(x => !(x.TenantId == 5 && !all)), Is.EqualTo("all"));
+            Assert.That(Shape(x => !(x.TenantId == 5 || all)), Is.EqualTo("none"));
+            Assert.That(Shape(x => all && x.TenantId == 5), Is.EqualTo("TenantId Equal 5"));
+            Assert.That(Shape(x => x.TenantId == 5 || !all), Is.EqualTo("TenantId Equal 5"));
+            Assert.That(Shape(x => true), Is.EqualTo("all"));
+            Assert.That(Shape(x => false), Is.EqualTo("none"));
+        });
+    }
+
+    [Test]
+    public void A_normalized_predicate_keeps_no_known_clause()
+    {
+        string? name = null;
+        var all = true;
+        static string Text(Expression<Func<Sample, bool>> predicate) => PredicateNormalizer.Normalize(predicate).Body.ToString();
+        static bool Keep(Expression node) => node is MethodCallExpression call && call.Method.DeclaringType == typeof(Remote);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Text(x => name == null || x.Name == name), Is.EqualTo("True"));
+            Assert.That(Text(x => x.IsActive || all), Is.EqualTo("True"));
+            Assert.That(Text(x => x.IsActive && (x.TenantId == 5 || !all)), Is.EqualTo("(x.IsActive AndAlso (x.TenantId == 5))"));
+            Assert.That(Text(x => !(x.IsActive && !all)), Is.EqualTo("True"));
+            Assert.That(Text(x => x.Tags.Any(tag => name == null || tag == name)), Is.EqualTo("x.Tags.Any(tag => True)"));
+        });
+
+        Expression<Func<Sample, bool>> remote = x => (name == null || x.Name == name) && Remote.Always() && x.TenantId == 5;
+        Assert.That(PredicateNormalizer.Normalize(remote, Keep).Body.ToString(), Is.EqualTo("(Always() AndAlso (x.TenantId == 5))"));
+        Expression<Func<Sample, string>> projection = x => x.Name;
+        Assert.That(PredicateNormalizer.Normalize(projection), Is.SameAs(projection));
+        Expression<Func<Sample, bool>> plain = x => x.IsActive;
+        Assert.That(PredicateNormalizer.Normalize(plain), Is.SameAs(plain), "nothing to rewrite");
+    }
+
     [Test]
     public void Range_becomes_a_comparison()
     {

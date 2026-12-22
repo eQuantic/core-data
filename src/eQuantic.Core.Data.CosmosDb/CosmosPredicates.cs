@@ -167,7 +167,12 @@ internal static class CosmosPredicates
     ///     where C# compares the members' values.
     /// </summary>
     private static Expression Rewrite(Expression expression, CosmosUnitOfWork unitOfWork) =>
-        EnumOrder.RewriteComparisons(new SdkShapes().Visit(PredicateNormalizer.Normalize(expression)), unitOfWork.EntityModel.IsLabelEnum);
+        EnumOrder.RewriteComparisons(new SdkShapes().Visit(PredicateNormalizer.Normalize(expression, IsSdkFunction)),
+            unitOfWork.EntityModel.IsLabelEnum);
+
+    /// <summary>Whether a call is one the SDK's translator reads (<c>CosmosLinqExtensions</c>), which has no value here.</summary>
+    private static bool IsSdkFunction(Expression expression) =>
+        PredicateNormalizer.IsStoreFunction(expression, typeof(Microsoft.Azure.Cosmos.Linq.CosmosLinqExtensions));
 
     /// <summary>
     ///     <c>string.Equals(a, b, comparison)</c> → <c>member.Equals(value, comparison)</c> (the SDK reads only the instance

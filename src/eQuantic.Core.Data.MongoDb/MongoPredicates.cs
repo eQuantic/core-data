@@ -131,7 +131,12 @@ internal static class MongoPredicates
     ///     server would compare the labels' text where C# compares the members' values.
     /// </summary>
     internal static Expression Rewrite(Expression expression) =>
-        EnumOrder.RewriteComparisons(new CaseInsensitiveText().Visit(PredicateNormalizer.Normalize(expression)), MongoModeling.IsLabelEnum);
+        EnumOrder.RewriteComparisons(new CaseInsensitiveText().Visit(PredicateNormalizer.Normalize(expression, IsDriverFunction)),
+            MongoModeling.IsLabelEnum);
+
+    /// <summary>Whether a call is one the driver's translator reads (<c>filter.Inject()</c>, <c>Mql.Constant(…)</c>), which has no value here.</summary>
+    private static bool IsDriverFunction(Expression expression) =>
+        PredicateNormalizer.IsStoreFunction(expression, typeof(MongoDB.Driver.Linq.LinqExtensions));
 
     /// <summary>
     ///     <c>string.Equals(x.Name, v, OrdinalIgnoreCase)</c>, <c>x.Name.Equals/Contains/StartsWith/EndsWith(v, OrdinalIgnoreCase)</c>

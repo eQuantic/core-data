@@ -172,6 +172,13 @@ internal static class CassandraCql
                     continue;
                 }
 
+                if (interpreted is ConstantFilter { Value: false })
+                {
+                    // No row matches, whatever the other filters say: nothing to scan, to filter or to evaluate.
+                    return new CassandraCqlPlan(CassandraCqlRenderer.Nothing(configuration), [], RequiresAllowFiltering: false, [], [],
+                        PartitionScoped: true);
+                }
+
                 if (CassandraCqlRenderer.TryRender(configuration, interpreted, out var rendered))
                 {
                     if (rendered.Cql.Length > 0)

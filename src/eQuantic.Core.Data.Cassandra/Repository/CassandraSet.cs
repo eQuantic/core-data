@@ -93,6 +93,11 @@ public sealed class CassandraSet<TEntity> : Data.Repository.ISet<TEntity> where 
 
         filter = prepared.Filter;
         var split = CassandraConditions.Split(_configuration, filter, _unitOfWork.GlobalFilter<TEntity>());
+        if (split.MatchesNothing)
+        {
+            return 0;
+        }
+
         if (split.Conditions.Count == 0)
         {
             if (split.KeyWhere.Length == 0)
@@ -178,6 +183,11 @@ public sealed class CassandraSet<TEntity> : Data.Repository.ISet<TEntity> where 
 
         filter = prepared.Filter;
         var split = CassandraConditions.Split(_configuration, filter, _unitOfWork.GlobalFilter<TEntity>());
+        if (split.MatchesNothing)
+        {
+            return 0;
+        }
+
         if (split.Conditions.Count == 0 && !NeedsReadOfRow(assignments))
         {
             if (split.KeyWhere.Length == 0)
