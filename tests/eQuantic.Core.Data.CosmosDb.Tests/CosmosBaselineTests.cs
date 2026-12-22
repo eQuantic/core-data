@@ -83,6 +83,17 @@ public sealed class CosmosBaselineTests : CosmosIntegrationTest
     }
 
     [Test]
+    public async Task A_database_without_a_history_has_no_applied_migration()
+    {
+        var name = "never_" + Guid.NewGuid().ToString("N");
+        var database = Resolve<Microsoft.Azure.Cosmos.Database>();
+
+        Assert.That(await new CosmosMigrationHistory(database, name).GetAppliedIdsAsync(), Is.Empty);
+        Assert.That(async () => await database.GetContainer(name).ReadContainerAsync(),
+            Throws.InstanceOf<Microsoft.Azure.Cosmos.CosmosException>(), "reading it created nothing");
+    }
+
+    [Test]
     public void A_baseline_that_changes_data_is_refused()
     {
         DataChangingBaseline.Armed.Value = true;

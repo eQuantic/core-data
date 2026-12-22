@@ -99,6 +99,9 @@ public static class DriftComparer
         }
     }
 
+    private static string Type(DatabaseField field, bool collates) =>
+        collates && field.Collation is { } collation ? $"{field.StoredType} collate {collation}" : field.StoredType;
+
     private static string Join(IReadOnlyList<string> keys) =>
         keys.Count == 0 ? "no partition key" : string.Join(", ", keys);
 
@@ -118,13 +121,17 @@ public static class DriftComparer
                 continue;
             }
 
-            if (!string.Equals(field.StoredType, actual.StoredType, StringComparison.Ordinal))
+            // How text compares decides which rows a filter finds and which a unique index refuses, so another collation is
+            // another type, where the model asked for one.
+            var collates = field.Collation is not null;
+            if (!string.Equals(field.StoredType, actual.StoredType, StringComparison.Ordinal)
+                || (collates && !string.Equals(field.Collation, actual.Collation, StringComparison.OrdinalIgnoreCase)))
             {
                 findings.Add(new DriftFinding(DriftKind.TypeDiffers, expected.EntityType, expected.Name)
                 {
                     Field = field.Name,
-                    Expected = field.StoredType,
-                    Found = actual.StoredType,
+                    Expected = Type(field, collates),
+                    Found = Type(actual, collates),
                 });
             }
 

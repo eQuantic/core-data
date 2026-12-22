@@ -24,7 +24,17 @@ The shared relational engine over `Microsoft.Data.SqlClient`, with SQL Server's 
 
 - **Strings default to `nvarchar(450)`** — deliberately within the index key-size limit, so
   conventional string columns are always indexable. Size explicitly with `[Facet(Length = …)]` /
-  `Facet(x => …, length: …)`, which produces `nvarchar(n)`.
+  `Facet(x => …, length: …)`, which produces `nvarchar(n)`, or `nvarchar(max)` over 4000 characters, the
+  most the server sizes. A `byte[]` is `varbinary(max)`, which no index takes: with a length it is
+  `varbinary(n)`, up to 8000 bytes.
+- **Text compares by the database's collation**, which by default ignores case. Declare
+  `[Facet(Comparison = …)]`, or `CompareText(…)` for the whole model, to tell `abc` from `ABC` whatever
+  the database was created with (see [Annotations](../modeling/annotations.md)).
+- **A unique index leaves out the rows with no value.** SQL Server takes two nulls for the same value and
+  would refuse the second row, where the other engines take any number of them. A migration's unique
+  index over a member that may be missing is therefore created with `WHERE [column] IS NOT NULL`, added to
+  the predicate the index declares. An index a previous version created keeps its shape: drop it and
+  create it again to change it.
 - Decimals with `[Facet(Precision, Scale)]` produce `numeric(p,s)`.
 - A date declared `[DateStorage(Precision = p)]` is a `datetime2(p)` (`datetime2`, seven digits, with no
   precision) holding UTC, rounded to `p` and read back as UTC. Every date binds as `datetime2`, not as the

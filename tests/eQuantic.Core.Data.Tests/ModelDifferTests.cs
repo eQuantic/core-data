@@ -1,4 +1,5 @@
 using eQuantic.Core.Data.Evolution;
+using eQuantic.Core.Data.Modeling;
 
 namespace eQuantic.Core.Data.Tests;
 
@@ -178,6 +179,25 @@ public sealed class ModelDifferTests
 
         Assert.That(change.Kind, Is.EqualTo(ModelChangeKind.ChangeFacets));
         Assert.That(change.To, Is.EqualTo("(200)"));
+    }
+
+    [Test]
+    public void Comparing_text_another_way_is_a_resize_that_says_how()
+    {
+        EntitySnapshot Reference(string? comparison, int length = 50) => new(Order, "orders",
+            [new FieldSnapshot("Reference", "reference", "System.String") { Length = length, Comparison = comparison }]) { Keys = ["Id"] };
+
+        var change = ModelDiffer.Compare(Snapshot(Reference(null)), Snapshot(Reference("Ordinal")))
+            .Changes.Single();
+
+        Assert.That(change.Kind, Is.EqualTo(ModelChangeKind.ChangeFacets));
+        Assert.That(change.Member, Is.EqualTo("Reference"));
+        Assert.That(change.To, Does.Contain("Ordinal"));
+        Assert.That(change.From, Does.Not.Contain("Ordinal"));
+
+        var unbounded = ModelDiffer.Compare(Snapshot(Reference(null)),
+            Snapshot(Reference(null, FacetAttribute.Unbounded))).Changes.Single();
+        Assert.That(unbounded.To, Does.Contain("unbounded"), "not the number that stands for it");
     }
 
     // ---- enums stored as labels --------------------------------------------------------------------

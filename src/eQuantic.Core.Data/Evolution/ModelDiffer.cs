@@ -213,7 +213,8 @@ public static class ModelDiffer
             });
         }
 
-        if (before.Length != after.Length || before.Precision != after.Precision || before.Scale != after.Scale)
+        if (before.Length != after.Length || before.Precision != after.Precision || before.Scale != after.Scale
+            || !string.Equals(before.Comparison, after.Comparison, StringComparison.Ordinal))
         {
             changes.Add(new ModelChange(ModelChangeKind.ChangeFacets, entityType)
             {
@@ -287,5 +288,8 @@ public static class ModelDiffer
     }
 
     private static string Facets(FieldSnapshot field) =>
-        field.Precision != 0 ? $"({field.Precision},{field.Scale})" : $"({field.Length})";
+        (field.Precision != 0 ? $"({field.Precision},{field.Scale})"
+            : field.Length == Modeling.FacetAttribute.Unbounded ? "(unbounded)"
+            : $"({field.Length})") +
+        (field.Comparison is { } comparison ? $" {comparison}" : string.Empty);
 }

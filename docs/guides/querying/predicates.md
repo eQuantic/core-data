@@ -183,7 +183,8 @@ holds where both are null, and a test with no member is evaluated as C# evaluate
 `InvariantCultureIgnoreCase` reads as `OrdinalIgnoreCase`. The value's wildcard characters are
 **literal** on every store (`%`, `_`, `[`, a regular expression's metacharacters), escaped where the
 store needs it. A one-argument `Contains`/`StartsWith`/`EndsWith` keeps following the store's
-collation, as equality does.
+collation, as equality does: declare `[Facet(Comparison = …)]` or `CompareText(…)` for the same answer on
+every engine (see [Annotations](../modeling/annotations.md)).
 
 | Store | Mechanism | Cost |
 |---|---|---|

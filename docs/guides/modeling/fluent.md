@@ -16,6 +16,7 @@ services.AddPostgreSqlDatabase(connectionString, model => model
         .Ignore(x => x.Scratch)
         .Facet(x => x.Name, length: 200)                   // varchar(200)
         .Facet(x => x.Total, precision: 18, scale: 2)      // numeric(18,2)
+        .CompareText(x => x.Reference, TextComparison.Ordinal) // 'abc' and 'ABC' are two values
         .Required(x => x.Name)                             // NOT NULL, as [Facet(Required = true)]
         .DateStorage(x => x.PlacedAt, withoutZone: true, precision: 3) // timestamp(3) without time zone, UTC
         .Json(x => x.Metadata)                             // a string holding JSON, in the JSON column
@@ -45,6 +46,21 @@ and update binding, filter constants, set-based updates and materialization — 
 (0 to 6, `-1` for the store's own), and read back as UTC. A date storage rides the same conversion path
 as `Converts`, so a member cannot declare both; see [Annotations](annotations.md) for what each engine
 stores.
+
+**How text compares.** `CompareText(selector, comparison)` declares what
+`[Facet(Comparison = …)]` does, and `CompareText(comparison)` on the model itself declares it for every
+text member that says nothing of its own:
+
+```csharp
+services.AddSqlServerDatabase(connectionString, model => model
+    .CompareText(TextComparison.CaseSensitive)
+    .Entity<ExternalLogin>(login => login.CompareText(x => x.Subject, TextComparison.Ordinal)));
+```
+
+The columns the migrations create from then on compare that way on every engine, whatever collation the
+database has. A column already there keeps the collation it was created with: the drift check reports it
+as a type that differs, and `ResizeField(x => x.Subject)` brings it to the model. SQL Server refuses that
+step while an index or a constraint uses the column, so drop those first and create them again after it.
 
 **JSON text.** `Json(selector)` stores a `string` member that already holds serialized JSON in the
 engine's JSON column: `jsonb` on PostgreSQL, `JSON` on MySQL and MariaDB, `nvarchar(max)` held to

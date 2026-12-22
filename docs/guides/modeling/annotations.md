@@ -19,7 +19,8 @@ mechanism**; annotations outside a store's vocabulary are ignored, never errors.
 | `[Counter]` | — ignored | — ignored | Cassandra `counter` column (increments only) | — ignored |
 | `[SearchIndex]` (+`Mode`, `CaseInsensitive`) | **GIN trigram** index on PostgreSQL (other dialects: no index, `LIKE` still pushes down) | — ignored (Cosmos indexes every path) | SASI index — `LIKE` pushes down natively, and case-insensitive matching too when `CaseInsensitive` | — ignored |
 | `[TimeToLive(seconds)]` (class) | — ignored | container default TTL | table `default_time_to_live` | TTL index (per document, from the date member) |
-| `[Facet]` (`Length`, `Precision`, `Scale`) | sized DDL: `varchar(n)` / `nvarchar(n)`, `numeric(p,s)` | — ignored | — ignored | — ignored |
+| `[Facet]` (`Length`, `Precision`, `Scale`) | sized DDL: `varchar(n)` / `nvarchar(n)`, `numeric(p,s)`, and `varbinary(n)` for a `byte[]` on SQL Server, MySQL and MariaDB; `FacetAttribute.Unbounded`, or a length the engine does not size, is its unbounded type | — ignored | — ignored | — ignored |
+| `[Facet(Comparison = …)]` (a `string`) | the column compares its text as declared, whatever the database compares by default: a collation on SQL Server, MySQL and MariaDB; PostgreSQL already tells every text apart | — ignored (it already tells every text apart) | — ignored (as Cosmos DB) | — ignored (as Cosmos DB) |
 | `[Facet(Required = true)]` | the column is `NOT NULL`, the store refuses a row without it, and the drift check expects it so | — ignored (no column nullability; `Explain()` says it is not enforced) | — ignored (no `NOT NULL` outside the key; `Explain()` says so) | — ignored (no column nullability; `Explain()` says so) |
 | `[DateStorage]` (`WithoutZone`, `Precision`) | the UTC wall time: `timestamp(p) without time zone` (PG), `datetime(p)` (MySQL/MariaDB), `datetime2(p)` (SQL Server); written as UTC whatever the session's time zone, rounded to the precision, read back as UTC | an ISO 8601 string in UTC, rounded | a `timestamp` in UTC, rounded (milliseconds at most) | a BSON date in UTC, rounded (milliseconds at most) |
 | `[EnumType]` (enum; `[StoredAs]` on its members) | stored as its **labels**: a PostgreSQL enum type, a MySQL/MariaDB `ENUM(…)`, SQL Server text held to the labels by a `CHECK` | the label as a JSON string (documents **and** queries) | the label as `text` | the label as a BSON string |
@@ -72,7 +73,7 @@ message — instead of at model build:
 | `EQD002` / `EQD003` | several `[PartitionKey]` / `[ClusteringKey]` members share an `Order` (ambiguous composition) |
 | `EQD004` | more than one `[EntityKey]` member (composite keys are fluent: `Key(x => new { … })`) |
 | `EQD005` | `[TimeToLive]` with a non-positive lifetime |
-| `EQD006` | an invalid `[Facet]` (negative values, `Scale` > `Precision`, `Length` on a non-string, `Precision` on a non-decimal, or a facet that declares none of `Length`, `Precision`/`Scale` or `Required`) |
+| `EQD006` | an invalid `[Facet]` (negative values, `Scale` > `Precision`, `Length` on a member that is neither a string nor a `byte[]`, `Comparison` on a non-string, `Precision` on a non-decimal, or a facet that declares none of `Length`, `Precision`/`Scale`, `Comparison` or `Required`) |
 | `EQD007` | an `[Unmapped]` member also carrying mapping annotations |
 | `EQD008` | `[SearchIndex]` on a non-string member |
 | `EQD009` | `[Counter]` on a non-integral member |
@@ -147,6 +148,35 @@ build to refuse.
   default, and the rows already there take it. Nullability is never inferred from C# (a non-nullable
   value type or reference annotation): that would change the columns new migrations create and the drift
   check's verdict on every database a previous version created.
+- **`[Facet(Length = …)]` is a size the store enforces, and never a reason to fail.** A `string` is a
+  `varchar(n)`/`nvarchar(n)`, a `byte[]` a `varbinary(n)`, which is what lets SQL Server, MySQL and MariaDB
+  index it (PostgreSQL's `bytea` has no size and is indexed as it is). `FacetAttribute.Unbounded` asks for the
+  engine's unbounded type, and so does any length over what it sizes, which no index can take there:
+
+  | | Text over | Bytes over |
+  |---|---|---|
+  | SQL Server | 4000: `nvarchar(max)` | 8000: `varbinary(max)` |
+  | MySQL / MariaDB | 16383: `longtext` | 65532: `longblob` |
+  | PostgreSQL | 10485760: `text` | — always `bytea` |
+
+- **`[Facet(Comparison = …)]` says which texts are the same text.** SQL Server, MySQL and MariaDB compare
+  text by the database's collation, which by default takes `abc` and `ABC` for one value (and on MySQL and
+  MariaDB `é` and `e` too): in a filter, in a `GROUP BY`, and in a unique index, which then refuses the second. PostgreSQL,
+  MongoDB, Cosmos DB and Cassandra take them for two. Declare the comparison, and every engine agrees:
+
+  | `TextComparison` | Two texts are equal when | Sorted | SQL Server | MySQL | MariaDB |
+  |---|---|---|---|---|---|
+  | `Store` (the default) | the database says so | as the database does | — | — | — |
+  | `CaseSensitive` | case and accents match | as a person reads it: `apple`, `Banana` | `Latin1_General_100_CS_AS_KS_WS_SC` | `utf8mb4_0900_as_cs` | `utf8mb4_uca1400_nopad_as_cs` |
+  | `Ordinal` | they are the same characters | by code point: `Banana`, `apple` | `Latin1_General_100_BIN2` | `utf8mb4_0900_bin` | `utf8mb4_nopad_bin` |
+
+  Use `Ordinal` for an identifier another system gave you, and `CaseSensitive` for text a person reads in
+  order. `CompareText(…)` on the model builder declares one for every text member that says nothing
+  ([Fluent builders](fluent.md)). `StringComparison.OrdinalIgnoreCase` in a filter still ignores case. The
+  drift check compares the collation of the columns that declare one, and of no other. PostgreSQL sorts
+  by its database's collation, whatever is declared. SQL Server ignores trailing spaces in a comparison
+  under every collation. Two columns a query compares with each other (a relation, a union) need the same
+  comparison, and a foreign key whose comparison is not its principal key's is refused when the model is built.
 - **`[DateStorage]` means "this date is UTC, kept to this precision".** A value is converted to UTC before
   it is written (a `Local` `DateTime` by its zone, an `Unspecified` one taken as UTC, a `DateTimeOffset`
   by its offset), rounded half away from zero to `Precision` fractional digits of a second, and read back

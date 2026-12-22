@@ -60,7 +60,9 @@ public sealed class ModelingAnalyzerTests
             public sealed class TimeToLiveAttribute : Attribute { public TimeToLiveAttribute(int seconds) { } }
 
             [AttributeUsage(AttributeTargets.Property)]
-            public sealed class FacetAttribute : Attribute { public int Length { get; set; } public int Precision { get; set; } public int Scale { get; set; } public bool Required { get; set; } }
+            public sealed class FacetAttribute : Attribute { public int Length { get; set; } public int Precision { get; set; } public int Scale { get; set; } public bool Required { get; set; } public TextComparison Comparison { get; set; } }
+
+            public enum TextComparison { Store = 0, CaseSensitive = 1, Ordinal = 2 }
 
             [AttributeUsage(AttributeTargets.Property)]
             public sealed class DateStorageAttribute : Attribute { public bool WithoutZone { get; set; } public int Precision { get; set; } = -1; }
@@ -178,7 +180,28 @@ public sealed class ModelingAnalyzerTests
         new DiagnosticResult(ModelingDiagnostics.InvalidFacet).WithLocation(0)
             .WithArguments("Total", "Scale (6) cannot exceed Precision (4)"),
         new DiagnosticResult(ModelingDiagnostics.InvalidFacet).WithLocation(1)
-            .WithArguments("Quantity", "Length applies to string members and 'int' is not one"));
+            .WithArguments("Quantity", "Length applies to string and byte[] members and 'int' is neither"));
+
+    [Test]
+    public Task EQD006_takes_a_size_on_bytes_and_a_comparison_on_text_alone() => Verify("""
+        using eQuantic.Core.Data.Modeling;
+
+        public sealed class Badge
+        {
+            [Facet(Length = 64)] public byte[] Fingerprint { get; set; } = new byte[0];
+            [Facet(Length = int.MaxValue)] public byte[] Picture { get; set; } = new byte[0];
+            [Facet(Comparison = TextComparison.Ordinal)] public string Code { get; set; } = "";
+            [{|#0:Facet(Comparison = TextComparison.CaseSensitive)|}] public int Floor { get; set; }
+            [{|#1:Facet(Length = 4, Comparison = TextComparison.Ordinal)|}] public byte[] Seal { get; set; } = new byte[0];
+            [{|#2:Facet(Comparison = TextComparison.Store)|}] public string Note { get; set; } = "";
+        }
+        """,
+        new DiagnosticResult(ModelingDiagnostics.InvalidFacet).WithLocation(0)
+            .WithArguments("Floor", "Comparison applies to string members and 'int' is not one"),
+        new DiagnosticResult(ModelingDiagnostics.InvalidFacet).WithLocation(1)
+            .WithArguments("Seal", "Comparison applies to string members and 'byte[]' is not one"),
+        new DiagnosticResult(ModelingDiagnostics.InvalidFacet).WithLocation(2)
+            .WithArguments("Note", "it declares nothing (set Length, Precision/Scale, Comparison, or Required)"));
 
     [Test]
     public Task EQD007_reports_an_unmapped_member_with_mapping_annotations() => Verify("""
@@ -376,7 +399,7 @@ public sealed class ModelingAnalyzerTests
         }
         """,
         new DiagnosticResult(ModelingDiagnostics.InvalidFacet).WithLocation(0)
-            .WithArguments("Note", "it declares nothing (set Length, Precision/Scale, or Required)"));
+            .WithArguments("Note", "it declares nothing (set Length, Precision/Scale, Comparison, or Required)"));
 
     [Test]
     public Task EQD015_reports_a_date_storage_on_a_member_that_is_not_a_date_or_with_a_precision_no_store_keeps() => Verify("""

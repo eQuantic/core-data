@@ -64,6 +64,8 @@ public sealed class RelationalModelSnapshotSource : IModelSnapshotSource
         return new FieldSnapshot(column.Property.Name, column.Name, StoredTypeOf(column))
         {
             Length = column.Length,
+            // Only where it changes the store: an engine that compares exactly without a collation has nothing to alter.
+            Comparison = _dialect.CollationOf(column) is null ? null : column.Comparison.ToString(),
             Precision = column.Precision,
             Scale = column.Scale,
             // A reference type is nullable unless the model says otherwise; the engine has no non-nullable

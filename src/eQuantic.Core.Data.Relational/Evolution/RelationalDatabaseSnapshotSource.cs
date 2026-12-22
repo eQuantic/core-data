@@ -78,7 +78,10 @@ public sealed class RelationalDatabaseSnapshotSource : IDatabaseSnapshotSource
             // A store-generated column is the other exception: the store always gives it a value, and the DDL
             // says so (NOT NULL), as an identity column is by the store's own rule. So is a column declared required.
             !configuration.Keys.Any(key => key.Property.Name == column.Property.Name) && !column.IsStoreGenerated
-            && !column.IsRequired);
+            && !column.IsRequired)
+        {
+            Collation = _dialect.CollationOf(column),
+        };
 
     private async Task<Dictionary<string, List<DatabaseField>>> ReadAsync(string sql,
         CancellationToken cancellationToken)
@@ -101,7 +104,12 @@ public sealed class RelationalDatabaseSnapshotSource : IDatabaseSnapshotSource
             fields.Add(new DatabaseField(
                 reader.GetString(1),
                 _dialect.NormalizeStoredType(reader.GetString(2)),
-                reader.GetBoolean(3)));
+                reader.GetBoolean(3))
+            {
+                Collation = reader.FieldCount > 4 && !await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false)
+                    ? reader.GetString(4)
+                    : null,
+            });
         }
 
         return byTable;

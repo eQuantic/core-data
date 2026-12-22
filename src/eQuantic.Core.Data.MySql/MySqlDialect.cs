@@ -44,10 +44,20 @@ public class MySqlDialect : SqlDialect
     /// </remarks>
     public override string? IntrospectColumnsSql =>
         """
-        SELECT table_name, column_name, column_type, is_nullable = 'YES'
+        SELECT table_name, column_name, column_type, is_nullable = 'YES', collation_name
         FROM information_schema.columns
         WHERE table_schema = database()
         """;
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     <c>varchar(n)</c> counts characters of up to four bytes within the 65,535 a row holds, so 16,383 at most; the
+    ///     lengths declared across a row share that room.
+    /// </remarks>
+    protected override string SizedTextType(int length) => length > 16383 ? "longtext" : $"varchar({length})";
+
+    /// <inheritdoc />
+    protected override string SizedBinaryType(int length) => length > 65532 ? "longblob" : $"varbinary({length})";
 
     /// <inheritdoc />
     /// <remarks>
@@ -83,6 +93,23 @@ public class MySqlDialect : SqlDialect
     /// <inheritdoc />
     public override string AlterColumnType(string quotedTable, string quotedColumn, string sqlType) =>
         $"ALTER TABLE {quotedTable} MODIFY {quotedColumn} {sqlType}";
+
+    /// <inheritdoc />
+    public override string AlterColumnType(string quotedTable, string quotedColumn, string sqlType, bool required) =>
+        AlterColumnType(quotedTable, quotedColumn, sqlType) + (required ? " NOT NULL" : " NULL");
+
+    /// <inheritdoc />
+    /// <remarks>Collations of MySQL 8.0.17 or later, which count trailing spaces.</remarks>
+    public override string? Collation(eQuantic.Core.Data.Modeling.TextComparison comparison) => comparison switch
+    {
+        eQuantic.Core.Data.Modeling.TextComparison.CaseSensitive => "utf8mb4_0900_as_cs",
+        eQuantic.Core.Data.Modeling.TextComparison.Ordinal => "utf8mb4_0900_bin",
+        _ => null,
+    };
+
+    /// <inheritdoc />
+    /// <remarks>With its character set: a collation of <c>utf8mb4</c> is refused on a column a database keeps in another.</remarks>
+    protected override string CollateSql(string collation) => $"CHARACTER SET utf8mb4 COLLATE {collation}";
 
     /// <inheritdoc />
     public override string CreateIndexSql(string quotedName, string quotedTable, string columns, bool unique,
@@ -401,6 +428,13 @@ public class MySqlDialect : SqlDialect
 
         return null;
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     Error 1146 (<c>ER_NO_SUCH_TABLE</c>). An account with no right on a table gets 1142 whether it exists or not.
+    /// </remarks>
+    public override bool IsMissingTable(Exception exception) =>
+        exception is MySqlException { ErrorCode: MySqlErrorCode.NoSuchTable };
 
     /// <summary>
     ///     The key in <c>Duplicate entry '…' for key 'name'</c>: MySQL 8 prefixes it with the table

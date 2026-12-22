@@ -377,6 +377,11 @@ too: a date declared `[DateStorage(WithoutZone = true, Precision = 3)]` expects
 `timestamp(3) without time zone` on PostgreSQL, `datetime(3)` on MySQL and MariaDB, and `datetime2(3)`
 on SQL Server, whose catalogue now reports the scale of `datetime2`, `datetimeoffset` and `time`.
 
+Where the model declares how a text member compares, its column's collation is compared as well, and
+another one is a type that differs (`nvarchar(40) collate Latin1_General_100_BIN2`, found
+`nvarchar(40) collate SQL_Latin1_General_CP1_CI_AS`): it decides which rows a filter finds and which a
+unique index refuses. A column whose member declares nothing keeps whatever collation it has, unreported.
+
 An enum stored as its labels is compared as the column the dialect gives it — PostgreSQL's enum type,
 MySQL's `ENUM(…)` with its labels, SQL Server's `nvarchar` as wide as the longest label — so a column
 that still holds the enum's numbers after the model switched to labels (or the other way round) is

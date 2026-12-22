@@ -797,7 +797,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
                     .ToList();
                 var readBack = ReadBack(configuration);
                 var names = string.Join(", ", columns.Select(column => Dialect.Quote(column.Name)));
-                var values = string.Join(", ", columns.Select(column => Bind(column.Read(write.Entity))));
+                var values = string.Join(", ", columns.Select(column => Bind(Dialect.Written(column, column.Read(write.Entity)))));
                 // A dialect without RETURNING reads the row back by its key, in the same batch.
                 var keyPredicate = readBack.Count > 0 && Dialect.ReadsBackByKey && !configuration.KeyIsGenerated
                     ? string.Join(" AND ", configuration.Keys.Select(part => $"{Dialect.Quote(part.Name)} = {Bind(part.Read(write.Entity))}"))
@@ -818,7 +818,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
                     .Where(column => write.Members is null || write.Members.Contains(column.Name))
                     .ToList();
                 var assignments = columns.Select(column =>
-                    $"{Dialect.Quote(column.Name)} = {Bind(column.Read(write.Entity))}").ToList();
+                    $"{Dialect.Quote(column.Name)} = {Bind(Dialect.Written(column, column.Read(write.Entity)))}").ToList();
                 var where = string.Empty;
                 if (token is not null)
                 {

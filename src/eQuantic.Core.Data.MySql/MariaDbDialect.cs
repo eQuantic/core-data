@@ -13,6 +13,18 @@ public class MariaDbDialect : MySqlDialect
     public override string System => "mariadb";
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     Collations that count trailing spaces. The one that keeps case and accents apart is of MariaDB 10.10 or later; an
+    ///     older one refuses it by name.
+    /// </remarks>
+    public override string? Collation(eQuantic.Core.Data.Modeling.TextComparison comparison) => comparison switch
+    {
+        eQuantic.Core.Data.Modeling.TextComparison.CaseSensitive => "utf8mb4_uca1400_nopad_as_cs",
+        eQuantic.Core.Data.Modeling.TextComparison.Ordinal => "utf8mb4_nopad_bin",
+        _ => null,
+    };
+
+    /// <inheritdoc />
     /// <remarks><c>GET_LOCK</c> as on MySQL, waiting for fractions of a second.</remarks>
     public override SqlNamedLocks NamedLocks => MySqlNamedLocks.MariaDb;
 

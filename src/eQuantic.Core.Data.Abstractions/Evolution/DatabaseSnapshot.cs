@@ -78,4 +78,11 @@ public sealed record DatabaseIndex(string Name, string Keys)
 /// <param name="Name">The name it is stored under.</param>
 /// <param name="StoredType">Its type, canonicalized so the two sides of a comparison are spelled alike.</param>
 /// <param name="Nullable">Whether the store accepts no value for it.</param>
-public sealed record DatabaseField(string Name, string StoredType, bool Nullable);
+public sealed record DatabaseField(string Name, string StoredType, bool Nullable)
+{
+    /// <summary>
+    ///     The collation its text compares by: the one the model's declaration gives it, on the expected side, and the one it
+    ///     has, on the observed one. <c>null</c> on the expected side asks nothing of it.
+    /// </summary>
+    public string? Collation { get; init; }
+}

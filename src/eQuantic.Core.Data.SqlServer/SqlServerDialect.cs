@@ -56,7 +56,7 @@ public class SqlServerDialect : SqlDialect
                    WHEN ty.name IN ('datetime2', 'datetimeoffset', 'time')
                        THEN '(' + CAST(c.scale AS varchar(11)) + ')'
                    ELSE '' END,
-               c.is_nullable
+               c.is_nullable, c.collation_name
         FROM sys.columns c
         JOIN sys.tables t ON t.object_id = c.object_id
         JOIN sys.types ty ON ty.user_type_id = c.user_type_id
@@ -103,6 +103,22 @@ public class SqlServerDialect : SqlDialect
         $"ALTER TABLE {quotedTable} ALTER COLUMN {quotedColumn} {sqlType}";
 
     /// <inheritdoc />
+    public override string AlterColumnType(string quotedTable, string quotedColumn, string sqlType, bool required) =>
+        AlterColumnType(quotedTable, quotedColumn, sqlType) + (required ? " NOT NULL" : " NULL");
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     Windows collations of version 100, which every supported release has, sorting by the rules most languages of
+    ///     Western Europe share.
+    /// </remarks>
+    public override string? Collation(eQuantic.Core.Data.Modeling.TextComparison comparison) => comparison switch
+    {
+        eQuantic.Core.Data.Modeling.TextComparison.CaseSensitive => "Latin1_General_100_CS_AS_KS_WS_SC",
+        eQuantic.Core.Data.Modeling.TextComparison.Ordinal => "Latin1_General_100_BIN2",
+        _ => null,
+    };
+
+    /// <inheritdoc />
     /// <remarks>
     ///     Errors 2627 (a primary key or unique constraint) and 2601 (a unique index); the name is read from the
     ///     message, the only place SQL Server gives it.
@@ -120,6 +136,11 @@ public class SqlServerDialect : SqlDialect
 
         return null;
     }
+
+    /// <inheritdoc />
+    /// <remarks>Error 208 (<c>Invalid object name</c>); a table the account may not read is 229.</remarks>
+    public override bool IsMissingTable(Exception exception) =>
+        exception is Microsoft.Data.SqlClient.SqlException { Number: 208 };
 
     /// <summary>
     ///     The name in <c>Violation of UNIQUE KEY constraint 'name'.</c> (2627) or <c>… with unique index 'name'.</c> (2601).
@@ -245,7 +266,15 @@ public class SqlServerDialect : SqlDialect
 
     /// <summary>The sized text type — <c>nvarchar(n)</c> on SQL Server.</summary>
     /// <param name="length">The maximum length.</param>
-    protected override string SizedTextType(int length) => $"nvarchar({length})";
+    /// <remarks><c>nvarchar(n)</c> takes 4000 characters at most.</remarks>
+    protected override string SizedTextType(int length) => length > 4000 ? "nvarchar(max)" : $"nvarchar({length})";
+
+    /// <inheritdoc />
+    /// <remarks><c>varbinary(n)</c> takes 8000 bytes at most.</remarks>
+    protected override string SizedBinaryType(int length) => length > 8000 ? "varbinary(max)" : $"varbinary({length})";
+
+    /// <inheritdoc />
+    public override bool UniqueIndexesHoldOneNull => true;
 
     /// <inheritdoc />
     public override bool SupportsBulkInsert => true;
@@ -345,6 +374,15 @@ public class SqlServerDialect : SqlDialect
         Enum enumValue when NativeEnumOf(enumValue.GetType()) is null => Convert.ToInt32(enumValue),
         _ => base.BindValue(value),
     };
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     SqlClient sends an untyped null as <c>nvarchar</c>, which SQL Server converts to every type but
+    ///     <c>varbinary</c>.
+    /// </remarks>
+    public override object? NullValue(Type storedType) =>
+        // Boxed on purpose: SqlBinary converts from byte[], so a bare null in the other branch would become one as well.
+        storedType == typeof(byte[]) ? (object)global::System.Data.SqlTypes.SqlBinary.Null : null;
 
     /// <inheritdoc />
     public override bool StoresListsAsJson => true;

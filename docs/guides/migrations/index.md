@@ -163,11 +163,18 @@ therefore take a new database and an old one to the same schema, on every engine
 On a relational store, `AddField` adds the column the way `EnsureCollection()` would have created it:
 the type the model declares for that member, facets included (`varchar(n)`, `numeric(p,s)`), so the
 drift check expects what the operation left behind. `ResizeField` restates an existing column to the
-same type.
+same type, its comparison included, and a required column stays `NOT NULL`.
 
 An `Update` binds its values the way the unit of work binds them: an enum stored as its labels goes as
 its label, and on PostgreSQL a JSON member or a string-keyed dictionary goes into its `jsonb` column as a
 document.
+
+### Unique indexes and missing values
+
+`Index(x => x.Email, unique: true)` over a member that may be missing accepts any number of rows without
+it, on every relational engine, and refuses the second row with the same value. SQL Server, which holds
+nulls equal, gets there with a filter the migration adds (`WHERE [email] IS NOT NULL`, and one for each
+such member of a composite index); the others need nothing.
 
 ## Store honesty in migrations
 

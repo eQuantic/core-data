@@ -116,15 +116,51 @@ public sealed class ClusteringKeyAttribute : Attribute
 }
 
 /// <summary>
-///     Declares storage facets for a member — a maximum <see cref="Length" /> for text, a
-///     <see cref="Precision" />/<see cref="Scale" /> for decimals, and whether the store must hold a value
-///     (<see cref="Required" />). Relational DDL sizes the column with them (<c>varchar(n)</c>, <c>numeric(p,s)</c>,
-///     <c>NOT NULL</c>); stores without sized types or column nullability ignore them, and <c>Explain()</c> says so.
+///     How a store compares a text member: in a filter, in a unique index, in a join. PostgreSQL, MongoDB, Cosmos DB and
+///     Cassandra tell apart every two texts that differ, whatever is declared. SQL Server, MySQL and MariaDB compare by the
+///     column's collation, and the one a database has by default takes <c>abc</c> and <c>ABC</c> for the same text (and
+///     <c>résumé</c> and <c>resume</c>, on MySQL and MariaDB): there the declaration gives the column a collation that
+///     does not.
+/// </summary>
+public enum TextComparison
+{
+    /// <summary>As the database compares: the column takes its collation.</summary>
+    Store = 0,
+
+    /// <summary>
+    ///     Case and accents tell two texts apart, and text sorts as a person reads it (<c>apple</c>, <c>Banana</c>,
+    ///     <c>cherry</c>): for names and titles.
+    /// </summary>
+    CaseSensitive = 1,
+
+    /// <summary>
+    ///     Two texts are the same only when their characters are, and text sorts by their code points (<c>Banana</c>,
+    ///     <c>apple</c>, <c>cherry</c>): for identifiers another system assigned, tokens and codes. SQL Server still
+    ///     ignores trailing spaces, as it does under every collation.
+    /// </summary>
+    Ordinal = 2,
+}
+
+/// <summary>
+///     Declares storage facets for a member — a maximum <see cref="Length" /> for text or bytes, a
+///     <see cref="Precision" />/<see cref="Scale" /> for decimals, how text compares (<see cref="Comparison" />), and
+///     whether the store must hold a value (<see cref="Required" />). Relational DDL sizes the column with them
+///     (<c>varchar(n)</c>, <c>varbinary(n)</c>, <c>numeric(p,s)</c>, <c>NOT NULL</c>); stores without sized types or column nullability ignore them, and <c>Explain()</c> says so.
 /// </summary>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class FacetAttribute : Attribute
 {
-    /// <summary>The maximum text length (0 = the store's default, usually unbounded).</summary>
+    /// <summary>
+    ///     The <see cref="Length" /> of a member with no limit of its own: the store's unbounded text or bytes
+    ///     (<c>text</c>, <c>nvarchar(max)</c>, <c>longtext</c>), which no index can hold.
+    /// </summary>
+    public const int Unbounded = int.MaxValue;
+
+    /// <summary>
+    ///     The maximum length of text, or of a <c>byte[]</c>. 0 keeps the store's default, which is unbounded on
+    ///     PostgreSQL and short enough to index on SQL Server (450 characters), MySQL and MariaDB (255). A length over what
+    ///     the store sizes, <see cref="Unbounded" /> included, is its unbounded type.
+    /// </summary>
     public int Length { get; set; }
 
     /// <summary>The total number of significant digits (0 = the store's default).</summary>
@@ -132,6 +168,12 @@ public sealed class FacetAttribute : Attribute
 
     /// <summary>The number of digits after the decimal point.</summary>
     public int Scale { get; set; }
+
+    /// <summary>
+    ///     How the store compares the member's text: <see cref="TextComparison.Store" /> leaves it to the database, which
+    ///     ignores case by default on SQL Server, MySQL and MariaDB.
+    /// </summary>
+    public TextComparison Comparison { get; set; }
 
     /// <summary>
     ///     Whether the store must hold a value for the member: the relational stores create the column

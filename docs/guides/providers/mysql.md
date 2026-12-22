@@ -25,6 +25,11 @@ truth lives.
 - Concurrency tokens, composite keys, facets (`varchar(n)`, `decimal(p,s)`), converters,
   navigations/includes, GROUP BY/HAVING, UNION/UNION ALL — the full
   [relational engine surface](../concepts/contracts.md).
+- Text compares by the database's collation, which by default ignores case and accents. Declare
+  `[Facet(Comparison = …)]`, or `CompareText(…)` for the whole model, to tell `abc` from `ABC` (see
+  [Annotations](../modeling/annotations.md)). On MariaDB `CaseSensitive` needs 10.10.1 or later.
+- A `byte[]` is a `longblob`, which neither engine indexes whole: with a length it is a `varbinary(n)`. A
+  length over what a row holds (16383 characters, 65532 bytes) is `longtext` or `longblob`.
 - A list of scalars (`List<string>`, `Guid[]`) is a `JSON` column holding an array, and
   `x.Tags.Contains(v)` is `JSON_CONTAINS` — see [Fluent configuration](../modeling/fluent.md). MariaDB
   compares JSON numbers as doubles, so an integer too long for one is looked for in the column's text as

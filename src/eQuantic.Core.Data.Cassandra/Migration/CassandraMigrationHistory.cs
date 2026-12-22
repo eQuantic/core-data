@@ -33,9 +33,24 @@ public sealed class CassandraMigrationHistory : IMigrationHistory
     /// <inheritdoc />
     public async Task<IReadOnlyCollection<string>> GetAppliedIdsAsync(CancellationToken cancellationToken = default)
     {
-        var rows = await _session.ExecuteAsync(new SimpleStatement($"SELECT id FROM {_tableName}")).ConfigureAwait(false);
-        return rows.Select(row => row.GetValue<string>("id")).ToList();
+        try
+        {
+            var rows = await _session.ExecuteAsync(new SimpleStatement($"SELECT id FROM {_tableName}")).ConfigureAwait(false);
+            return rows.Select(row => row.GetValue<string>("id")).ToList();
+        }
+        catch (InvalidQueryException missing) when (IsMissingTable(missing))
+        {
+            return [];
+        }
     }
+
+    /// <summary>
+    ///     Whether the server refused the query because the table is not there. CQL has one code for every invalid query, so
+    ///     its message is what tells them apart: <c>unconfigured table</c> up to Cassandra 4.0, <c>does not exist</c> after.
+    /// </summary>
+    private static bool IsMissingTable(InvalidQueryException exception) =>
+        exception.Message.Contains("unconfigured table", StringComparison.OrdinalIgnoreCase)
+        || exception.Message.Contains("does not exist", StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc />
     public Task RecordAsync(AppliedMigration migration, CancellationToken cancellationToken = default) =>

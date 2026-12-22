@@ -135,6 +135,31 @@ public abstract class SqlDialect
                 : SizedSqlType(column.StoredType, column.Length, column.Precision, column.Scale);
 
     /// <summary>
+    ///     A column's type as DDL declares it: its <see cref="SqlType(RelationalColumn)" /> and, for text the model says how
+    ///     to compare, the collation that compares so.
+    /// </summary>
+    /// <param name="column">The column.</param>
+    public string ColumnSqlType(RelationalColumn column) =>
+        CollationOf(column) is { } collation ? $"{SqlType(column)} {CollateSql(collation)}" : SqlType(column);
+
+    /// <summary>The collation the model's declaration gives a column, or <c>null</c> when the column takes the database's.</summary>
+    /// <param name="column">The column.</param>
+    public string? CollationOf(RelationalColumn column) =>
+        column.Comparison == Modeling.TextComparison.Store ? null : Collation(column.Comparison);
+
+    /// <summary>
+    ///     The collation that compares text as declared, or <c>null</c> when the store compares it so without one
+    ///     (PostgreSQL, whose collations all tell apart two texts that differ). Override it to sort by another language's
+    ///     rules.
+    /// </summary>
+    /// <param name="comparison">How text compares; never <see cref="Modeling.TextComparison.Store" />.</param>
+    public virtual string? Collation(Modeling.TextComparison comparison) => null;
+
+    /// <summary>The clause giving a column its collation, after its type.</summary>
+    /// <param name="collation">The collation.</param>
+    protected virtual string CollateSql(string collation) => $"COLLATE {collation}";
+
+    /// <summary>
     ///     The DDL type of a date column declared with <c>[DateStorage]</c>: the zone-less type when
     ///     <paramref name="withoutZone" />, the zoned one otherwise, to <paramref name="precision" /> fractional digits of
     ///     a second (<c>-1</c> for the store's own). The base keeps the dialect's plain date type; each dialect spells
@@ -145,11 +170,11 @@ public abstract class SqlDialect
     public virtual string DateSqlType(bool withoutZone, int precision) => SqlType(typeof(DateTime));
 
     /// <summary>
-    ///     The DDL type for a type with facets: <c>varchar(n)</c> for sized text, <c>numeric(p,s)</c> for sized
-    ///     decimals, the plain <see cref="SqlType(Type)" /> otherwise. Dialects override the spellings.
+    ///     The DDL type for a type with facets: <c>varchar(n)</c> for sized text, <c>varbinary(n)</c> for sized bytes where
+    ///     the store has it, <c>numeric(p,s)</c> for sized decimals, the plain <see cref="SqlType(Type)" /> otherwise. Dialects override the spellings.
     /// </summary>
     /// <param name="type">The stored CLR type.</param>
-    /// <param name="length">The maximum text length (0 = default).</param>
+    /// <param name="length">The maximum length of text, in characters, or of bytes (0 = default).</param>
     /// <param name="precision">The decimal precision (0 = default).</param>
     /// <param name="scale">The decimal scale.</param>
     public virtual string SizedSqlType(Type type, int length, int precision, int scale)
@@ -160,6 +185,11 @@ public abstract class SqlDialect
             return SizedTextType(length);
         }
 
+        if (underlying == typeof(byte[]) && length > 0)
+        {
+            return SizedBinaryType(length);
+        }
+
         if (underlying == typeof(decimal) && precision > 0)
         {
             return $"numeric({precision}, {scale})";
@@ -168,9 +198,19 @@ public abstract class SqlDialect
         return SqlType(type);
     }
 
-    /// <summary>The sized text type (<c>varchar(n)</c> by default).</summary>
+    /// <summary>
+    ///     The sized text type (<c>varchar(n)</c> by default). A dialect gives its unbounded text to a length over what it
+    ///     sizes, <see cref="Modeling.FacetAttribute.Unbounded" /> included.
+    /// </summary>
     /// <param name="length">The maximum length.</param>
     protected virtual string SizedTextType(int length) => $"varchar({length})";
+
+    /// <summary>
+    ///     The type of bytes sized by the model: the dialect's plain one by default, for a store that does not size them
+    ///     (PostgreSQL's <c>bytea</c>).
+    /// </summary>
+    /// <param name="length">The maximum number of bytes.</param>
+    protected virtual string SizedBinaryType(int length) => SqlType(typeof(byte[]));
 
     /// <summary>
     ///     Reduces a type to one spelling, so the type this dialect would emit and the one the catalogue reports
@@ -210,7 +250,7 @@ public abstract class SqlDialect
     /// <summary>
     ///     A query listing every column of the schema in use, as four values in order: the table's name, the
     ///     column's name, its type <b>spelled the way this dialect spells it in DDL</b>, and whether it accepts
-    ///     null. <c>null</c> when the dialect cannot read its own catalogue, which makes drift unanswerable
+    ///     null; then, on a dialect that gives a column a collation (<see cref="Collation" />), the one it has. <c>null</c> when the dialect cannot read its own catalogue, which makes drift unanswerable
     ///     rather than answered wrongly.
     ///     <para>
     ///         Each dialect writes its own, and composes the type in SQL rather than leaving it to be reassembled
@@ -278,6 +318,13 @@ public abstract class SqlDialect
     }
 
     /// <summary>
+    ///     Whether a unique index takes two rows whose key is null for the same key (SQL Server). The others keep a null
+    ///     apart from every other one, so there a unique index over a member that may be missing is created over the rows
+    ///     that have it, and means on this store what it means on them.
+    /// </summary>
+    public virtual bool UniqueIndexesHoldOneNull => false;
+
+    /// <summary>
     ///     The DDL materializing a model-declared search index (<c>SearchIndex(...)</c> / <c>[SearchIndex]</c>)
     ///     on a text column, in execution order — empty when the dialect has no equivalent structure. The
     ///     declaration never changes semantics (<c>LIKE</c> pushes down regardless); it only changes the plan,
@@ -323,6 +370,13 @@ public abstract class SqlDialect
     /// </summary>
     /// <param name="exception">The driver's exception.</param>
     public virtual Data.Repository.DuplicateKeyException? DuplicateKey(Exception exception) => null;
+
+    /// <summary>
+    ///     Whether the exception says the statement names a table the database does not have, by the driver's own code. A
+    ///     table the account may not read is another failure, on every engine that tells the two apart.
+    /// </summary>
+    /// <param name="exception">The driver's exception.</param>
+    public virtual bool IsMissingTable(Exception exception) => false;
 
     /// <summary>
     ///     Whether the exception is a deadlock (or a lock wait the store gave up on), after which the store rolled the
@@ -738,6 +792,16 @@ public abstract class SqlDialect
     }
 
     /// <summary>
+    ///     What a null written to a column of the given stored type binds as: <c>null</c> by default. A dialect whose driver
+    ///     types a bare null as text, and whose store takes no text for the column, gives the driver's own typed null.
+    /// </summary>
+    /// <param name="storedType">The column's stored CLR type.</param>
+    public virtual object? NullValue(Type storedType) => null;
+
+    /// <summary>A column's stored value on its way to being written: itself, or the null the column takes.</summary>
+    internal object? Written(RelationalColumn column, object? stored) => stored ?? NullValue(column.StoredType);
+
+    /// <summary>
     ///     Configures a just-created parameter for a bound value — the hook a dialect uses to type values its
     ///     driver cannot infer (e.g. a dictionary into a <c>jsonb</c> parameter). The base dialect does nothing.
     /// </summary>
@@ -758,6 +822,18 @@ public abstract class SqlDialect
     /// <summary>The DDL altering a column's type (a dialect may need a cast clause).</summary>
     public virtual string AlterColumnType(string quotedTable, string quotedColumn, string sqlType) =>
         $"ALTER TABLE {quotedTable} ALTER COLUMN {quotedColumn} TYPE {sqlType}";
+
+    /// <summary>
+    ///     The DDL altering a column's type and keeping whether it accepts null. The base statement leaves that alone; where
+    ///     altering a column states the whole of it (SQL Server, MySQL, MariaDB), the dialect says it again, or a required
+    ///     column would accept null from then on.
+    /// </summary>
+    /// <param name="quotedTable">The quoted table.</param>
+    /// <param name="quotedColumn">The quoted column.</param>
+    /// <param name="sqlType">The column's new type.</param>
+    /// <param name="required">Whether the column is <c>NOT NULL</c>.</param>
+    public virtual string AlterColumnType(string quotedTable, string quotedColumn, string sqlType, bool required) =>
+        AlterColumnType(quotedTable, quotedColumn, sqlType);
 
     /// <summary>
     ///     Converts a value before binding: an enum stored as its labels binds as its label, and a JSON member as its

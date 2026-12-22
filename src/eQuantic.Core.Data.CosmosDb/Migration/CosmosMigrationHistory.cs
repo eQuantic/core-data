@@ -37,16 +37,31 @@ public sealed class CosmosMigrationHistory : IMigrationHistory
     {
         var ids = new List<string>();
         using var iterator = Container.GetItemQueryIterator<JsonObject>(new QueryDefinition("SELECT c.id FROM c"));
-        while (iterator.HasMoreResults)
+        try
         {
-            foreach (var document in await iterator.ReadNextAsync(cancellationToken).ConfigureAwait(false))
+            while (iterator.HasMoreResults)
             {
-                ids.Add(document["id"]!.GetValue<string>());
+                foreach (var document in await iterator.ReadNextAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    ids.Add(document["id"]!.GetValue<string>());
+                }
             }
+        }
+        catch (CosmosException missing) when (IsMissingContainer(missing))
+        {
+            return [];
         }
 
         return ids;
     }
+
+    /// <summary>
+    ///     Whether a query was refused because the container is not there. A query finds no item with an empty page, so its 404
+    ///     is about the container, unless it says that a replica has not reached the session yet (sub-status 1002). The
+    ///     sub-status of a missing container is 1003 or none, by who answers: the service, or the SDK reading the container.
+    /// </summary>
+    private static bool IsMissingContainer(CosmosException exception) =>
+        exception.StatusCode == System.Net.HttpStatusCode.NotFound && exception.SubStatusCode != 1002;
 
     /// <inheritdoc />
     public async Task RecordAsync(AppliedMigration migration, CancellationToken cancellationToken = default)

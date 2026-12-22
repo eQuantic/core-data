@@ -75,8 +75,14 @@ public sealed record EntitySnapshot(string EntityType, string Collection, IReadO
 /// </param>
 public sealed record FieldSnapshot(string Member, string Name, string StoredType)
 {
-    /// <summary>The maximum text length (0 = the store's default).</summary>
+    /// <summary>The maximum length of text or bytes (0 = the store's default).</summary>
     public int Length { get; init; }
+
+    /// <summary>
+    ///     How the store was told to compare the member's text (<see cref="Modeling.TextComparison" />'s name), or
+    ///     <c>null</c> when it was told nothing: none was declared, or the store compares exactly without being told.
+    /// </summary>
+    public string? Comparison { get; init; }
 
     /// <summary>The decimal precision (0 = the store's default).</summary>
     public int Precision { get; init; }
