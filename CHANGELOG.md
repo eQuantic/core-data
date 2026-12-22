@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.6.0](https://github.com/eQuantic/core-data/compare/v7.5.0...v7.6.0) (2026-12-22)
+
+### Features
+
+* lists of scalars on every relational engine, and commits that keep their versions and free a unique value before taking it ([#41](https://github.com/eQuantic/core-data/issues/41)) ([1d7f49d](https://github.com/eQuantic/core-data/commit/1d7f49d9bec1e0640955587a9a251f8c7bbaf46b)), closes [#25](https://github.com/eQuantic/core-data/issues/25) [#38](https://github.com/eQuantic/core-data/issues/38) [#39](https://github.com/eQuantic/core-data/issues/39) [#40](https://github.com/eQuantic/core-data/issues/40)
+
 ## [7.5.0](https://github.com/eQuantic/core-data/compare/v7.4.0...v7.5.0) (2026-12-15)
 
 ### Features
