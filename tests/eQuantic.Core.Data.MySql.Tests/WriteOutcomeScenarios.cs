@@ -198,19 +198,14 @@ internal static class WriteOutcomeSchema
         .Entity<Revisioned>(entity => entity.ConcurrencyToken(x => x.Version))
         .Entity<TickedNote>(entity => entity.Converts(x => x.UpdatedAt, at => at!.Value.Ticks, ticks => (DateTime?)new DateTime(ticks, DateTimeKind.Utc)));
 
-    /// <summary>The tables and their unique indexes; a partial one only where the store has them.</summary>
-    public static IMigrationBuilder Migrate(IMigrationBuilder migration, bool partialIndexes) => migration
+    /// <summary>The tables and their unique indexes, two of them over some rows only.</summary>
+    public static IMigrationBuilder Migrate(IMigrationBuilder migration) => migration
         .For<Secret>(secret => secret
             .EnsureCollection()
             .CompositeIndex(keys => keys.Ascending(x => x.WorkspaceId).Ascending(x => x.Name), unique: true))
-        .For<Label>(label =>
-        {
-            label.EnsureCollection();
-            if (partialIndexes)
-            {
-                label.Index(x => x.Name, options => options.Unique().Filtered(x => x.DeletedAt == null).Named("ux_label_live_name"));
-            }
-        })
+        .For<Label>(label => label
+            .EnsureCollection()
+            .Index(x => x.Name, options => options.Unique().Filtered(x => x.DeletedAt == null).Named("ux_label_live_name")))
         .For<Job>(job => job.EnsureCollection())
         .For<ItemType>(itemType => itemType.EnsureCollection())
         .For<Page>(page => page.EnsureCollection())
@@ -221,14 +216,9 @@ internal static class WriteOutcomeSchema
         .For<Sprint>(sprint => sprint.EnsureCollection())
         .For<Revisioned>(revisioned => revisioned.EnsureCollection())
         .For<TickedNote>(note => note.EnsureCollection())
-        .For<Runner>(runner =>
-        {
-            runner.EnsureCollection();
-            if (partialIndexes)
-            {
-                runner.Index(x => x.Name, options => options.Unique().Filtered(x => x.State == "active").Named("ux_runner_active_name"));
-            }
-        });
+        .For<Runner>(runner => runner
+            .EnsureCollection()
+            .Index(x => x.Name, options => options.Unique().Filtered(x => x.State == "active").Named("ux_runner_active_name")));
 }
 
 /// <summary>
@@ -677,16 +667,6 @@ internal static class WriteOutcomeScenarios
             .OrderBy(x => x.Id).ToList();
         Assert.That(rows.Select(x => (x.Id, x.Goal)), Is.EqualTo(new[] { (inserted.Id, "second"), (unknown.Id, "third") }),
             "the upsert of the stored key updated its row instead of inserting another");
-    }
-
-    /// <summary>A store that cannot hand back a key it generates refuses an upsert on one, before writing anything.</summary>
-    public static async Task UpsertOnGeneratedKeyIsRefused(Func<IServiceScope> newScope)
-    {
-        using var scope = newScope();
-        var board = "board-" + Guid.NewGuid().ToString("N");
-        Assert.ThrowsAsync<NotSupportedException>(() =>
-            Resolve<IUpsertRepository<Sprint, int>>(scope).UpsertAsync(new Sprint { Id = 1, Board = board, Goal = "first" }));
-        Assert.That(await Resolve<IAsyncRepository<Sprint, int>>(scope).GetFilteredAsync(x => x.Board == board), Is.Empty);
     }
 
     /// <summary>

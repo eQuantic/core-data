@@ -122,7 +122,7 @@ public sealed class CassandraNamedLockTests : CassandraIntegrationTest
 
         // Another owner's lease in its place (what a takeover after a long pause leaves): the next renewal finds it.
         await Database.Session.ExecuteAsync(new SimpleStatement(
-            $"UPDATE {CassandraNamedLocks.TableName} USING TTL 60 SET owner = 'someone-else' WHERE name = ?", name));
+            $"UPDATE {CassandraNamedLocks.TableName} USING TTL 60 SET owner = 'someone-else' WHERE name = ? IF EXISTS", name));
 
         var lost = new TaskCompletionSource();
         await using (held.Lost.Register(() => lost.TrySetResult()))
@@ -155,13 +155,15 @@ public sealed class CassandraNamedLockTests : CassandraIntegrationTest
     public Task A_hung_renewal_is_lost_before_another_holder_takes_the_lock() =>
         LeaseScenarios.AHungRenewalIsLostBeforeAnotherHolderTakesTheLock(CassandraNamedLocks.Store(Database.Session, null, false), Holder, Lease);
 
+    // Conditional, as the lease's own writes are: an unconditional one takes the client's clock, the lease the server's, and a
+    // delete a few milliseconds ahead would hide the lease taken after it.
     [Test]
     public Task A_lost_lock_is_taken_afresh_not_reentered() =>
         LeaseScenarios.ALostLockIsTakenAfresh(Holder,
             name => Database.Session.ExecuteAsync(new SimpleStatement(
-                $"UPDATE {CassandraNamedLocks.TableName} USING TTL 60 SET owner = 'someone-else' WHERE name = ?", name)),
+                $"UPDATE {CassandraNamedLocks.TableName} USING TTL 60 SET owner = 'someone-else' WHERE name = ? IF EXISTS", name)),
             name => Database.Session.ExecuteAsync(new SimpleStatement(
-                $"DELETE FROM {CassandraNamedLocks.TableName} WHERE name = ?", name)),
+                $"DELETE FROM {CassandraNamedLocks.TableName} WHERE name = ? IF EXISTS", name)),
             Lease);
 
     [Test]

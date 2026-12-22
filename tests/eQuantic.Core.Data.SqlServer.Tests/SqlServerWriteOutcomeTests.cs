@@ -8,7 +8,7 @@ namespace eQuantic.Core.Data.SqlServer.Tests;
 public sealed class WriteOutcomeMigration : Data.Migration.Migration
 {
     /// <inheritdoc />
-    public override void Up(IMigrationBuilder migration) => WriteOutcomeSchema.Migrate(migration, partialIndexes: true);
+    public override void Up(IMigrationBuilder migration) => WriteOutcomeSchema.Migrate(migration);
 }
 
 /// <summary>

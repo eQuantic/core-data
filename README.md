@@ -163,8 +163,8 @@ Cosmos, an atomic `LOGGED BATCH` on Cassandra — and on PostgreSQL the commit i
 `OUTPUT INSERTED` on SQL Server — and explicit transactions spanning commits with
 read-your-writes). The relational providers are thin dialects over the shared
 `eQuantic.Core.Data.Relational` engine: PostgreSQL (Npgsql), MySQL and MariaDB (MySqlConnector —
-the MariaDB dialect reads generated keys back with `INSERT … RETURNING`, the capability MySQL
-honestly rejects) and SQL Server (Microsoft.Data.SqlClient) differ only in their `SqlDialect`.
+MariaDB reads generated keys back with `INSERT … RETURNING`, MySQL with `LAST_INSERT_ID()`) and
+SQL Server (Microsoft.Data.SqlClient) differ only in their `SqlDialect`.
 All providers ship the same **fluent, typed migrations**, authored with member selectors instead of
 field strings — schema creation derived from the model, **live-schema evolution**
 (`AddField`/`DropField`), rich index options (typed **filtered/partial indexes**, PostgreSQL
@@ -194,9 +194,9 @@ await serviceProvider.GetRequiredService<IMigrationRunner>().RunAsync();
 
 The typed filtered-index predicate goes through the **same interpretation as query filters** —
 rendered to a SQL `WHERE` with inlined literals on PostgreSQL/SQL Server, a partial filter
-expression on MongoDB — and every option a store cannot build is rejected with guidance
-(MySQL has no filtered indexes, Cassandra points you to `SearchIndex(...)`, Cosmos to its
-indexing policy).
+expression on MongoDB, one more member of a unique index on MySQL/MariaDB — and every option a
+store cannot build is rejected with guidance (Cassandra points you to `SearchIndex(...)`, Cosmos
+to its indexing policy).
 
 ### The engine — what the providers add on top of the drivers
 

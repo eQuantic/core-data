@@ -8,13 +8,15 @@ truth lives.
 | Concern | MySQL dialect | MariaDB dialect |
 |---|---|---|
 | Registration | `AddMySqlDatabase(…)` | `AddMariaDbDatabase(…)` |
-| Generated keys | `LAST_INSERT_ID`-based readback | **`INSERT … RETURNING`** (native) |
-| Filtered (partial) indexes | refused with guidance — the engine has none | refused with guidance |
+| Generated keys | read back with `LAST_INSERT_ID()`, in the insert's own batch | **`INSERT … RETURNING`** (native) |
+| Filtered unique index | an expression after the key (MySQL 8.0.13 or later) | a virtual, invisible generated column after the key |
 | Everything else | identical — both run the shared relational engine over MySqlConnector | identical |
 
 ## Capabilities
 
-- Atomic batched commit in a transaction, identity readback.
+- Atomic batched commit in a transaction, identity readback. MySQL numbers one column per table
+  (`AUTO_INCREMENT`), so a second one, or one beside a generated key, is refused when the model is built;
+  MariaDB numbers the member with a sequence object of its own.
 - Named locks through `GET_LOCK`, a **session** lock no transaction releases: inside a transaction the
   engine releases it right after the commit or rollback, outside one on dispose. Lock names are
   **server-wide**, and MySQL rounds its wait to whole seconds (MariaDB does not) — see
@@ -25,6 +27,11 @@ truth lives.
 - Concurrency tokens, composite keys, facets (`varchar(n)`, `decimal(p,s)`), converters,
   navigations/includes, GROUP BY/HAVING, UNION/UNION ALL — the full
   [relational engine surface](../concepts/contracts.md).
+- Text compares by the database's collation, which by default ignores case and accents. Declare
+  `[Facet(Comparison = …)]`, or `CompareText(…)` for the whole model, to tell `abc` from `ABC` (see
+  [Annotations](../modeling/annotations.md)). On MariaDB `CaseSensitive` needs 10.10.1 or later.
+- A `byte[]` is a `longblob`, which neither engine indexes whole: with a length it is a `varbinary(n)`. A
+  length over what a row holds (16383 characters, 65532 bytes) is `longtext` or `longblob`.
 - A list of scalars (`List<string>`, `Guid[]`) is a `JSON` column holding an array, and
   `x.Tags.Contains(v)` is `JSON_CONTAINS` — see [Fluent configuration](../modeling/fluent.md). MariaDB
   compares JSON numbers as doubles, so an integer too long for one is looked for in the column's text as
@@ -59,8 +66,7 @@ without a row lock, updates the row it finds under `SELECT … FOR UPDATE`, or i
 insert of the target won (error 1062, which rolls back that statement alone) it updates the row that
 won. The wait for the lock is the session's `innodb_lock_wait_timeout`, then `TimeoutException`. Outside
 an explicit transaction it also runs again when InnoDB picks it as a deadlock victim (1213) against a
-writer that is not an upsert. An upsert on a key the store generates takes no lock; it is refused
-on MySQL, which cannot hand that key back, and runs on MariaDB, with `RETURNING`. `InsertManyAsync(…, skipDuplicates: true)` inserts row by row in one
+writer that is not an upsert. An upsert on a key the store generates takes no lock. `InsertManyAsync(…, skipDuplicates: true)` inserts row by row in one
 transaction, discarding only error 1062; `UpdateAndGetAsync` locks the matching rows, updates them and
 reads them back in one transaction (neither engine has `RETURNING` for an `UPDATE`). The data source
 always reports the rows a statement **found** (`UseAffectedRows=false`, whatever the connection string
@@ -70,10 +76,32 @@ load is undone whole: its own transaction rolled back, or, inside the caller's, 
 set before it. See
 [Upserts and write outcomes](../writing/upserts.md).
 
+## Filtered indexes
+
+Neither engine has them, and the same migration still means the same:
+
+- **`Unique().Filtered(x => …)`** compares only the rows the filter takes. Both engines leave a row out of
+  a unique index's comparison when one of its members is null, so the index gets one member more, `1` for
+  the rows the filter takes and null for the others:
+
+  ```sql
+  -- MySQL
+  CREATE UNIQUE INDEX `ux_invites_open` ON `invites` (`email`, (CASE WHEN `accepted_at` IS NULL THEN 1 END));
+  -- MariaDB
+  ALTER TABLE `invites`
+    ADD COLUMN `ux_invites_open` tinyint(1) GENERATED ALWAYS AS (CASE WHEN `accepted_at` IS NULL THEN 1 END) VIRTUAL INVISIBLE,
+    ADD UNIQUE INDEX `ux_invites_open` (`email`, `ux_invites_open`);
+  ```
+
+  The key's own columns come first, so a lookup by them uses the index. MariaDB's column has the index's
+  name. It takes no room in the row, no `SELECT *` or insert sees it, and the drift check leaves it out.
+  Drop it with the index: `ALTER TABLE … DROP INDEX …, DROP COLUMN …`.
+- **`Filtered(x => …)` on an index that is not unique** only says which rows are worth indexing. The index
+  covers them all: it answers the same queries and takes more room.
+
 ## Honest refusals you may meet
 
-> `MySqlDialect has no filtered-index structure; use a default index, or the store's native tooling
-> via Run(...).`
+> `MySQL has no 'Gin' index structure; use a default index, or the store's native tooling via Run(...).`
 
 The fluent surface never pretends: what the engine cannot do, the dialect names, and the `Run(...)`
 escape hatch in [migrations](../migrations/index.md) remains for engine-specific DDL.

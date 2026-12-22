@@ -71,8 +71,21 @@ public sealed record RelationalColumn(PropertyInfo Property, string Name, Relati
     /// <summary>The stored CLR type — the converter's, or the member's own.</summary>
     public Type StoredType => Converter?.StoredType ?? Property.PropertyType;
 
-    /// <summary>The maximum text length (0 = the dialect's default), from <c>[Facet]</c> / <c>Facet(...)</c>.</summary>
+    /// <summary>The maximum length of text, or of bytes (0 = the dialect's default), from <c>[Facet]</c> / <c>Facet(...)</c>.</summary>
     public int Length { get; init; }
+
+    /// <summary>
+    ///     How the store compares the column's text: the member's own declaration, or the model's
+    ///     (<see cref="RelationalModelBuilder.CompareText" />). Always <see cref="Modeling.TextComparison.Store" /> for a
+    ///     column that holds no plain text.
+    /// </summary>
+    public Modeling.TextComparison Comparison { get; internal set; }
+
+    /// <summary>Whether the member declared its own comparison, which the model's does not replace.</summary>
+    internal bool DeclaresComparison { get; init; }
+
+    /// <summary>Whether the column holds plain text: not JSON, and not an enum's labels.</summary>
+    internal bool HoldsText => StoredType == typeof(string) && !IsJsonText;
 
     /// <summary>The decimal precision (0 = the dialect's default).</summary>
     public int Precision { get; init; }
@@ -368,7 +381,7 @@ public sealed class RelationalModel
             else
             {
                 report.AppendLine($"  key: {configuration.Key.Property.Name} \"{configuration.Key.Name}\" " +
-                                  $"({dialect.SqlType(configuration.Key)})" +
+                                  $"({dialect.ColumnSqlType(configuration.Key)})" +
                                   (configuration.KeyIsGenerated ? " database-generated" : " client-generated"));
             }
 
@@ -395,7 +408,7 @@ public sealed class RelationalModel
                         ? $" store-generated (default {sql})"
                         : column.StoreValue == Modeling.StoreValue.Sequence ? " store-generated (sequence)" : " store-generated (clock)"
                     : string.Empty;
-                report.AppendLine($"  column: {column.Property.Name} \"{column.Name}\" ({dialect.SqlType(column)}){converted}{required}{generated}");
+                report.AppendLine($"  column: {column.Property.Name} \"{column.Name}\" ({dialect.ColumnSqlType(column)}){converted}{required}{generated}");
             }
 
             if (configuration.ClusteringColumns.Count > 0)
@@ -435,8 +448,30 @@ public sealed class RelationalModelBuilder
 {
     private readonly RelationalModel _model = new();
     private readonly SqlDialect _dialect;
+    private Modeling.TextComparison? _comparison;
 
     internal RelationalModelBuilder(SqlDialect dialect) => _dialect = dialect;
+
+    /// <summary>
+    ///     Declares how the store compares the text of every entity in the model, whichever call maps it, except where a
+    ///     member declares its own (<see cref="RelationalEntityBuilder{TEntity}.CompareText{TMember}" />,
+    ///     <c>[Facet(Comparison = …)]</c>). A model written against an engine that compares text exactly (PostgreSQL)
+    ///     means the same on SQL Server, MySQL and MariaDB with <see cref="Modeling.TextComparison.Ordinal" />.
+    /// </summary>
+    /// <param name="comparison">How text compares.</param>
+    /// <returns>The same builder for chaining.</returns>
+    public RelationalModelBuilder CompareText(Modeling.TextComparison comparison)
+    {
+        if (_comparison is { } declared && declared != comparison)
+        {
+            throw new InvalidOperationException(
+                $"The model already compares text as '{declared}', and is now told '{comparison}'. Declare one for the model, and " +
+                "the other on the members that need it.");
+        }
+
+        _comparison = comparison;
+        return this;
+    }
 
     /// <summary>
     ///     Declares <typeparamref name="TEnum" /> stored as its labels, as <see cref="Modeling.EnumTypeAttribute" />
@@ -467,6 +502,15 @@ public sealed class RelationalModelBuilder
 
     internal RelationalModel Build()
     {
+        if (_comparison is { } comparison)
+        {
+            foreach (var column in _model.Configurations.Values.SelectMany(configuration => configuration.Columns)
+                         .Where(column => column is { HoldsText: true, DeclaresComparison: false }))
+            {
+                column.Comparison = comparison;
+            }
+        }
+
         // A constraint between two entities is checked once both are mapped, whichever was declared first.
         foreach (var configuration in _model.Configurations.Values)
         {
@@ -491,6 +535,13 @@ public sealed class RelationalModelBuilder
                     throw new InvalidOperationException(
                         $"{where} is stored as {foreignKey.Column.StoredType.Name}, and the key of '{principal.EntityType.Name}' " +
                         $"as {principal.Key.StoredType.Name}: a foreign key holds the key it references.");
+                }
+
+                if (foreignKey.Column.HoldsText && foreignKey.Column.Comparison != principal.Key.Comparison)
+                {
+                    throw new InvalidOperationException(
+                        $"{where} compares its text as {foreignKey.Column.Comparison}, and the key of '{principal.EntityType.Name}' as " +
+                        $"{principal.Key.Comparison}: declare the same comparison on both, or a store refuses the constraint.");
                 }
 
                 var name = configuration.ForeignKeyName(foreignKey, principal);
@@ -544,6 +595,7 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
     private readonly Dictionary<string, Modeling.SearchMode> _searchMembers = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(string Member, bool Descending)> _clusteringMembers = [];
     private readonly Dictionary<string, (int Length, int Precision, int Scale)> _facets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Modeling.TextComparison> _comparisons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<string>> _previousNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, object?> _defaults = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (Modeling.StoreValue Value, string? Sql)> _generated = new(StringComparer.OrdinalIgnoreCase);
@@ -600,6 +652,11 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
             if (property.GetCustomAttribute<Modeling.FacetAttribute>() is { } facet)
             {
                 _facets[property.Name] = (facet.Length, facet.Precision, facet.Scale);
+                if (facet.Comparison != Modeling.TextComparison.Store)
+                {
+                    _comparisons[property.Name] = facet.Comparison;
+                }
+
                 if (facet.Required)
                 {
                     _required.Add(property.Name);
@@ -692,16 +749,35 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
         return this;
     }
 
-    /// <summary>Declares storage facets for a member: a text length, a decimal precision/scale (the DDL sizes the column).</summary>
+    /// <summary>Declares storage facets for a member: a length of text or bytes, a decimal precision/scale (the DDL sizes the column).</summary>
     /// <typeparam name="TMember">The member type.</typeparam>
     /// <param name="selector">The member selector.</param>
-    /// <param name="length">The maximum text length (0 = the dialect's default).</param>
+    /// <param name="length">
+    ///     The maximum length of text, or of a <c>byte[]</c> (0 = the dialect's default). SQL Server, MySQL and MariaDB
+    ///     index bytes only when they are sized; PostgreSQL does not size them. A length over what the store sizes,
+    ///     <see cref="Modeling.FacetAttribute.Unbounded" /> included, is its unbounded type.
+    /// </param>
     /// <param name="precision">The decimal precision (0 = the dialect's default).</param>
     /// <param name="scale">The decimal scale (with <paramref name="precision" />).</param>
     public RelationalEntityBuilder<TEntity> Facet<TMember>(Expression<Func<TEntity, TMember>> selector,
         int length = 0, int precision = 0, int scale = 0)
     {
         _facets[selector.GetMemberName()] = (length, precision, scale);
+        return this;
+    }
+
+    /// <summary>
+    ///     Declares how the store compares a text member, as <c>[Facet(Comparison = …)]</c> does, over the model's own
+    ///     declaration (<see cref="RelationalModelBuilder.CompareText" />): the migrations give the column a collation
+    ///     that compares so, and the drift check expects it. PostgreSQL compares exactly without one.
+    /// </summary>
+    /// <typeparam name="TMember">The member type, stored as text.</typeparam>
+    /// <param name="selector">The member selector.</param>
+    /// <param name="comparison">How it compares.</param>
+    public RelationalEntityBuilder<TEntity> CompareText<TMember>(Expression<Func<TEntity, TMember>> selector,
+        Modeling.TextComparison comparison)
+    {
+        _comparisons[selector.GetMemberName()] = comparison;
         return this;
     }
 
@@ -1031,6 +1107,8 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
                     IsJsonText = isJsonList || _json.Contains(property.Name),
                     ListDialect = isJsonList ? _dialect : null,
                     Length = facet.Length,
+                    Comparison = _comparisons.GetValueOrDefault(property.Name),
+                    DeclaresComparison = _comparisons.ContainsKey(property.Name),
                     Precision = facet.Precision,
                     Scale = facet.Scale,
                     PreviousNames = _previousNames.TryGetValue(property.Name, out var renamed) ? renamed : [],
@@ -1055,6 +1133,16 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
             }
         }
 
+        foreach (var member in _comparisons.Keys)
+        {
+            if (columns.FirstOrDefault(candidate => string.Equals(candidate.Property.Name, member, StringComparison.OrdinalIgnoreCase))
+                is not { HoldsText: true })
+            {
+                throw new InvalidOperationException(
+                    $"'{typeof(TEntity).Name}.{member}' declares how its text compares, and it is not a member the model stores as text.");
+            }
+        }
+
         foreach (var member in _generated.Keys)
         {
             if (columns.All(candidate => !string.Equals(candidate.Property.Name, member, StringComparison.OrdinalIgnoreCase)))
@@ -1070,12 +1158,24 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
                     "back from an insert. Assign the value on the client instead.");
             }
 
-            if (_dialect.ReadsBackByKey && _keyIsGenerated)
+            if (_dialect.ReadsBackByKey && _keyIsGenerated && _dialect.LastGeneratedKeySql is null)
             {
                 throw new NotSupportedException(
                     $"'{typeof(TEntity).Name}.{member}' is declared store-generated, and {_dialect.System} reads it back by the " +
                     "row's key, which the store generates here and cannot hand back. Assign the key on the client " +
                     "(a Guid, for one) and the store-generated members are read back.");
+            }
+        }
+
+        if (_dialect.NumbersOneColumnPerTable)
+        {
+            var numbered = columns.Where(column => column.StoreValue == Modeling.StoreValue.Sequence)
+                .Select(column => column.Property.Name).ToList();
+            if (numbered.Count > (_keyIsGenerated ? 0 : 1))
+            {
+                throw new NotSupportedException(
+                    $"'{typeof(TEntity).Name}.{numbered[^1]}' is declared numbered by the store, and {_dialect.System} numbers one column " +
+                    $"per table, which is '{(_keyIsGenerated ? "the key" : numbered[0])}' here. Assign one of the two on the client.");
             }
         }
 

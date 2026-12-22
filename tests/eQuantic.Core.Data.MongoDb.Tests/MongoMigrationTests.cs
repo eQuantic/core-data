@@ -26,6 +26,15 @@ public sealed class MongoMigrationTests : MongoIntegrationTest
     }
 
     [Test]
+    public async Task A_database_without_a_history_has_no_applied_migration()
+    {
+        using var db = NewDatabase(typeof(ProductsSetupMigration).Assembly);
+
+        Assert.That(await db.Resolve<IMigrationHistory>().GetAppliedIdsAsync(), Is.Empty);
+        Assert.That(await (await db.Database.ListCollectionNamesAsync()).ToListAsync(), Is.Empty, "reading it created nothing");
+    }
+
+    [Test]
     public async Task Runner_records_migrations_in_timestamp_order()
     {
         using var db = NewDatabase(typeof(ProductsSetupMigration).Assembly);

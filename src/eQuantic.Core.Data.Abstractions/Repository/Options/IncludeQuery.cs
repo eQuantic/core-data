@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
+using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Repository.Options;
 
@@ -75,7 +76,7 @@ public sealed class IncludeQuery<TElement> : IncludeShape
         if (Filter is Expression<Func<TElement, bool>> previous)
         {
             var parameter = previous.Parameters[0];
-            var body = new ParameterSwap(filter.Parameters[0], parameter).Visit(filter.Body);
+            var body = filter.Inline(parameter);
             Filter = Expression.Lambda<Func<TElement, bool>>(Expression.AndAlso(previous.Body, body), parameter);
         }
         else
@@ -157,10 +158,5 @@ public sealed class IncludeQuery<TElement> : IncludeShape
 
         SortList.Add(new IncludeSort(selector, descending, nulls));
         return this;
-    }
-
-    private sealed class ParameterSwap(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
-    {
-        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
     }
 }

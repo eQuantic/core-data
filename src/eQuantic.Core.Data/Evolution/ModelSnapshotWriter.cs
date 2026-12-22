@@ -105,6 +105,11 @@ public static class ModelSnapshotWriter
             facets.Add($"Length = {field.Length.ToString(CultureInfo.InvariantCulture)}");
         }
 
+        if (field.Comparison is { } comparison)
+        {
+            facets.Add($"Comparison = {Literal(comparison)}");
+        }
+
         if (field.Precision != 0)
         {
             facets.Add($"Precision = {field.Precision.ToString(CultureInfo.InvariantCulture)}");

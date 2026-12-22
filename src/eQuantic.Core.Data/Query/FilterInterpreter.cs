@@ -15,8 +15,9 @@ namespace eQuantic.Core.Data.Query;
 ///     the visitor only ever meets columns and folded values, never closures or compiler plumbing. It then walks
 ///     those nodes: a parameter-rooted member access is a column, every other operand is a constant. It covers the
 ///     shapes real stores can express: comparisons; <c>IN</c> (from <c>Contains</c> and from OR-ed equalities on one
-///     member); collection <c>CONTAINS</c>/<c>CONTAINS KEY</c>; boolean members (<c>x =&gt; x.Flag</c>); and
-///     negation, pushed into the comparison where possible. Providers render the result to their query dialect.
+///     member); collection <c>CONTAINS</c>/<c>CONTAINS KEY</c>; boolean members (<c>x =&gt; x.Flag</c>);
+///     negation, pushed into the comparison where possible; and clauses that read no member, which decide or go away
+///     (<see cref="ConstantFilter" />). Providers render the result to their query dialect.
 /// </summary>
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public static class FilterInterpreter
@@ -66,6 +67,7 @@ public static class FilterInterpreter
             BinaryNode binary => Binary(binary),
             UnaryNode { NodeType: ExpressionType.Not, Operand: { } operand } => Negate(operand),
             MethodCallNode call => Call(call),
+            ConstantNode { Value: bool known } => new ConstantFilter(known),
             MemberNode member when Path(member) is { } column => new ComparisonFilter(column, ComparisonOperator.Equal, true),
             _ => throw Unsupported(node),
         };
@@ -76,7 +78,7 @@ public static class FilterInterpreter
         switch (binary.NodeType)
         {
             case ExpressionType.AndAlso or ExpressionType.And:
-                return new LogicalFilter(LogicalOperator.And, [Visit(binary.Left), Visit(binary.Right)]);
+                return And(Visit(binary.Left), Visit(binary.Right));
             case ExpressionType.OrElse or ExpressionType.Or:
                 return Or(Visit(binary.Left), Visit(binary.Right));
         }
@@ -198,8 +200,12 @@ public static class FilterInterpreter
                 : negated;
         }
 
-        var visited = Visit(operand);
-        return visited is TextFilter ? NotText(visited) : new LogicalFilter(LogicalOperator.Not, [visited]);
+        return Visit(operand) switch
+        {
+            ConstantFilter known => new ConstantFilter(!known.Value),
+            TextFilter text => NotText(text),
+            var visited => new LogicalFilter(LogicalOperator.Not, [visited]),
+        };
     }
 
     /// <summary>
@@ -222,8 +228,25 @@ public static class FilterInterpreter
         _ => false,
     };
 
+    private static QueryFilter And(QueryFilter left, QueryFilter right) => (left, right) switch
+    {
+        (ConstantFilter known, _) => known.Value ? right : left,
+        (_, ConstantFilter known) => known.Value ? left : right,
+        _ => new LogicalFilter(LogicalOperator.And, [left, right]),
+    };
+
     private static QueryFilter Or(QueryFilter left, QueryFilter right)
     {
+        if (left is ConstantFilter first)
+        {
+            return first.Value ? left : right;
+        }
+
+        if (right is ConstantFilter second)
+        {
+            return second.Value ? right : left;
+        }
+
         // OR of equalities/INs on one member folds into a single IN (the shape key-value stores express as IN).
         if (TryValues(left, out var leftMember, out var leftValues)
             && TryValues(right, out var rightMember, out var rightValues)

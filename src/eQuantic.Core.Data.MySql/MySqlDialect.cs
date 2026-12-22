@@ -44,10 +44,20 @@ public class MySqlDialect : SqlDialect
     /// </remarks>
     public override string? IntrospectColumnsSql =>
         """
-        SELECT table_name, column_name, column_type, is_nullable = 'YES'
+        SELECT table_name, column_name, column_type, is_nullable = 'YES', collation_name
         FROM information_schema.columns
         WHERE table_schema = database()
         """;
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     <c>varchar(n)</c> counts characters of up to four bytes within the 65,535 a row holds, so 16,383 at most; the
+    ///     lengths declared across a row share that room.
+    /// </remarks>
+    protected override string SizedTextType(int length) => length > 16383 ? "longtext" : $"varchar({length})";
+
+    /// <inheritdoc />
+    protected override string SizedBinaryType(int length) => length > 65532 ? "longblob" : $"varbinary({length})";
 
     /// <inheritdoc />
     /// <remarks>
@@ -85,6 +95,29 @@ public class MySqlDialect : SqlDialect
         $"ALTER TABLE {quotedTable} MODIFY {quotedColumn} {sqlType}";
 
     /// <inheritdoc />
+    public override string AlterColumnType(string quotedTable, string quotedColumn, string sqlType, bool required) =>
+        AlterColumnType(quotedTable, quotedColumn, sqlType) + (required ? " NOT NULL" : " NULL");
+
+    /// <inheritdoc />
+    /// <remarks>Collations of MySQL 8.0.17 or later, which count trailing spaces.</remarks>
+    public override string? Collation(eQuantic.Core.Data.Modeling.TextComparison comparison) => comparison switch
+    {
+        eQuantic.Core.Data.Modeling.TextComparison.CaseSensitive => "utf8mb4_0900_as_cs",
+        eQuantic.Core.Data.Modeling.TextComparison.Ordinal => "utf8mb4_0900_bin",
+        _ => null,
+    };
+
+    /// <inheritdoc />
+    /// <remarks>With its character set: a collation of <c>utf8mb4</c> is refused on a column a database keeps in another.</remarks>
+    protected override string CollateSql(string collation) => $"CHARACTER SET utf8mb4 COLLATE {collation}";
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     The engine has no filtered index, and holds what one means. One that is not unique only saves room by leaving rows
+    ///     out, so it covers them all. A unique one compares the rows its filter takes, and no index of these engines
+    ///     compares a row with a null in one of its members, so <see cref="CreateFilteredUniqueIndexSql" /> gives it one
+    ///     more, null for the rows the filter leaves out.
+    /// </remarks>
     public override string CreateIndexSql(string quotedName, string quotedTable, string columns, bool unique,
         eQuantic.Core.Data.Migration.IndexMethod method, string? filter)
     {
@@ -94,15 +127,30 @@ public class MySqlDialect : SqlDialect
                 $"MySQL has no '{method}' index structure; use a default index, or the store's native tooling via Run(...).");
         }
 
-        if (filter is not null)
+        // A row whose key is null is out of the index's comparison as it is: a filter that says no more adds nothing.
+        if (unique && filter is not null && filter != $"{columns} IS NOT NULL")
         {
-            throw new NotSupportedException(
-                "MySQL has no filtered indexes; index the whole column, or restructure with a generated column via Run(...).");
+            return CreateFilteredUniqueIndexSql(quotedName, quotedTable, columns, filter);
         }
 
         // MySQL has no CREATE INDEX IF NOT EXISTS; the migration history guards re-runs.
         return $"CREATE {(unique ? "UNIQUE " : string.Empty)}INDEX {quotedName} ON {quotedTable} ({columns})";
     }
+
+    /// <summary>
+    ///     The DDL of a unique index over the rows a filter takes: the key's own columns first, so a lookup by them uses it,
+    ///     then <see cref="TakenBy" /> as an expression (MySQL 8.0.13 or later).
+    /// </summary>
+    /// <param name="quotedName">The quoted index name.</param>
+    /// <param name="quotedTable">The quoted table.</param>
+    /// <param name="columns">The rendered key column list.</param>
+    /// <param name="filter">The rendered predicate.</param>
+    protected virtual string CreateFilteredUniqueIndexSql(string quotedName, string quotedTable, string columns, string filter) =>
+        $"CREATE UNIQUE INDEX {quotedName} ON {quotedTable} ({columns}, ({TakenBy(filter)}))";
+
+    /// <summary>1 for a row the filter takes, and null for every other one.</summary>
+    /// <param name="filter">The rendered predicate.</param>
+    protected static string TakenBy(string filter) => $"CASE WHEN {filter} THEN 1 END";
 
     /// <inheritdoc />
     /// <remarks>
@@ -200,8 +248,8 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>
-    ///     MySQL numbers a column with <c>AUTO_INCREMENT</c>, which it allows on one indexed column per table: a key
-    ///     MySQL generates is refused already (it cannot be read back), so this column can always be that one.
+    ///     MySQL numbers a column with <c>AUTO_INCREMENT</c>, which it allows on one indexed column per table: beside a key
+    ///     MySQL generates the model is refused (<see cref="NumbersOneColumnPerTable" />), so this column can always be that one.
     /// </remarks>
     public override string SequenceDdl(string table, RelationalColumn column) => "AUTO_INCREMENT UNIQUE";
 
@@ -213,13 +261,25 @@ public class MySqlDialect : SqlDialect
     public override bool ReadsBackByKey => true;
 
     /// <inheritdoc />
+    /// <remarks>The connection's own: another connection's insert does not change it, nor does one a trigger runs.</remarks>
+    public override string? LastGeneratedKeySql => "LAST_INSERT_ID()";
+
+    /// <inheritdoc />
+    public override bool NumbersOneColumnPerTable => true;
+
+    /// <inheritdoc />
+    public override string InsertSql(string quotedTable, string columns, string values, string? returningKey) =>
+        returningKey is null
+            ? $"INSERT INTO {quotedTable} ({columns}) VALUES ({values})"
+            : $"INSERT INTO {quotedTable} ({columns}) VALUES ({values}); SELECT LAST_INSERT_ID() AS {returningKey}";
+
+    /// <inheritdoc />
     public override string InsertSql(string quotedTable, string columns, string values, IReadOnlyList<string> returning,
         string? keyPredicate = null) =>
         returning.Count == 0
             ? $"INSERT INTO {quotedTable} ({columns}) VALUES ({values})"
             : keyPredicate is null
-                // Only a generated key comes without a predicate, and MySQL cannot read one back.
-                ? InsertSql(quotedTable, columns, values, returning[0])
+                ? base.InsertSql(quotedTable, columns, values, returning, keyPredicate)
                 : $"INSERT INTO {quotedTable} ({columns}) VALUES ({values}); " +
                   $"SELECT {string.Join(", ", returning)} FROM {quotedTable} WHERE {keyPredicate}";
 
@@ -401,6 +461,13 @@ public class MySqlDialect : SqlDialect
 
         return null;
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     Error 1146 (<c>ER_NO_SUCH_TABLE</c>). An account with no right on a table gets 1142 whether it exists or not.
+    /// </remarks>
+    public override bool IsMissingTable(Exception exception) =>
+        exception is MySqlException { ErrorCode: MySqlErrorCode.NoSuchTable };
 
     /// <summary>
     ///     The key in <c>Duplicate entry '…' for key 'name'</c>: MySQL 8 prefixes it with the table

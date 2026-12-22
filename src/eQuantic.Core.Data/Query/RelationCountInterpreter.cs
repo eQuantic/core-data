@@ -77,10 +77,8 @@ public static class RelationCountInterpreter
             return null;
         }
 
-        var members = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var whole = !MemberCollector.TryCollect(entity, body, members);
         return new RelationCountProjection<TEntity, TResult>(rewriter.Found,
-            Expression.Lambda<Func<TEntity, long[], TResult>>(body, entity, counts), whole ? null : members);
+            Expression.Lambda<Func<TEntity, long[], TResult>>(body, entity, counts), EntityReads.Members(body, entity));
     }
 
     /// <summary>Whether the type is a collection (not text or bytes), and its element type.</summary>
@@ -171,55 +169,5 @@ public static class RelationCountInterpreter
             return type == typeof(long) ? read : Expression.Convert(read, type);
         }
 
-    }
-
-    /// <summary>Collects the first-segment members a body reads from the entity; false when it uses the entity whole.</summary>
-    private sealed class MemberCollector : ExpressionVisitor
-    {
-        private readonly ParameterExpression _entity;
-        private readonly HashSet<string> _members;
-        private bool _whole;
-
-        private MemberCollector(ParameterExpression entity, HashSet<string> members)
-        {
-            _entity = entity;
-            _members = members;
-        }
-
-        public static bool TryCollect(ParameterExpression entity, Expression body, HashSet<string> members)
-        {
-            var collector = new MemberCollector(entity, members);
-            collector.Visit(body);
-            return !collector._whole;
-        }
-
-        protected override Expression VisitMember(MemberExpression node)
-        {
-            Expression? root = node;
-            MemberExpression? closest = null;
-            while (root is MemberExpression member)
-            {
-                closest = member;
-                root = member.Expression;
-            }
-
-            if (ReferenceEquals(root, _entity))
-            {
-                _members.Add(closest!.Member.Name);
-                return node;
-            }
-
-            return base.VisitMember(node);
-        }
-
-        protected override Expression VisitParameter(ParameterExpression node)
-        {
-            if (ReferenceEquals(node, _entity))
-            {
-                _whole = true;
-            }
-
-            return node;
-        }
     }
 }

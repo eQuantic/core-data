@@ -140,8 +140,8 @@ A composite index takes the options a single-key index takes, its keys carrying 
     options => options.Named("ix_outbox_messages_deliverable").Filtered(x => x.State == 0))
 ```
 
-A store that cannot build it refuses it as it refuses a single key: MySQL and MariaDB have no
-filtered index.
+A store that cannot build it refuses it as it refuses a single key. MySQL and MariaDB have no filtered
+index of their own, and [hold what one means](../providers/mysql.md#filtered-indexes).
 
 ### Steps on a database created from a newer model
 
@@ -163,11 +163,18 @@ therefore take a new database and an old one to the same schema, on every engine
 On a relational store, `AddField` adds the column the way `EnsureCollection()` would have created it:
 the type the model declares for that member, facets included (`varchar(n)`, `numeric(p,s)`), so the
 drift check expects what the operation left behind. `ResizeField` restates an existing column to the
-same type.
+same type, its comparison included, and a required column stays `NOT NULL`.
 
 An `Update` binds its values the way the unit of work binds them: an enum stored as its labels goes as
 its label, and on PostgreSQL a JSON member or a string-keyed dictionary goes into its `jsonb` column as a
 document.
+
+### Unique indexes and missing values
+
+`Index(x => x.Email, unique: true)` over a member that may be missing accepts any number of rows without
+it, on every relational engine, and refuses the second row with the same value. SQL Server, which holds
+nulls equal, gets there with a filter the migration adds (`WHERE [email] IS NOT NULL`, and one for each
+such member of a composite index); the others need nothing.
 
 ## Store honesty in migrations
 
@@ -175,7 +182,7 @@ Operations that a store cannot express refuse with guidance rather than approxim
 
 - Cassandra cannot change a column's type → `ConvertField` points you to add-and-backfill via `Run`.
 - Cosmos has no set-based unset → `DropField` explains the per-document rewrite path.
-- MySQL has no filtered indexes → `Filtered(...)` says so.
+- Cosmos DB and Cassandra have no filtered indexes → `Filtered(...)` says so.
 - Cassandra secondary indexes are single-column → `CompositeIndex` points to the primary key or `Run`.
 
 The same message discipline as queries: what, why, and the way out.

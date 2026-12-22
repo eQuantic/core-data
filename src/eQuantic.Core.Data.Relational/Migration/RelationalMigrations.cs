@@ -210,7 +210,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                     // check's expectation state, so an added column is sized the way the model declares it.
                     await ExecuteAsync(connection, transaction,
                         _dialect.AddColumnSql(_dialect.Quote(configuration.TableName), _dialect.Quote(column.Name),
-                            _dialect.SqlType(column) + Constraints(configuration, column)), [], cancellationToken).ConfigureAwait(false);
+                            _dialect.ColumnSqlType(column) + Constraints(configuration, column)), [], cancellationToken).ConfigureAwait(false);
                     break;
                 }
 
@@ -236,7 +236,8 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                     var configuration = _model.For(convert.EntityType);
                     var column = Column(configuration, convert.Field.GetMemberName());
                     await ExecuteAsync(connection, transaction,
-                        _dialect.AlterColumnType(_dialect.Quote(configuration.TableName), _dialect.Quote(column.Name), SqlTypeOf(convert.To)),
+                        _dialect.AlterColumnType(_dialect.Quote(configuration.TableName), _dialect.Quote(column.Name),
+                            SqlTypeOf(convert.To), IsNotNull(configuration, column)),
                         [], cancellationToken).ConfigureAwait(false);
                     break;
                 }
@@ -250,7 +251,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
                     var column = Column(configuration, resize.Field.GetMemberName());
                     await ExecuteAsync(connection, transaction,
                         _dialect.AlterColumnType(_dialect.Quote(configuration.TableName),
-                            _dialect.Quote(column.Name), _dialect.SqlType(column)),
+                            _dialect.Quote(column.Name), _dialect.ColumnSqlType(column), IsNotNull(configuration, column)),
                         [], cancellationToken).ConfigureAwait(false);
                     break;
                 }
@@ -372,7 +373,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
     {
         var columns = configuration.Columns.Select(column =>
         {
-            var declaration = $"{_dialect.Quote(column.Name)} {_dialect.SqlType(column)}";
+            var declaration = $"{_dialect.Quote(column.Name)} {_dialect.ColumnSqlType(column)}";
             if (column.IsRequired && !column.IsStoreGenerated && !configuration.Keys.Contains(column))
             {
                 declaration += " NOT NULL";
@@ -482,7 +483,29 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
         var list = string.Join(", ", keys.Select(key => $"{_dialect.Quote(key.Column.Name)}{(key.Descending ? " DESC" : string.Empty)}"));
 
         return _dialect.CreateIndexSql(_dialect.Quote(name), _dialect.Quote(configuration.TableName), list,
-            operation.Unique, operation.Method, FilterFragment(configuration, operation.Filter));
+            operation.Unique, operation.Method,
+            Filled(operation, configuration, keys.Select(key => key.Column), FilterFragment(configuration, operation.Filter)));
+    }
+
+    /// <summary>
+    ///     The index's predicate, held to the rows whose key is not null when it is unique and the store would keep one
+    ///     null alone (<see cref="SqlDialect.UniqueIndexesHoldOneNull" />).
+    /// </summary>
+    private string? Filled(EnsureIndexOperation operation, RelationalEntityConfiguration configuration,
+        IEnumerable<RelationalColumn> keys, string? filter)
+    {
+        if (!operation.Unique || !_dialect.UniqueIndexesHoldOneNull)
+        {
+            return filter;
+        }
+
+        var filled = keys
+            .Where(column => !column.IsRequired && !column.IsStoreGenerated && !configuration.Keys.Contains(column)
+                             && (!column.StoredType.IsValueType || Nullable.GetUnderlyingType(column.StoredType) is not null))
+            .Select(column => $"{_dialect.Quote(column.Name)} IS NOT NULL")
+            .Where(condition => filter?.Contains(condition, StringComparison.Ordinal) != true);
+        var conditions = (filter is null ? [] : new[] { filter }).Concat(filled).ToList();
+        return conditions.Count == 0 ? null : string.Join(" AND ", conditions);
     }
 
     /// <summary>
@@ -517,13 +540,17 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
             // As its stored form, as every other write binds it: through the column's converter, and as JSON for a
             // JSON text column.
             var column = Column(configuration, assignment.Field.GetMemberName());
-            parameters.Add(_dialect.BindValue(column.Store(assignment.Value)));
+            parameters.Add(_dialect.BindValue(_dialect.Written(column, column.Store(assignment.Value))));
             return $"{_dialect.Quote(column.Name)} = @p{parameters.Count - 1}";
         }));
 
         var where = SqlFilterRenderer.Render(_dialect, configuration, FilterInterpreter.Interpret(operation.Predicate), parameters);
         return ($"UPDATE {_dialect.Quote(configuration.TableName)} SET {set} WHERE {where}", parameters);
     }
+
+    /// <summary>Whether the migrations create the column <c>NOT NULL</c>, a key's by the store's own rule.</summary>
+    private static bool IsNotNull(RelationalEntityConfiguration configuration, RelationalColumn column) =>
+        column.IsRequired || column.IsStoreGenerated || configuration.Keys.Contains(column);
 
     private static RelationalColumn Column(RelationalEntityConfiguration configuration, string memberName) =>
         configuration.ColumnFor(memberName)
@@ -607,7 +634,14 @@ public sealed class RelationalMigrationHistory : IMigrationHistory
     public async Task<IReadOnlyCollection<string>> GetAppliedIdsAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        return await GetAppliedIdsAsync(connection, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await GetAppliedIdsAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbException missing) when (Dialect.IsMissingTable(missing))
+        {
+            return [];
+        }
     }
 
     /// <summary>Reads the applied migrations' ids on an open connection.</summary>

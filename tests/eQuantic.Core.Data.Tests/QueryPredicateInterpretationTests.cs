@@ -110,7 +110,8 @@ public sealed class QueryPredicateInterpretationTests
 
         var list = new List<string> { "a" };
         Expression<Func<Sample, bool>> listed = x => list.Contains(x.Name);
-        Assert.That(PredicateNormalizer.Normalize(listed), Is.SameAs(listed), "a list's Contains is left as it is");
+        Assert.That(((MethodCallExpression)PredicateNormalizer.Normalize(listed).Body).Method.DeclaringType, Is.EqualTo(typeof(List<string>)),
+            "a list's Contains is left as it is");
     }
 
     [Test]

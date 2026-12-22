@@ -24,6 +24,9 @@ internal sealed record CassandraConditions(string KeyWhere, object?[] KeyValues,
     /// </summary>
     public IReadOnlyList<(string Where, object?[] Values)> KeyChunks { get; init; } = [(KeyWhere, KeyValues)];
 
+    /// <summary>Whether no row can match, so a write has nothing to do.</summary>
+    public bool MatchesNothing { get; init; }
+
     /// <summary>Splits the filter (and the global filter) into the key restriction and the conditions.</summary>
     public static CassandraConditions Split<TEntity>(CassandraEntityConfiguration configuration,
         Expression<Func<TEntity, bool>> filter, Expression<Func<TEntity, bool>>? globalFilter)
@@ -39,6 +42,16 @@ internal sealed record CassandraConditions(string KeyWhere, object?[] KeyValues,
         {
             foreach (var conjunct in Conjuncts(FilterInterpreter.Interpret(predicate!)))
             {
+                if (conjunct is ConstantFilter known)
+                {
+                    if (known.Value)
+                    {
+                        continue;
+                    }
+
+                    return new CassandraConditions(string.Empty, [], PinsPartition: true, []) { MatchesNothing = true, KeyChunks = [] };
+                }
+
                 // A key column never goes into a condition (Cassandra refuses IF on the primary key): a restriction the
                 // table cannot serve on its own is caught by the partition check before anything is written.
                 if (OnKeyOnly(configuration, conjunct)

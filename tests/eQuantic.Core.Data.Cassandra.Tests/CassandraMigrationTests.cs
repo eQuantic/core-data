@@ -30,6 +30,15 @@ public sealed class CassandraMigrationTests : CassandraIntegrationTest
     }
 
     [Test]
+    public async Task A_keyspace_without_a_history_has_no_applied_migration()
+    {
+        using var db = NewDatabase(typeof(SchemaSetupMigration).Assembly);
+
+        Assert.That(await db.Resolve<IMigrationHistory>().GetAppliedIdsAsync(), Is.Empty);
+        Assert.That(await TableNames(db), Does.Not.Contain("schema_migrations"), "reading it created nothing");
+    }
+
+    [Test]
     public async Task Runner_applies_pending_once_then_skips_on_the_second_run()
     {
         using var db = NewDatabase(typeof(SchemaSetupMigration).Assembly);

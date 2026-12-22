@@ -98,6 +98,11 @@ public sealed class PostgreSqlDialect : SqlDialect
     public override bool IsDeadlock(Exception exception) =>
         Find(exception)?.SqlState is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.SerializationFailure;
 
+    /// <inheritdoc />
+    /// <remarks>SQLSTATE <c>42P01</c> (<c>undefined_table</c>).</remarks>
+    public override bool IsMissingTable(Exception exception) =>
+        Find(exception)?.SqlState is PostgresErrorCodes.UndefinedTable;
+
     private static PostgresException? Find(Exception? exception)
     {
         for (; exception is not null; exception = exception.InnerException)
@@ -222,6 +227,10 @@ public sealed class PostgreSqlDialect : SqlDialect
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
         """;
+
+    /// <inheritdoc />
+    /// <remarks><c>varchar(n)</c> takes 10,485,760 characters at most.</remarks>
+    protected override string SizedTextType(int length) => length > 10_485_760 ? "text" : $"varchar({length})";
 
     /// <inheritdoc />
     protected override string Synonym(string baseType) => baseType switch

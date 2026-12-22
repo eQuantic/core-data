@@ -33,9 +33,9 @@
     <ProjectReference Include="..\eQuantic.Core.Data.Abstractions\eQuantic.Core.Data.Abstractions.csproj" />
     <ProjectReference Include="..\eQuantic.Core.DataModel\eQuantic.Core.DataModel.csproj" />
     <PackageReference Include="eQuantic.Core.Domain" Version="4.0.0" />
-    <PackageReference Include="eQuantic.Linq.Expressions" Version="3.7.1" />
-    <PackageReference Include="eQuantic.Linq.Specification" Version="3.7.1" />
-    <PackageReference Include="eQuantic.Linq.Web" Version="3.7.1" />
+    <PackageReference Include="eQuantic.Linq.Expressions" Version="3.8.0" />
+    <PackageReference Include="eQuantic.Linq.Specification" Version="3.8.0" />
+    <PackageReference Include="eQuantic.Linq.Web" Version="3.8.0" />
     <!-- The logging abstraction floors at the TFM's own generation so consumers are never forced upward. -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" Condition="'$(TargetFramework)' == 'net8.0'" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" Condition="'$(TargetFramework)' == 'net10.0'" />

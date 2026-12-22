@@ -93,6 +93,11 @@ public sealed class CassandraSet<TEntity> : Data.Repository.ISet<TEntity> where 
 
         filter = prepared.Filter;
         var split = CassandraConditions.Split(_configuration, filter, _unitOfWork.GlobalFilter<TEntity>());
+        if (split.MatchesNothing)
+        {
+            return 0;
+        }
+
         if (split.Conditions.Count == 0)
         {
             if (split.KeyWhere.Length == 0)
@@ -178,6 +183,11 @@ public sealed class CassandraSet<TEntity> : Data.Repository.ISet<TEntity> where 
 
         filter = prepared.Filter;
         var split = CassandraConditions.Split(_configuration, filter, _unitOfWork.GlobalFilter<TEntity>());
+        if (split.MatchesNothing)
+        {
+            return 0;
+        }
+
         if (split.Conditions.Count == 0 && !NeedsReadOfRow(assignments))
         {
             if (split.KeyWhere.Length == 0)
@@ -327,14 +337,9 @@ public sealed class CassandraSet<TEntity> : Data.Repository.ISet<TEntity> where 
         var keyed = CassandraConditions.Split(_configuration,
             Expression.Lambda<Func<TEntity, bool>>(pushed.Aggregate(Expression.AndAlso), parameter), _unitOfWork.GlobalFilter<TEntity>());
         RequireConditionalWrite(keyed, statement);
-        new ColumnReader(parameter, member =>
-        {
-            var column = _configuration.ColumnFor(member);
-            if (!_configuration.IsKey(column) && _configuration.Column(column) is not null)
-            {
-                held.Add(column);
-            }
-        }).Visit(Expression.Lambda(rowTests.Aggregate(Expression.AndAlso), parameter));
+        var tested = EntityReads.Members(rowTests.Aggregate(Expression.AndAlso), parameter)?.Select(_configuration.ColumnFor)
+                     ?? _configuration.Columns.Select(column => column.Name);
+        held.UnionWith(tested.Where(column => !_configuration.IsKey(column) && _configuration.Column(column) is not null));
         return new PreparedWrite(whole, keyed,
             [.. rowTests.Select(test => Expression.Lambda<Func<TEntity, bool>>(test, parameter).Compile()), .. scopeTests], held.ToList());
     }
@@ -438,21 +443,6 @@ public sealed class CassandraSet<TEntity> : Data.Repository.ISet<TEntity> where 
     /// <summary>The filter a write runs: the whole (resolved) filter, its key restriction when row tests apply, the tests and the columns they read.</summary>
     private sealed record PreparedWrite(Expression<Func<TEntity, bool>> Filter, CassandraConditions? Split,
         IReadOnlyList<Func<TEntity, bool>> RowTests, IReadOnlyList<string> Held);
-
-    /// <summary>Hands each member of the parameter an expression reads to a callback.</summary>
-    private sealed class ColumnReader(ParameterExpression parameter, Action<string> read) : ExpressionVisitor
-    {
-        protected override Expression VisitMember(MemberExpression node)
-        {
-            if (node.Expression == parameter)
-            {
-                read(node.Member.Name);
-                return node;
-            }
-
-            return base.VisitMember(node);
-        }
-    }
 
     /// <summary>The update's assignments, with the update's lifecycle stamps unless it assigns them.</summary>
     private List<UpdateAssignment> Assignments(Expression<Func<TEntity, TEntity>> updateExpression)

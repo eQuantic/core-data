@@ -3,12 +3,12 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace eQuantic.Core.Data.MySql.Tests;
 
-/// <summary>The write-outcome tables (MySQL has no filtered indexes).</summary>
+/// <summary>The write-outcome tables.</summary>
 [Migration("MySQL write outcomes", 2026, 1, 1, 0, 0, 2)]
 public sealed class WriteOutcomeMigration : Data.Migration.Migration
 {
     /// <inheritdoc />
-    public override void Up(IMigrationBuilder migration) => WriteOutcomeSchema.Migrate(migration, partialIndexes: false);
+    public override void Up(IMigrationBuilder migration) => WriteOutcomeSchema.Migrate(migration);
 }
 
 /// <summary>
@@ -85,7 +85,7 @@ public sealed class MySqlWriteOutcomeTests : MySqlIntegrationTest
     public Task A_bulk_load_of_a_taken_key_fails() => WriteOutcomeScenarios.BulkInsertOfTakenKeyFails(NewScope);
 
     [Test]
-    public Task An_upsert_on_a_generated_key_is_refused() => WriteOutcomeScenarios.UpsertOnGeneratedKeyIsRefused(NewScope);
+    public Task An_upsert_on_a_generated_key_updates_the_row_holding_it() => WriteOutcomeScenarios.UpsertOnGeneratedKey(NewScope);
 
     [Test]
     public Task A_conflict_filter_with_a_value_holds_past_the_prepared_statement_threshold() =>

@@ -91,6 +91,7 @@ public sealed class ModelSnapshotRoundTripTests
             new EntitySnapshot("Shop.Order", "orders",
             [
                 new FieldSnapshot("At", "at", "System.DateTime") { Generated = "default now()" },
+                new FieldSnapshot("Code", "code", "System.String") { Length = 40, Comparison = "Ordinal" },
                 new FieldSnapshot("History", "history", "labels:Shop.OrderState[]") { Nullable = true },
                 new FieldSnapshot("Id", "id", "System.Guid"),
                 new FieldSnapshot("Number", "number", "System.Int64") { Generated = "sequence" },
@@ -106,6 +107,7 @@ public sealed class ModelSnapshotRoundTripTests
         var read = Load(written);
 
         Assert.That(ModelDiffer.Compare(read, model).IsEmpty, Is.True, "nothing the model holds is lost on the way");
+        Assert.That(read.For("Shop.Order")!.Field("Code")!.Comparison, Is.EqualTo("Ordinal"));
         Assert.That(read.For("Shop.Order")!.Field("Number")!.Generated, Is.EqualTo("sequence"));
         Assert.That(read.For("Shop.Order")!.Field("At")!.Generated, Is.EqualTo("default now()"));
         Assert.That(read.For("Shop.Order")!.Field("State")!.StoredType, Is.EqualTo("labels:Shop.OrderState"));

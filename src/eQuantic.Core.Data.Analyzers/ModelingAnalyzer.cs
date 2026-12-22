@@ -312,6 +312,7 @@ public sealed class ModelingAnalyzer : DiagnosticAnalyzer
         var precision = Named(attribute, "Precision") as int? ?? 0;
         var scale = Named(attribute, "Scale") as int? ?? 0;
         var required = Named(attribute, "Required") is true;
+        var comparison = Named(attribute, "Comparison") is int and not 0;
         var memberType = Unwrap(property.Type);
 
         if (length < 0 || precision < 0 || scale < 0)
@@ -329,9 +330,14 @@ public sealed class ModelingAnalyzer : DiagnosticAnalyzer
             return $"Scale ({scale}) cannot exceed Precision ({precision})";
         }
 
-        if (length > 0 && memberType.SpecialType != SpecialType.System_String)
+        if (length > 0 && memberType.SpecialType != SpecialType.System_String && !IsBytes(memberType))
         {
-            return $"Length applies to string members and '{property.Type.ToDisplayString()}' is not one";
+            return $"Length applies to string and byte[] members and '{property.Type.ToDisplayString()}' is neither";
+        }
+
+        if (comparison && memberType.SpecialType != SpecialType.System_String)
+        {
+            return $"Comparison applies to string members and '{property.Type.ToDisplayString()}' is not one";
         }
 
         if (precision > 0 && memberType.SpecialType != SpecialType.System_Decimal)
@@ -339,13 +345,16 @@ public sealed class ModelingAnalyzer : DiagnosticAnalyzer
             return $"Precision/Scale apply to decimal members and '{property.Type.ToDisplayString()}' is not one";
         }
 
-        if (length == 0 && precision == 0 && !required)
+        if (length == 0 && precision == 0 && !required && !comparison)
         {
-            return "it declares nothing (set Length, Precision/Scale, or Required)";
+            return "it declares nothing (set Length, Precision/Scale, Comparison, or Required)";
         }
 
         return null;
     }
+
+    private static bool IsBytes(ITypeSymbol type) =>
+        type is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte };
 
     private static bool IsTokenCapable(ITypeSymbol declared)
     {

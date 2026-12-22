@@ -1,28 +1,46 @@
 using System;
 using System.ComponentModel;
-using System.Linq;
 using System.Linq.Expressions;
-using System.Reflection;
+using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Query;
 
 /// <summary>
-///     Rewrites the shapes a newer C# compiler gives an expression into the ones every LINQ provider reads, before an
-///     expression is handed to a driver or compiled for client-side evaluation. Under C# 14, <c>array.Contains(x.Member)</c>
-///     binds to <c>MemoryExtensions.Contains</c> over a <c>ReadOnlySpan&lt;T&gt;</c> (through an <c>op_Implicit</c>
-///     conversion), which a driver's translator does not know and an expression compiler cannot always run; it becomes
-///     <c>Enumerable.Contains(array, x.Member)</c>, the shape a <c>List&lt;T&gt;</c> (or an older compiler) gives.
+///     Rewrites a filter into the shape every LINQ provider reads, before an expression is handed to a driver or compiled
+///     for client-side evaluation. An array's <c>Contains</c>, which C# 14 binds to a span no translator knows, becomes
+///     <c>Enumerable.Contains</c>. A predicate's captured values are written in, and a clause they settle decides or goes
+///     away: <c>name == null || x.Name == name</c> is no filter at all when <c>name</c> is null, and the comparison alone
+///     when it is not.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class PredicateNormalizer
 {
-    private static readonly MethodInfo EnumerableContains = typeof(Enumerable).GetMethods()
-        .Single(method => method.Name == nameof(Enumerable.Contains) && method.GetParameters().Length == 2);
-
-    /// <summary>The expression with every span-bound <c>Contains</c> rewritten (the same instance when there is none).</summary>
+    /// <summary>The expression with its predicates settled (the same instance when there is nothing to rewrite).</summary>
     /// <param name="expression">An expression: a predicate, a projection, or a whole query.</param>
     public static TExpression Normalize<TExpression>(TExpression expression) where TExpression : Expression =>
-        (TExpression)new Rewriter().Visit(expression);
+        Normalize(expression, keep: null);
+
+    /// <summary>The expression with its predicates settled (the same instance when there is nothing to rewrite).</summary>
+    /// <param name="expression">An expression: a predicate, a projection, or a whole query.</param>
+    /// <param name="keep">
+    ///     Tells an expression that has no value here although it reads no row: a function only the store runs, which stays
+    ///     as it is written.
+    /// </param>
+    public static TExpression Normalize<TExpression>(TExpression expression, Func<Expression, bool>? keep) where TExpression : Expression =>
+        (TExpression)new Predicates(keep).Visit(((Expression)expression).ReplaceSpans());
+
+    /// <summary>The expression without the clauses that are known (<c>true &amp;&amp; x</c> is <c>x</c>, <c>!false</c> is <c>true</c>).</summary>
+    /// <param name="expression">A predicate's body, its values already written in.</param>
+    public static Expression Settled(Expression expression) => Settle.Instance.Visit(expression);
+
+    /// <summary>
+    ///     Whether an expression calls a method the assembly of <paramref name="driver" /> declares: what a driver's
+    ///     translator reads, and throws anywhere else.
+    /// </summary>
+    /// <param name="expression">An expression.</param>
+    /// <param name="driver">A type of the driver.</param>
+    public static bool IsStoreFunction(Expression expression, Type driver) =>
+        expression is MethodCallExpression call && call.Method.DeclaringType?.Assembly == driver.Assembly;
 
     /// <summary>
     ///     Compiles a residual conjunct (one the store could not express) for client-side evaluation, with the member texts it
@@ -76,38 +94,54 @@ public static class PredicateNormalizer
         };
     }
 
-    private sealed class Rewriter : ExpressionVisitor
+    /// <summary>Settles each predicate of an expression (a lambda that answers a <c>bool</c>); the rest stays as it is.</summary>
+    private sealed class Predicates(Func<Expression, bool>? keep) : ExpressionVisitor
     {
-        protected override Expression VisitMethodCall(MethodCallExpression node)
+        protected override Expression VisitLambda<T>(Expression<T> node) =>
+            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(node.EvaluateValues(keep)) : base.VisitLambda(node);
+    }
+
+    /// <summary>
+    ///     Drops the clauses that are known on either side of an operator. C# runs the left one first, so
+    ///     <c>x.IsLate() || true</c> stays as it is for it; a store has no order, and answers <c>true</c>.
+    /// </summary>
+    private sealed class Settle : ExpressionVisitor
+    {
+        public static readonly Settle Instance = new();
+
+        protected override Expression VisitBinary(BinaryExpression node)
         {
-            var visited = (MethodCallExpression)base.VisitMethodCall(node);
-            if (visited.Method.DeclaringType != typeof(MemoryExtensions) || visited.Method.Name != nameof(MemoryExtensions.Contains)
-                || visited.Arguments.Count is < 2 or > 3
-                || (visited.Arguments.Count == 3 && visited.Arguments[2] is not ConstantExpression { Value: null })
-                || Source(visited.Arguments[0]) is not { } source)
+            var visited = base.VisitBinary(node);
+            if (visited is not BinaryExpression { Method: null } binary || binary.Type != typeof(bool) || binary.Left.Type != typeof(bool))
             {
                 return visited;
             }
 
-            var element = visited.Arguments[1].Type;
-            return Expression.Call(EnumerableContains.MakeGenericMethod(element), source, visited.Arguments[1]);
-        }
-
-        /// <summary>The array (or other sequence) a span argument was converted from, or <c>null</c>.</summary>
-        private static Expression? Source(Expression span)
-        {
-            var converted = span switch
+            bool? neutral = binary.NodeType switch
             {
-                MethodCallExpression { Method.Name: "op_Implicit" or "AsSpan", Arguments: [var argument] } => argument,
-                UnaryExpression { NodeType: ExpressionType.Convert, Method.Name: "op_Implicit" } conversion => conversion.Operand,
+                ExpressionType.AndAlso or ExpressionType.And => true,
+                ExpressionType.OrElse or ExpressionType.Or => false,
                 _ => null,
             };
+            if (neutral is null)
+            {
+                return binary;
+            }
 
-            return converted is not null && converted.Type != span.Type
-                                         && converted.Type.GetInterfaces().Any(type => type.IsGenericType
-                                             && type.GetGenericTypeDefinition() == typeof(System.Collections.Generic.IEnumerable<>))
-                ? converted
-                : null;
+            if (binary.Left is ConstantExpression { Value: bool left })
+            {
+                return left == neutral ? binary.Right : binary.Left;
+            }
+
+            return binary.Right is ConstantExpression { Value: bool right } ? (right == neutral ? binary.Left : binary.Right) : binary;
+        }
+
+        protected override Expression VisitUnary(UnaryExpression node)
+        {
+            var visited = base.VisitUnary(node);
+            return visited is UnaryExpression { NodeType: ExpressionType.Not, Method: null, Operand: ConstantExpression { Value: bool known } }
+                ? Expression.Constant(!known)
+                : visited;
         }
     }
 }

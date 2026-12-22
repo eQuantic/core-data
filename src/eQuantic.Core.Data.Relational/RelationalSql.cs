@@ -67,7 +67,12 @@ internal static class RelationalSql
             if (TryInterpret(lambda.Body, out var whole)
                 && SqlFilterRenderer.TryRender(dialect, configuration, whole, parameters, out var sql, relations))
             {
-                clauses.Add(sql);
+                // A filter that holds for every row filters nothing.
+                if (whole is not ConstantFilter { Value: true })
+                {
+                    clauses.Add(sql);
+                }
+
                 continue;
             }
 

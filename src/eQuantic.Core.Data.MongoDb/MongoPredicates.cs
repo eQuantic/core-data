@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using eQuantic.Core.Data.MongoDb.Repository;
 using eQuantic.Core.Data.Query;
+using eQuantic.Linq.Expressions;
 using MongoDB.Driver;
 
 namespace eQuantic.Core.Data.MongoDb;
@@ -131,7 +132,12 @@ internal static class MongoPredicates
     ///     server would compare the labels' text where C# compares the members' values.
     /// </summary>
     internal static Expression Rewrite(Expression expression) =>
-        EnumOrder.RewriteComparisons(new CaseInsensitiveText().Visit(PredicateNormalizer.Normalize(expression)), MongoModeling.IsLabelEnum);
+        EnumOrder.RewriteComparisons(new CaseInsensitiveText().Visit(PredicateNormalizer.Normalize(expression, IsDriverFunction)),
+            MongoModeling.IsLabelEnum);
+
+    /// <summary>Whether a call is one the driver's translator reads (<c>filter.Inject()</c>, <c>Mql.Constant(…)</c>), which has no value here.</summary>
+    private static bool IsDriverFunction(Expression expression) =>
+        PredicateNormalizer.IsStoreFunction(expression, typeof(MongoDB.Driver.Linq.LinqExtensions));
 
     /// <summary>
     ///     <c>string.Equals(x.Name, v, OrdinalIgnoreCase)</c>, <c>x.Name.Equals/Contains/StartsWith/EndsWith(v, OrdinalIgnoreCase)</c>
@@ -203,7 +209,7 @@ internal static class MongoPredicates
         /// <summary>The regular expression test of a member against a value, or <c>null</c> when they are not a member and a value.</summary>
         private static Expression? Test(Expression member, Expression value, TextMatch match, bool? fold, bool equalityOperator = false)
         {
-            if (!Reads(member) || !Constant<string>(value, out var text))
+            if (!member.ReadsParameter() || !Constant<string>(value, out var text))
             {
                 return null;
             }
@@ -261,19 +267,11 @@ internal static class MongoPredicates
         private static bool IgnoresCase(Expression expression) =>
             Constant<object>(expression, out var value) && value is StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase;
 
-        /// <summary>Whether the expression reads a lambda parameter (a member of the document).</summary>
-        private static bool Reads(Expression expression)
-        {
-            var reads = false;
-            new ParameterSeeker(() => reads = true).Visit(expression);
-            return reads;
-        }
-
         /// <summary>The value of a parameter-free expression.</summary>
         private static bool Constant<T>(Expression expression, out T? value)
         {
             value = default;
-            if (Reads(expression))
+            if (expression.ReadsParameter())
             {
                 return false;
             }
@@ -288,15 +286,6 @@ internal static class MongoPredicates
             }
 
             return evaluated is null && default(T) is null;
-        }
-
-        private sealed class ParameterSeeker(Action found) : ExpressionVisitor
-        {
-            protected override Expression VisitParameter(ParameterExpression node)
-            {
-                found();
-                return node;
-            }
         }
     }
 

@@ -17,7 +17,10 @@ public interface IMigrationHistory
     /// <param name="cancellationToken">The cancellation token.</param>
     Task EnsureCreatedAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Gets the identifiers of the migrations already applied.</summary>
+    /// <summary>
+    /// Gets the identifiers of the migrations already applied: none, when the store has no history yet. Reading creates
+    /// nothing, so an account that may only read can ask what is pending.
+    /// </summary>
     /// <param name="cancellationToken">The cancellation token.</param>
     Task<IReadOnlyCollection<string>> GetAppliedIdsAsync(CancellationToken cancellationToken = default);
 

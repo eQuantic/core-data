@@ -137,6 +137,10 @@ public sealed class MariaDbTests
         await FlushOrderScenarios.AnInsertWaitsForTheDeleteThatFreesItsValue(await NewDatabaseAsync(FlushOrderScenarios.Register));
 
     [Test]
+    public async Task A_filtered_value_is_freed_before_it_is_taken() =>
+        await FlushOrderScenarios.AFilteredValueIsFreedBeforeItIsTaken(await NewDatabaseAsync(FlushOrderScenarios.Register));
+
+    [Test]
     public async Task The_rows_that_reference_a_waiting_insert_wait_with_it() =>
         await FlushOrderScenarios.TheRowsThatReferenceAWaitingInsertWaitWithIt(await NewDatabaseAsync(FlushOrderScenarios.Register));
 
@@ -270,6 +274,70 @@ public sealed class MariaDbTests
     [Test]
     public async Task Evolution_steps_still_apply_on_a_database_created_from_the_older_model() =>
         await ConstraintScenarios.EvolutionStepsStillApplyOnADatabaseCreatedFromTheOlderModel(await NewDatabaseAsync(ConstraintScenarios.Register));
+
+    [Test]
+    public async Task Text_that_differs_by_case_or_accent_is_two_texts() =>
+        await TextAndSizeScenarios.TextThatDiffersByCaseOrAccentIsTwoTexts(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task Text_sorts_as_its_comparison_says() =>
+        await TextAndSizeScenarios.TextSortsAsItsComparisonSays(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task Text_that_only_looks_the_same_is_another_text() =>
+        await TextAndSizeScenarios.TextThatOnlyLooksTheSameIsAnotherText(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task An_upsert_finds_the_text_it_was_given() =>
+        await TextAndSizeScenarios.AnUpsertFindsTheTextItWasGiven(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task A_unique_index_keeps_missing_values_apart() =>
+        await TextAndSizeScenarios.AUniqueIndexKeepsMissingValuesApart(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task Sizes_the_engine_cannot_keep_are_its_unbounded_types() =>
+        await TextAndSizeScenarios.SizesTheEngineCannotKeepAreItsUnboundedTypes(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task The_drift_check_knows_what_the_migrations_create() =>
+        await TextAndSizeScenarios.TheDriftCheckKnowsWhatTheMigrationsCreate(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task A_unique_index_compares_the_rows_its_filter_takes() =>
+        await FilteredIndexScenarios.AUniqueIndexComparesTheRowsItsFilterTakes(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task A_row_that_stops_matching_the_filter_frees_its_key() =>
+        await FilteredIndexScenarios.ARowThatStopsMatchingTheFilterFreesItsKey(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task An_index_is_created_over_the_rows_already_there() =>
+        await FilteredIndexScenarios.AnIndexIsCreatedOverTheRowsAlreadyThere(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task What_holds_the_filter_is_no_column_of_the_model() =>
+        await FilteredIndexScenarios.WhatHoldsTheFilterIsNoColumnOfTheModel(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task A_column_under_the_index_is_restated() =>
+        await FilteredIndexScenarios.AColumnUnderTheIndexIsRestated(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task A_generated_key_comes_back_into_the_row_it_numbered() =>
+        await GeneratedKeyScenarios.EachRowTakesItsOwnKey(await NewDatabaseAsync(GeneratedKeyScenarios.Register));
+
+    [Test]
+    public async Task Keys_generated_at_once_are_not_mixed() =>
+        await GeneratedKeyScenarios.KeysTakenAtOnceAreNotMixed(await NewDatabaseAsync(GeneratedKeyScenarios.Register));
+
+    [Test]
+    public async Task An_empty_database_has_no_applied_migration() =>
+        await TextAndSizeScenarios.AnEmptyDatabaseHasNoAppliedMigration(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
+    public async Task A_resized_column_takes_its_comparison_and_stays_required() =>
+        await TextAndSizeScenarios.AResizedColumnTakesItsComparisonAndStaysRequired(await NewDatabaseAsync(TextAndSizeScenarios.RegisterBefore));
 
     [Test]
     public async Task Two_migration_runners_started_together_apply_each_migration_once() =>
@@ -508,7 +576,7 @@ public sealed class MariaDbTests
     [Test]
     public async Task A_generated_key_is_read_back_with_the_store_generated_members_after_it()
     {
-        // Receipt's table is MariaDB's alone: MySQL cannot read a generated key back, so the shared setup leaves it out.
+        // Receipt's table is MariaDB's alone: MySQL numbers one column per table, so the shared setup leaves it out.
         await _scope!.ServiceProvider.GetRequiredService<IMigrationExecutor>()
             .ApplyAsync([new EnsureCollectionOperation(typeof(Receipt))]);
         var repo = _scope.ServiceProvider.GetRequiredService<IAsyncRepository<Receipt, long>>();

@@ -125,7 +125,7 @@ internal static class TestSchema
         .Enum<Channel>()
         .Entity<RunRecord>(_ => { });
 
-    /// <summary>MariaDB adds what MySQL cannot read back: a generated key beside store-generated members.</summary>
+    /// <summary>MariaDB adds what MySQL has no room for: a generated key beside a member the store numbers too.</summary>
     public static void ConfigureMariaDb(RelationalModelBuilder builder) => Configure(builder
         .Entity<Receipt>(entity => entity
             .Key(x => x.Id, generated: true)

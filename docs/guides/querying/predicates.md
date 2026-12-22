@@ -16,6 +16,39 @@ var acme = await companies.GetFilteredAsync(
     x => x.Name.Equals("ACME CORP", StringComparison.OrdinalIgnoreCase));
 ```
 
+## Optional filters
+
+A clause that reads nothing of the entity is known before the query runs, so it **decides or goes away**
+and never reaches the store. The usual way to write a filter whose parts are optional works on every one:
+
+```csharp
+// name and status are what the caller sent, either may be null:
+var found = await items.GetFilteredAsync(
+    x => (name == null || x.Name == name) && (status == null || x.Status == status));
+```
+
+| `name` | `status` | What the store receives |
+|---|---|---|
+| `"a"` | `null` | the test of `Name` alone |
+| `null` | `null` | no filter: every row the read's scope allows |
+
+The clause that is left out is not evaluated either, as in C#: `ids == null || ids.Contains(x.Id)` is safe
+when `ids` is null.
+
+A filter that is **always false** (`x => ids != null && ids.Contains(x.Id)` with a null `ids`) matches no
+row: a read comes back empty and a set-based write changes nothing. Cassandra answers it without a scan,
+so it needs no opt-in.
+
+A filter that is **always true** is no filter at all, **in a write too**:
+
+```csharp
+// With a null title this deletes every item the repository can see.
+await items.DeleteManyAsync(x => title == null || x.Title == title);
+```
+
+Check the value before a set-based write whose filter is optional. Cassandra alone refuses such a write,
+since its filter has to name a partition.
+
 ## Filters across relations
 
 A filter accepts, over the navigations the model declares (the ones [includes](includes.md) follow):
@@ -150,7 +183,8 @@ holds where both are null, and a test with no member is evaluated as C# evaluate
 `InvariantCultureIgnoreCase` reads as `OrdinalIgnoreCase`. The value's wildcard characters are
 **literal** on every store (`%`, `_`, `[`, a regular expression's metacharacters), escaped where the
 store needs it. A one-argument `Contains`/`StartsWith`/`EndsWith` keeps following the store's
-collation, as equality does.
+collation, as equality does: declare `[Facet(Comparison = …)]` or `CompareText(…)` for the same answer on
+every engine (see [Annotations](../modeling/annotations.md)).
 
 | Store | Mechanism | Cost |
 |---|---|---|

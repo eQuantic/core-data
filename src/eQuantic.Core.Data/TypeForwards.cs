@@ -67,6 +67,7 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(eQuantic.Core.Data.Modeling.EntityAttribute))]
 [assembly: TypeForwardedTo(typeof(eQuantic.Core.Data.Modeling.EntityKeyAttribute))]
 [assembly: TypeForwardedTo(typeof(eQuantic.Core.Data.Modeling.FacetAttribute))]
+[assembly: TypeForwardedTo(typeof(eQuantic.Core.Data.Modeling.TextComparison))]
 [assembly: TypeForwardedTo(typeof(eQuantic.Core.Data.Modeling.PartitionKeyAttribute))]
 [assembly: TypeForwardedTo(typeof(eQuantic.Core.Data.Modeling.PreviousNameAttribute))]
 [assembly: TypeForwardedTo(typeof(eQuantic.Core.Data.Modeling.SearchIndexAttribute))]

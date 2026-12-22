@@ -35,7 +35,8 @@ internal static class SqlUpdateRenderer
             {
                 case SetAssignment set:
                     // A converted member's assigned value binds as its stored form.
-                    fragments.Add($"{column} = {Bind(configuration.ColumnFor(assignment.Name)?.Store(set.Value) ?? set.Value)}");
+                    var target = configuration.ColumnFor(assignment.Name)!;
+                    fragments.Add($"{column} = {Bind(dialect.Written(target, target.Store(set.Value)))}");
                     break;
                 case IncrementAssignment increment:
                     fragments.Add($"{column} = {current} + {Bind(increment.Delta)}");

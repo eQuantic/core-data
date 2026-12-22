@@ -47,6 +47,18 @@ public enum LogicalOperator
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public abstract class QueryFilter;
 
+/// <summary>
+///     A filter that is known before any row is read: it holds for every row, or for none. A clause of one that is known
+///     decides or goes away, so it stands for the whole filter and never sits under a <see cref="LogicalFilter" />.
+/// </summary>
+/// <param name="value">Whether every row matches.</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+public sealed class ConstantFilter(bool value) : QueryFilter
+{
+    /// <summary>Whether every row matches (none does otherwise).</summary>
+    public bool Value { get; } = value;
+}
+
 /// <summary>A member compared to a constant: <c>member op value</c>.</summary>
 /// <param name="member">The member path (e.g. <c>Total</c> or <c>Customer.Name</c>).</param>
 /// <param name="op">The comparison operator.</param>

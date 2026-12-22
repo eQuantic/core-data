@@ -50,7 +50,7 @@ public sealed class WikiReply : IEntity<Guid>
     public void SetKey(Guid key) => Id = key;
 }
 
-/// <summary>An invitation: one open per address, where the engine has filtered indexes.</summary>
+/// <summary>An invitation: one open per address.</summary>
 public sealed class Invite : IEntity<Guid>
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -87,19 +87,13 @@ internal static class FlushOrderScenarios
 
     private static async Task CreateAsync(IServiceScope scope)
     {
-        var filtered = Dialect(scope).System is "postgresql" or "mssql";
         var builder = new MigrationBuilder();
         builder.For<WikiPage>(page => page.EnsureCollection().Index(x => x.Slug, options => options.Unique().Named("ux_wiki_pages_slug")));
         builder.For<WikiNote>(note => note.EnsureCollection());
         builder.For<WikiReply>(reply => reply.EnsureCollection());
-        builder.For<Invite>(invite =>
-        {
-            invite.EnsureCollection();
-            if (filtered)
-            {
-                invite.Index(x => x.Address, options => options.Unique().Named("ux_invites_open").Filtered(x => x.Open == true));
-            }
-        });
+        builder.For<Invite>(invite => invite
+            .EnsureCollection()
+            .Index(x => x.Address, options => options.Unique().Named("ux_invites_open").Filtered(x => x.Open == true)));
         await scope.ServiceProvider.GetRequiredService<IMigrationExecutor>().ApplyAsync(builder.Operations);
 
         // The foreign keys the model says nothing of.

@@ -4,6 +4,7 @@ using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Core.Data.Repository.Read;
+using eQuantic.Linq.Expressions;
 using eQuantic.Linq.Specification;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
@@ -669,18 +670,9 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         carried = MongoStages.Append(carried, [new BsonDocument("$unset", new BsonArray(fields.Select(field => "e." + field)))]);
 
         var carrier = Expression.Parameter(typeof(MongoRelationCounts<TEntity>), "carrier");
-        var body = new Substitution(new Dictionary<ParameterExpression, Expression>
-        {
-            [counted.Projection.Parameters[0]] = Expression.Property(carrier, nameof(MongoRelationCounts<TEntity>.Entity)),
-            [counted.Projection.Parameters[1]] = Expression.Property(carrier, nameof(MongoRelationCounts<TEntity>.Counts)),
-        }).Visit(counted.Projection.Body);
+        var body = counted.Projection.Inline(Expression.Property(carrier, nameof(MongoRelationCounts<TEntity>.Entity)),
+            Expression.Property(carrier, nameof(MongoRelationCounts<TEntity>.Counts)));
         return carried.Select(Expression.Lambda<Func<MongoRelationCounts<TEntity>, TResult>>(body, carrier));
-    }
-
-    private sealed class Substitution(Dictionary<ParameterExpression, Expression> map) : System.Linq.Expressions.ExpressionVisitor
-    {
-        protected override Expression VisitParameter(ParameterExpression node) =>
-            map.TryGetValue(node, out var replacement) ? replacement : node;
     }
 
     private IQueryable<TEntity> Shaped(QueryOptions<TEntity>? options, Func<IQueryable<TEntity>, IQueryable<TEntity>>? extra,

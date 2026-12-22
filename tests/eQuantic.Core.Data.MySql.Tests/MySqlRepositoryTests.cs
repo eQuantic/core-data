@@ -44,17 +44,6 @@ public sealed class MySqlRepositoryTests : MySqlIntegrationTest
     }
 
     [Test]
-    public async Task Generated_key_backfill_is_rejected_with_guidance()
-    {
-        using var db = await NewSchemaAsync();
-        var repo = db.Resolve<IAsyncRepository<Ticket, long>>();
-
-        await repo.AddAsync(new Ticket { Label = "one" });
-        Assert.That(async () => await Uow(db).CommitAsync(),
-            Throws.TypeOf<NotSupportedException>().With.Message.Contains("client-generated"));
-    }
-
-    [Test]
     public async Task The_flush_is_atomic()
     {
         using var db = await NewSchemaAsync();

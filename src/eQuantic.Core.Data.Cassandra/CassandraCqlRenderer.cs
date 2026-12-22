@@ -77,10 +77,18 @@ internal static class CassandraCqlRenderer
             configuration.PartitionKeys.Any(key => CassandraEntityConfiguration.Same(key, configuration.ColumnFor(comparison.Member))),
         InFilter inFilter =>
             configuration.PartitionKeys.Any(key => CassandraEntityConfiguration.Same(key, configuration.ColumnFor(inFilter.Member))),
+        ConstantFilter known => !known.Value,
         LogicalFilter { Operator: LogicalOperator.And } and =>
             and.Operands.Any(operand => PinsPartition(configuration, operand)),
         _ => false,
     };
+
+    /// <summary>
+    ///     The restriction no row meets: the partition key among no values. CQL has no constant in a <c>WHERE</c>, and answers
+    ///     this one without reading a partition. It stands alone, since a column takes one restriction.
+    /// </summary>
+    public static string Nothing(CassandraEntityConfiguration configuration) =>
+        string.Join(" AND ", configuration.PartitionKeys.Select(key => $"{key} IN ()"));
 
     private static void Conjunction(QueryFilter filter, CassandraEntityConfiguration configuration,
         List<string> clauses, List<object?> values, ref bool requiresFiltering)
@@ -99,6 +107,11 @@ internal static class CassandraCqlRenderer
                     "Cassandra CQL has no OR across different columns in a WHERE; model the access pattern with the partition key.");
             case LogicalFilter { Operator: LogicalOperator.Not }:
                 throw new NotSupportedException("Cassandra CQL has no NOT in a WHERE.");
+            case ConstantFilter { Value: true }:
+                return;
+            case ConstantFilter:
+                clauses.Add(Nothing(configuration));
+                return;
             case ComparisonFilter comparison:
                 clauses.Add(Comparison(comparison, Column(configuration, comparison.Member), configuration, values, ref requiresFiltering));
                 return;

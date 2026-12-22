@@ -4,6 +4,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using eQuantic.Core.Domain.Entities;
+using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Repository;
 
@@ -232,7 +233,7 @@ public static class EntityLifecycle
         }
 
         var parameter = first.Parameters[0];
-        var body = Expression.AndAlso(first.Body, new ParameterReplacer(second.Parameters[0], parameter).Visit(second.Body));
+        var body = Expression.AndAlso(first.Body, second.Inline(parameter));
         return Expression.Lambda(first.Type, body, parameter);
     }
 
@@ -290,10 +291,5 @@ public static class EntityLifecycle
         }
 
         return (target, value);
-    }
-
-    private sealed class ParameterReplacer(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
-    {
-        protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : node;
     }
 }

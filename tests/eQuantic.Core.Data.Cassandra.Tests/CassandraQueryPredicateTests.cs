@@ -55,6 +55,8 @@ public sealed class RelRun : IEntity<Guid>
 
     public string Status { get; set; } = "";
 
+    public bool Failed() => Status == "failed";
+
     public Guid GetKey() => Id;
 
     public void SetKey(Guid key) => Id = key;
@@ -334,6 +336,74 @@ public sealed class CassandraQueryPredicateTests : CassandraIntegrationTest
         Assert.That(await Repo<RelItem>(scope).CountAsync(new QueryOptions<RelItem>()
                 .Where(x => x.Space == space && x.Mentions!.Any(m => m.UserId == user))),
             Is.EqualTo(2L), "resolved to IN on the clustering key within the space: native, no opt-in");
+    }
+
+    [Test]
+    public async Task A_clause_that_is_already_known_decides()
+    {
+        var (space, _) = await SeedItemsAsync();
+
+        string[] all = ["A", "B", "C"];
+        string? title = null;
+        string? status = null;
+        RelItem? wanted = null;
+        var everyone = true;
+
+        Assert.That(await Titles(space, x => title == null || x.Title == title), Is.EqualTo(all), "an optional filter left out");
+        Assert.That(await Titles(space, x => wanted == null || x.Title == wanted.Title), Is.EqualTo(all), "what would not run is not evaluated");
+        Assert.That(await Titles(space, x => everyone || x.Runs!.Any(r => r.Status == "failed")), Is.EqualTo(all));
+        Assert.That(await Titles(space, x => x.Runs!.Any(r => r.Status == "failed") || everyone), Is.EqualTo(all), "on either side");
+        Assert.That(await Titles(space, x => x.Runs!.Any(r => status == null || r.Status == status)), Is.EqualTo(new[] { "A" }), "inside a relation");
+        Assert.That(await Titles(space, x => x.Title == "B" || !everyone), Is.EqualTo(new[] { "B" }));
+        Assert.That(await Titles(space, x => x.Title == "B" && !everyone), Is.Empty);
+        Assert.That(await Titles(space, x => !(everyone && x.Title == "B")), Is.EqualTo(new[] { "A", "C" }));
+        Assert.That(await Titles(space, x => true), Is.EqualTo(all));
+        Assert.That(await Titles(space, x => false), Is.Empty);
+
+        title = "B";
+        wanted = new RelItem { Title = "A" };
+        Assert.That(await Titles(space, x => title == null || x.Title == title), Is.EqualTo(new[] { "B" }), "an optional filter given");
+        Assert.That(await Titles(space, x => wanted == null || x.Title == wanted.Title), Is.EqualTo(new[] { "A" }));
+        Assert.That(await Titles(space, x => title != null && x.Title != title && (wanted == null || x.Title != wanted.Title)), Is.EqualTo(new[] { "C" }));
+
+        using (var scope = NewScope())
+        {
+            var repo = Repo<RelItem>(scope);
+            Assert.That(await repo.CountAsync(new QueryOptions<RelItem>().Where(x => false)), Is.EqualTo(0L), "nothing is scanned, so nothing is opted into");
+            Assert.That(await repo.GetFilteredAsync(x => x.Title == "B" && !everyone), Is.Empty);
+            Assert.That(await repo.GetAllAsync(new QueryOptions<RelItem>().Where(x => x.Space == space && !everyone).OrderBy(x => x.Id)), Is.Empty);
+            title = null;
+            Assert.That((await repo.GetFilteredAsync(x => x.Space == space && (title == null || x.Title == title))).Count(), Is.EqualTo(3),
+                "what is left is the partition alone: native, no opt-in");
+
+            Assert.That(await repo.UpdateManyAsync(x => !everyone, x => new RelItem { Title = "gone" }), Is.EqualTo(0L));
+            Assert.That(await repo.UpdateManyAsync(x => x.Space == space && x.Title == "B" && !everyone, x => new RelItem { Title = "gone" }), Is.EqualTo(0L));
+            Assert.That(await ((IReturningUpdateRepository<RelItem, Guid>)repo).UpdateAndGetAsync(x => x.Space == space && !everyone,
+                x => new RelItem { Title = "gone" }), Is.Empty);
+            Assert.That(await repo.DeleteManyAsync(x => false), Is.EqualTo(0L), "never everything");
+            Assert.ThrowsAsync<NotSupportedException>(() => repo.DeleteManyAsync(x => everyone), "a write names its partition, as any other");
+        }
+
+        Assert.That(await Titles(space, x => true), Is.EqualTo(all));
+        title = "B";
+        using (var scope = NewScope())
+        {
+            Assert.That(await Repo<RelItem>(scope).DeleteManyAsync(x => x.Space == space && (title == null || x.Title == title)), Is.EqualTo(1L));
+            title = null;
+            Assert.That(await Repo<RelItem>(scope).UpdateManyAsync(x => x.Space == space && (title == null || x.Title == title),
+                x => new RelItem { Title = "kept" }), Is.EqualTo(2L));
+        }
+
+        Assert.That(await Titles(space, x => true), Is.EqualTo(new[] { "kept", "kept" }));
+    }
+
+    [Test]
+    public async Task A_condition_that_hands_the_related_row_to_a_method_of_its_own_reads_it_whole()
+    {
+        var (space, _) = await SeedItemsAsync();
+
+        Assert.That(await Titles(space, x => x.Runs!.Any(r => r.Failed())), Is.EqualTo(new[] { "A" }), "the method reads the run's status");
+        Assert.That(await Titles(space, x => x.Runs!.All(r => !r.Failed())), Is.EqualTo(new[] { "B", "C" }));
     }
 
     [Test]

@@ -250,10 +250,10 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
     {
         var parameters = new List<object?>();
         var insertColumns = InsertColumns();
-        var insertValues = insertColumns.Select(column => Bind(parameters, column.Read(entity))).ToList();
+        var insertValues = insertColumns.Select(column => Bind(parameters, _dialect.Written(column, column.Read(entity)))).ToList();
         var targetValues = target.Select(column => insertColumns.Contains(column)
             ? insertValues[insertColumns.IndexOf(column)]
-            : Bind(parameters, column.Read(entity))).ToList();
+            : Bind(parameters, _dialect.Written(column, column.Read(entity)))).ToList();
 
         // A generated key the upsert targets is written by the insert only where the statement finds the target by what
         // the insert writes (PostgreSQL's ON CONFLICT): the entity's key when a row holds it, the store's number otherwise.
@@ -267,7 +267,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
 
         var existingRow = _dialect.UpsertExistingRow(Table);
         var assignments = UpdateAssignments(entity, target, update, parameters, existingRow,
-            column => insertColumns.Contains(column) ? insertValues[insertColumns.IndexOf(column)] : Bind(parameters, column.Read(entity)));
+            column => insertColumns.Contains(column) ? insertValues[insertColumns.IndexOf(column)] : Bind(parameters, _dialect.Written(column, column.Read(entity))));
         if (assignments.Count == 0)
         {
             // Nothing to write beyond what identifies the row: the update still happens, so the row comes back.
@@ -292,7 +292,8 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         Expression<Func<TEntity, TEntity>>? update, Expression<Func<TEntity, bool>>? conflictFilter,
         CancellationToken cancellationToken)
     {
-        if (_configuration.KeyIsGenerated && target.SequenceEqual(_configuration.Keys) && !ReturnsInsertedRows)
+        if (_configuration.KeyIsGenerated && target.SequenceEqual(_configuration.Keys) && !ReturnsInsertedRows
+            && _dialect.LastGeneratedKeySql is null)
         {
             throw new NotSupportedException(
                 $"{_dialect.System} cannot hand back a key it generates, and an upsert on one inserts a row the store numbers " +
@@ -369,7 +370,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
 
         var updateParameters = new List<object?>();
         var assignments = UpdateAssignments(entity, target, update, updateParameters, existingRow: null,
-            column => Bind(updateParameters, column.Read(entity)));
+            column => Bind(updateParameters, _dialect.Written(column, column.Read(entity))));
         if (assignments.Count == 0)
         {
             // Nothing to write: the row read under the lock is the row as stored.
@@ -545,7 +546,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         var parameters = new List<object?>();
         var columns = InsertColumns();
         var columnList = string.Join(", ", columns.Select(column => _dialect.Quote(column.Name)));
-        var values = string.Join(", ", columns.Select(column => Bind(parameters, column.Read(entity))));
+        var values = string.Join(", ", columns.Select(column => Bind(parameters, _dialect.Written(column, column.Read(entity)))));
         if (ReturnsInsertedRows)
         {
             return await SingleAsync(_dialect.InsertSql(Table, columnList, values,
@@ -555,9 +556,11 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         await ExecuteAsync(_dialect.InsertSql(Table, columnList, values, (string?)null), parameters, cancellationToken).ConfigureAwait(false);
 
         var insertedParameters = new List<object?>();
-        var insertedWhere = _configuration.KeyIsGenerated
-            ? TargetWhere(entity, target, conflictFilter, insertedParameters)
-            : TargetWhere(entity, _configuration.Keys, null, insertedParameters);
+        var insertedWhere = !_configuration.KeyIsGenerated
+            ? TargetWhere(entity, _configuration.Keys, null, insertedParameters)
+            : _dialect.LastGeneratedKeySql is { } generated
+                ? $"{_dialect.Quote(_configuration.Key.Name)} = {generated}"
+                : TargetWhere(entity, target, conflictFilter, insertedParameters);
         var inserted = await ReadAsync($"SELECT {ColumnList} FROM {Table} WHERE {insertedWhere}",
             insertedParameters, cancellationToken).ConfigureAwait(false);
         return inserted[0];
@@ -675,7 +678,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
             foreach (var chunk in entities.Chunk(rowsPerStatement))
             {
                 var parameters = new List<object?>();
-                var rows = chunk.Select(entity => "(" + string.Join(", ", columns.Select(column => Bind(parameters, column.Read(entity)))) + ")")
+                var rows = chunk.Select(entity => "(" + string.Join(", ", columns.Select(column => Bind(parameters, _dialect.Written(column, column.Read(entity))))) + ")")
                     .ToList();
                 if (!skipDuplicates)
                 {
@@ -708,7 +711,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         foreach (var entity in entities)
         {
             var parameters = new List<object?>();
-            var values = string.Join(", ", columns.Select(column => Bind(parameters, column.Read(entity))));
+            var values = string.Join(", ", columns.Select(column => Bind(parameters, _dialect.Written(column, column.Read(entity)))));
             try
             {
                 inserted += await ExecuteAsync($"INSERT INTO {Table} ({columnList}) VALUES ({values})", parameters,

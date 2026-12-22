@@ -3,6 +3,8 @@ using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Core.Data.Repository.Read;
 using eQuantic.Core.Data.Repository.Write;
 using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Driver;
+using MongoDB.Driver.Linq;
 
 namespace eQuantic.Core.Data.MongoDb.Tests;
 
@@ -248,6 +250,70 @@ public sealed class MongoQueryPredicateTests : MongoIntegrationTest
             Is.EqualTo(2L));
         Assert.That(((IRepository<RelItem, string>)Repo<RelItem>(scope)).GetFiltered(x => x.Mentions!.Any(m => m.UserId == user && m.DeletedAt == null))
             .Select(x => x.Title), Is.EqualTo(new[] { "A" }), "the synchronous read resolves the keys too");
+    }
+
+    [Test]
+    public async Task A_clause_that_is_already_known_decides()
+    {
+        await SeedItemsAsync();
+
+        string[] all = ["A", "B", "C"];
+        string? title = null;
+        string? status = null;
+        RelItem? wanted = null;
+        var everyone = true;
+
+        Assert.That(await Titles(x => title == null || x.Title == title), Is.EqualTo(all), "an optional filter left out");
+        Assert.That(await Titles(x => wanted == null || x.Title == wanted.Title), Is.EqualTo(all), "what would not run is not evaluated");
+        Assert.That(await Titles(x => everyone || x.Runs!.Any(r => r.Status == "failed")), Is.EqualTo(all));
+        Assert.That(await Titles(x => x.Runs!.Any(r => r.Status == "failed") || everyone), Is.EqualTo(all), "on either side");
+        Assert.That(await Titles(x => x.Runs!.Any(r => status == null || r.Status == status)), Is.EqualTo(new[] { "A" }), "inside a relation");
+        Assert.That(await Titles(x => x.Title == "B" || !everyone), Is.EqualTo(new[] { "B" }));
+        Assert.That(await Titles(x => x.Title == "B" && !everyone), Is.Empty);
+        Assert.That(await Titles(x => !(everyone && x.Title == "B")), Is.EqualTo(new[] { "A", "C" }));
+        Assert.That(await Titles(x => true), Is.EqualTo(all));
+        Assert.That(await Titles(x => false), Is.Empty);
+
+        title = "B";
+        wanted = new RelItem { Title = "A" };
+        Assert.That(await Titles(x => title == null || x.Title == title), Is.EqualTo(new[] { "B" }), "an optional filter given");
+        Assert.That(await Titles(x => wanted == null || x.Title == wanted.Title), Is.EqualTo(new[] { "A" }));
+        Assert.That(await Titles(x => title != null && x.Title != title && (wanted == null || x.Title != wanted.Title)), Is.EqualTo(new[] { "C" }));
+
+        using (var scope = NewScope())
+        {
+            var repo = Repo<RelItem>(scope);
+            Assert.That(await repo.CountAsync(new QueryOptions<RelItem>().Where(x => false)), Is.EqualTo(0L));
+            Assert.That(await repo.CountAsync(new QueryOptions<RelItem>().Where(x => everyone || x.Title == title)), Is.EqualTo(3L));
+            Assert.That(await repo.GetAllAsync(new QueryOptions<RelItem>().Where(x => !everyone).OrderBy(x => x.Title)), Is.Empty);
+            Assert.That(((IRepository<RelItem, string>)repo).GetFiltered(x => wanted == null || x.Title == wanted.Title).Select(x => x.Title),
+                Is.EqualTo(new[] { "A" }), "the synchronous read too");
+
+            Assert.That(await repo.UpdateManyAsync(x => !everyone, x => new RelItem { Title = "gone" }), Is.EqualTo(0L));
+            Assert.That(await repo.DeleteManyAsync(x => false), Is.EqualTo(0L), "never everything");
+        }
+
+        Assert.That(await Titles(x => true), Is.EqualTo(all));
+        using (var scope = NewScope())
+        {
+            Assert.That(await Repo<RelItem>(scope).DeleteManyAsync(x => title == null || x.Title == title), Is.EqualTo(1L));
+            title = null;
+            Assert.That(await Repo<RelItem>(scope).UpdateManyAsync(x => title == null || x.Title == title, x => new RelItem { Title = "kept" }),
+                Is.EqualTo(2L));
+        }
+
+        Assert.That(await Titles(x => true), Is.EqualTo(new[] { "kept", "kept" }));
+    }
+
+    [Test]
+    public async Task What_only_the_driver_reads_stays_as_it_is_written()
+    {
+        await SeedItemsAsync();
+        string? title = null;
+        var native = Builders<RelItem>.Filter.In(x => x.Title, ["A", "B"]);
+
+        Assert.That(await Titles(x => native.Inject()), Is.EqualTo(new[] { "A", "B" }));
+        Assert.That(await Titles(x => (title == null || x.Title == title) && native.Inject() && x.Title != "A"), Is.EqualTo(new[] { "B" }));
     }
 
     [Test]

@@ -308,6 +308,62 @@ internal static class QueryPredicateScenarios
             Is.EqualTo(2L));
     }
 
+    /// <summary>
+    ///     Scenario "A clause that is already known decides": one that is true filters nothing, one that is false matches no
+    ///     row, on either side of an operator, inside a relation and in set-based writes.
+    /// </summary>
+    public static async Task KnownClausesDecide(Func<IServiceScope> newScope)
+    {
+        await SeedItemsAsync(newScope);
+
+        string[] all = ["A", "B", "C"];
+        string? title = null;
+        string? status = null;
+        RelItem? wanted = null;
+        var everyone = true;
+
+        Assert.That(await Titles(newScope, x => title == null || x.Title == title), Is.EqualTo(all), "an optional filter left out");
+        Assert.That(await Titles(newScope, x => wanted == null || x.Title == wanted.Title), Is.EqualTo(all), "what would not run is not evaluated");
+        Assert.That(await Titles(newScope, x => everyone || x.Runs!.Any(r => r.Status == "failed")), Is.EqualTo(all));
+        Assert.That(await Titles(newScope, x => x.Runs!.Any(r => r.Status == "failed") || everyone), Is.EqualTo(all), "on either side");
+        Assert.That(await Titles(newScope, x => x.Runs!.Any(r => status == null || r.Status == status)), Is.EqualTo(new[] { "A" }), "inside a relation");
+        Assert.That(await Titles(newScope, x => x.Title == "B" || !everyone), Is.EqualTo(new[] { "B" }));
+        Assert.That(await Titles(newScope, x => x.Title == "B" && !everyone), Is.Empty);
+        Assert.That(await Titles(newScope, x => !(everyone && x.Title == "B")), Is.EqualTo(new[] { "A", "C" }));
+        Assert.That(await Titles(newScope, x => true), Is.EqualTo(all));
+        Assert.That(await Titles(newScope, x => false), Is.Empty);
+
+        title = "B";
+        wanted = new RelItem { Title = "A" };
+        Assert.That(await Titles(newScope, x => title == null || x.Title == title), Is.EqualTo(new[] { "B" }), "an optional filter given");
+        Assert.That(await Titles(newScope, x => wanted == null || x.Title == wanted.Title), Is.EqualTo(new[] { "A" }));
+        Assert.That(await Titles(newScope, x => title != null && x.Title != title && (wanted == null || x.Title != wanted.Title)), Is.EqualTo(new[] { "C" }));
+
+        using (var scope = newScope())
+        {
+            var repo = Repo<RelItem>(scope);
+            Assert.That(await repo.CountAsync(new QueryOptions<RelItem>().Where(x => false)), Is.EqualTo(0L));
+            Assert.That(await repo.CountAsync(new QueryOptions<RelItem>().Where(x => everyone || x.Title == title)), Is.EqualTo(3L));
+            Assert.That((await repo.GetAllAsync(new QueryOptions<RelItem>().Where(x => !everyone).OrderBy(x => x.Title))), Is.Empty);
+            Assert.That(((IExplainableRepository<RelItem>)repo).Explain(new QueryOptions<RelItem>().Where(x => everyone || x.Title == title)).Statement,
+                Does.Not.Contain("WHERE"), "a filter that filters nothing is not written");
+
+            Assert.That(await repo.UpdateManyAsync(x => !everyone, x => new RelItem { Title = "gone" }), Is.EqualTo(0L));
+            Assert.That(await repo.DeleteManyAsync(x => false), Is.EqualTo(0L), "never everything");
+        }
+
+        Assert.That(await Titles(newScope, x => true), Is.EqualTo(all));
+        using (var scope = newScope())
+        {
+            Assert.That(await Repo<RelItem>(scope).DeleteManyAsync(x => title == null || x.Title == title), Is.EqualTo(1L));
+            title = null;
+            Assert.That(await Repo<RelItem>(scope).UpdateManyAsync(x => title == null || x.Title == title, x => new RelItem { Title = "kept" }),
+                Is.EqualTo(2L));
+        }
+
+        Assert.That(await Titles(newScope, x => true), Is.EqualTo(new[] { "kept", "kept" }));
+    }
+
     /// <summary>Scenario "A reference's member in a set-based delete": only workspace w's artifacts go, and the count says so.</summary>
     public static async Task ReferenceMemberInSetBasedDelete(Func<IServiceScope> newScope)
     {
