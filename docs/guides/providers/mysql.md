@@ -15,8 +15,8 @@ truth lives.
 ## Capabilities
 
 - Atomic batched commit in a transaction, identity readback. MySQL numbers one column per table
-  (`AUTO_INCREMENT`), so a generated key beside a member the store numbers too is refused when the model is
-  built; MariaDB numbers the member with a sequence object of its own.
+  (`AUTO_INCREMENT`), so a second one, or one beside a generated key, is refused when the model is built;
+  MariaDB numbers the member with a sequence object of its own.
 - Named locks through `GET_LOCK`, a **session** lock no transaction releases: inside a transaction the
   engine releases it right after the commit or rollback, outside one on dispose. Lock names are
   **server-wide**, and MySQL rounds its wait to whole seconds (MariaDB does not) — see

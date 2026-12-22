@@ -22,8 +22,9 @@ public sealed class DuckDbDialect : SqlDialect
 Register it the way the shipped providers do (their `Extensions/` folders are the template): a
 `*Database` extension building the `RelationalModelBuilder` with your dialect, plus the shared
 `AddRelationalRepositories`/`AddRelationalMigrations` wiring. The MariaDB dialect inside the MySql
-package is a complete worked example of "same engine, different truths" — it overrides generated-key
-retrieval and nothing else.
+package is a complete worked example of "same engine, different truths" — it overrides only what
+MariaDB does its own way: how a generated key comes back, how a member is numbered, the names of its
+collations, and what holds a unique index's filter.
 
 **The dialect contract is honesty**: for a structure your engine lacks and cannot hold another way (GIN),
 throw `NotSupportedException` with guidance — the base class shows the message style. Never emit

@@ -98,4 +98,22 @@ public sealed class MySqlNativeTypesTests : MySqlIntegrationTest
                     .Generated(x => x.Number))),
             Throws.TypeOf<NotSupportedException>().With.Message.Contains("numbers one column per table"));
     }
+    [Test]
+    public void Two_numbered_members_are_refused_at_model_build()
+    {
+        Assert.That(() => new Microsoft.Extensions.DependencyInjection.ServiceCollection().AddMySqlDatabase(
+                "Server=unused", model => model.Entity<TwoNumbers>(entity => entity
+                    .Generated(x => x.First)
+                    .Generated(x => x.Second))),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contains("numbers one column per table"));
+    }
+
+    private sealed class TwoNumbers
+    {
+        public Guid Id { get; set; }
+
+        public long First { get; set; }
+
+        public long Second { get; set; }
+    }
 }
