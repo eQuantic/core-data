@@ -62,8 +62,7 @@ What an upsert promises, everywhere:
 - **On a key the store generates**, the target is the row holding the entity's key; when no row
   holds it, the upsert inserts a row the store numbers, as an insert of a new entity does — the
   entity's key is never written into a new row, where it could later collide with a number the store
-  hands out. MySQL, which cannot hand back a key it generates, refuses an upsert on one
-  (`NotSupportedException`) before writing anything; MariaDB hands it back with `RETURNING`.
+  hands out.
 
 | Store | Mechanism | Guarantee |
 |---|---|---|

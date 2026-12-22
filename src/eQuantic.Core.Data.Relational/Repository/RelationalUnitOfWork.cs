@@ -799,9 +799,11 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
                 var names = string.Join(", ", columns.Select(column => Dialect.Quote(column.Name)));
                 var values = string.Join(", ", columns.Select(column => Bind(Dialect.Written(column, column.Read(write.Entity)))));
                 // A dialect without RETURNING reads the row back by its key, in the same batch.
-                var keyPredicate = readBack.Count > 0 && Dialect.ReadsBackByKey && !configuration.KeyIsGenerated
-                    ? string.Join(" AND ", configuration.Keys.Select(part => $"{Dialect.Quote(part.Name)} = {Bind(part.Read(write.Entity))}"))
-                    : null;
+                var keyPredicate = readBack.Count == 0 || !Dialect.ReadsBackByKey
+                    ? null
+                    : !configuration.KeyIsGenerated
+                        ? string.Join(" AND ", configuration.Keys.Select(part => $"{Dialect.Quote(part.Name)} = {Bind(part.Read(write.Entity))}"))
+                        : Dialect.LastGeneratedKeySql is { } generated ? $"{Dialect.Quote(key.Name)} = {generated}" : null;
                 command.CommandText = Dialect.InsertSql(Dialect.Quote(configuration.TableName), names, values,
                     readBack.Select(column => Dialect.Quote(column.Name)).ToList(), keyPredicate);
                 returning = readBack.Count > 0;

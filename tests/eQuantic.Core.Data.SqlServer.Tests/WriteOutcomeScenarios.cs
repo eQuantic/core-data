@@ -669,16 +669,6 @@ internal static class WriteOutcomeScenarios
             "the upsert of the stored key updated its row instead of inserting another");
     }
 
-    /// <summary>A store that cannot hand back a key it generates refuses an upsert on one, before writing anything.</summary>
-    public static async Task UpsertOnGeneratedKeyIsRefused(Func<IServiceScope> newScope)
-    {
-        using var scope = newScope();
-        var board = "board-" + Guid.NewGuid().ToString("N");
-        Assert.ThrowsAsync<NotSupportedException>(() =>
-            Resolve<IUpsertRepository<Sprint, int>>(scope).UpsertAsync(new Sprint { Id = 1, Board = board, Goal = "first" }));
-        Assert.That(await Resolve<IAsyncRepository<Sprint, int>>(scope).GetFilteredAsync(x => x.Board == board), Is.Empty);
-    }
-
     /// <summary>
     ///     Twenty-five upserts of one runner through one unit of work, past the executions after which the driver prepares the
     ///     statement and the store may plan it once for any value: each upsert after the first updates the active runner,

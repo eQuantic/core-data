@@ -8,13 +8,15 @@ truth lives.
 | Concern | MySQL dialect | MariaDB dialect |
 |---|---|---|
 | Registration | `AddMySqlDatabase(…)` | `AddMariaDbDatabase(…)` |
-| Generated keys | `LAST_INSERT_ID`-based readback | **`INSERT … RETURNING`** (native) |
+| Generated keys | read back with `LAST_INSERT_ID()`, in the insert's own batch | **`INSERT … RETURNING`** (native) |
 | Filtered unique index | an expression after the key (MySQL 8.0.13 or later) | a virtual, invisible generated column after the key |
 | Everything else | identical — both run the shared relational engine over MySqlConnector | identical |
 
 ## Capabilities
 
-- Atomic batched commit in a transaction, identity readback.
+- Atomic batched commit in a transaction, identity readback. MySQL numbers one column per table
+  (`AUTO_INCREMENT`), so a generated key beside a member the store numbers too is refused when the model is
+  built; MariaDB numbers the member with a sequence object of its own.
 - Named locks through `GET_LOCK`, a **session** lock no transaction releases: inside a transaction the
   engine releases it right after the commit or rollback, outside one on dispose. Lock names are
   **server-wide**, and MySQL rounds its wait to whole seconds (MariaDB does not) — see
@@ -64,8 +66,7 @@ without a row lock, updates the row it finds under `SELECT … FOR UPDATE`, or i
 insert of the target won (error 1062, which rolls back that statement alone) it updates the row that
 won. The wait for the lock is the session's `innodb_lock_wait_timeout`, then `TimeoutException`. Outside
 an explicit transaction it also runs again when InnoDB picks it as a deadlock victim (1213) against a
-writer that is not an upsert. An upsert on a key the store generates takes no lock; it is refused
-on MySQL, which cannot hand that key back, and runs on MariaDB, with `RETURNING`. `InsertManyAsync(…, skipDuplicates: true)` inserts row by row in one
+writer that is not an upsert. An upsert on a key the store generates takes no lock. `InsertManyAsync(…, skipDuplicates: true)` inserts row by row in one
 transaction, discarding only error 1062; `UpdateAndGetAsync` locks the matching rows, updates them and
 reads them back in one transaction (neither engine has `RETURNING` for an `UPDATE`). The data source
 always reports the rows a statement **found** (`UseAffectedRows=false`, whatever the connection string

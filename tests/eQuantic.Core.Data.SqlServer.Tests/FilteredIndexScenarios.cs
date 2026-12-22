@@ -195,7 +195,7 @@ internal static class FilteredIndexScenarios
             Throws.InstanceOf<System.Data.Common.DbException>());
     }
 
-    /// <summary>What an engine keeps to hold the filter is its own: no read, write, change of a column or drift check meets it.</summary>
+    /// <summary>What an engine keeps to hold the filter is its own: no read, write or drift check meets it.</summary>
     public static async Task WhatHoldsTheFilterIsNoColumnOfTheModel(Func<IServiceScope> newScope)
     {
         var permit = new Permit { Address = "a", Token = "t", Number = "7", Kind = "it's", State = PermitState.Issued, Amount = 2 };
@@ -207,7 +207,6 @@ internal static class FilteredIndexScenarios
         await AddAsync(newScope, permit);
         using (var scope = newScope())
         {
-            await ApplyAsync(scope, change => change.ResizeField(x => x.Number));
             var source = scope.ServiceProvider.GetRequiredService<IDatabaseSnapshotSource>();
             Assert.That(DriftComparer.Compare(source.Expect(), await source.ObserveAsync()).Findings
                 .Where(finding => finding.EntityType == typeof(Permit).FullName), Is.Empty);
@@ -219,5 +218,25 @@ internal static class FilteredIndexScenarios
             conflictFilter: x => x.AcceptedAt == null && x.RevokedAt == null);
         var read = (await Permits(reading).GetAllAsync(new QueryOptions<Permit>())).Single();
         Assert.That((read.Id, read.Token, read.Kind, read.Amount), Is.EqualTo((permit.Id, "t", "it's", 3m)));
+    }
+    /// <summary>
+    ///     A column of the key, and one the filter reads, are restated under the index and it goes on holding. SQL Server
+    ///     refuses it, as it refuses any change to a column a filtered index names.
+    /// </summary>
+    public static async Task AColumnUnderTheIndexIsRestated(Func<IServiceScope> newScope)
+    {
+        using (var scope = newScope())
+        {
+            await CreateAsync(scope);
+        }
+
+        await AddAsync(newScope, new Permit { Number = "7", State = PermitState.Issued, Kind = "it's" });
+        using (var scope = newScope())
+        {
+            await ApplyAsync(scope, permit => permit.ResizeField(x => x.Number).ResizeField(x => x.Kind));
+        }
+
+        await RefusedAsync(newScope, "ux_permits_number", new Permit { Number = "7", State = PermitState.Issued, Kind = "it's" });
+        await AddAsync(newScope, new Permit { Number = "7", State = PermitState.Closed, Kind = "it's" });
     }
 }

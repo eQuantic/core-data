@@ -755,10 +755,22 @@ public abstract class SqlDialect
 
     /// <summary>
     ///     Whether the dialect reads inserted values back by reading the row by its key after the insert (no
-    ///     <c>RETURNING</c>): the insert is then handed its key predicate. Such a dialect cannot read back a
-    ///     generated key.
+    ///     <c>RETURNING</c>): the insert is then handed its key predicate. Such a dialect reads back a generated key
+    ///     through <see cref="LastGeneratedKeySql" />, and none without it.
     /// </summary>
     public virtual bool ReadsBackByKey => false;
+
+    /// <summary>
+    ///     The expression for the key the last insert on the connection generated (<c>LAST_INSERT_ID()</c>), for a dialect
+    ///     that <see cref="ReadsBackByKey" />, or <c>null</c> where the store has none.
+    /// </summary>
+    public virtual string? LastGeneratedKeySql => null;
+
+    /// <summary>
+    ///     Whether the store numbers one column per table (<c>AUTO_INCREMENT</c>), so that a generated key leaves none for a
+    ///     store-generated member that is numbered too.
+    /// </summary>
+    public virtual bool NumbersOneColumnPerTable => false;
 
     /// <summary>
     ///     Builds an INSERT that reads back every column in <paramref name="returning" />, in order: a generated

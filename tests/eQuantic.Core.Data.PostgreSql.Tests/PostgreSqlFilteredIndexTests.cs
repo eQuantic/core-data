@@ -33,4 +33,8 @@ public sealed class PostgreSqlFilteredIndexTests : PostgreSqlIntegrationTest
     [Test]
     public async Task What_holds_the_filter_is_no_column_of_the_model() =>
         await FilteredIndexScenarios.WhatHoldsTheFilterIsNoColumnOfTheModel(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task A_column_under_the_index_is_restated() =>
+        await FilteredIndexScenarios.AColumnUnderTheIndexIsRestated(await NewDatabaseAsync(FilteredIndexScenarios.Register));
 }

@@ -89,13 +89,13 @@ public sealed class MySqlNativeTypesTests : MySqlIntegrationTest
     }
 
     [Test]
-    public void A_generated_key_beside_store_generated_members_is_refused_at_model_build()
+    public void A_generated_key_beside_a_numbered_member_is_refused_at_model_build()
     {
         // The model is built when the database is registered, so the refusal comes before any connection.
         Assert.That(() => new Microsoft.Extensions.DependencyInjection.ServiceCollection().AddMySqlDatabase(
                 "Server=unused", model => model.Entity<Receipt>(entity => entity
                     .Key(x => x.Id, generated: true)
                     .Generated(x => x.Number))),
-            Throws.TypeOf<NotSupportedException>().With.Message.Contains("reads it back by the row's key"));
+            Throws.TypeOf<NotSupportedException>().With.Message.Contains("numbers one column per table"));
     }
 }

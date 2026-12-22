@@ -292,7 +292,8 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         Expression<Func<TEntity, TEntity>>? update, Expression<Func<TEntity, bool>>? conflictFilter,
         CancellationToken cancellationToken)
     {
-        if (_configuration.KeyIsGenerated && target.SequenceEqual(_configuration.Keys) && !ReturnsInsertedRows)
+        if (_configuration.KeyIsGenerated && target.SequenceEqual(_configuration.Keys) && !ReturnsInsertedRows
+            && _dialect.LastGeneratedKeySql is null)
         {
             throw new NotSupportedException(
                 $"{_dialect.System} cannot hand back a key it generates, and an upsert on one inserts a row the store numbers " +
@@ -555,9 +556,11 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         await ExecuteAsync(_dialect.InsertSql(Table, columnList, values, (string?)null), parameters, cancellationToken).ConfigureAwait(false);
 
         var insertedParameters = new List<object?>();
-        var insertedWhere = _configuration.KeyIsGenerated
-            ? TargetWhere(entity, target, conflictFilter, insertedParameters)
-            : TargetWhere(entity, _configuration.Keys, null, insertedParameters);
+        var insertedWhere = !_configuration.KeyIsGenerated
+            ? TargetWhere(entity, _configuration.Keys, null, insertedParameters)
+            : _dialect.LastGeneratedKeySql is { } generated
+                ? $"{_dialect.Quote(_configuration.Key.Name)} = {generated}"
+                : TargetWhere(entity, target, conflictFilter, insertedParameters);
         var inserted = await ReadAsync($"SELECT {ColumnList} FROM {Table} WHERE {insertedWhere}",
             insertedParameters, cancellationToken).ConfigureAwait(false);
         return inserted[0];

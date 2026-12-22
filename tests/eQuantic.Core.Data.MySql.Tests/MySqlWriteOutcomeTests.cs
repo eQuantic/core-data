@@ -85,7 +85,7 @@ public sealed class MySqlWriteOutcomeTests : MySqlIntegrationTest
     public Task A_bulk_load_of_a_taken_key_fails() => WriteOutcomeScenarios.BulkInsertOfTakenKeyFails(NewScope);
 
     [Test]
-    public Task An_upsert_on_a_generated_key_is_refused() => WriteOutcomeScenarios.UpsertOnGeneratedKeyIsRefused(NewScope);
+    public Task An_upsert_on_a_generated_key_updates_the_row_holding_it() => WriteOutcomeScenarios.UpsertOnGeneratedKey(NewScope);
 
     [Test]
     public Task A_conflict_filter_with_a_value_holds_past_the_prepared_statement_threshold() =>

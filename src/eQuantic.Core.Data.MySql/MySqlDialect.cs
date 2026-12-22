@@ -248,8 +248,8 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>
-    ///     MySQL numbers a column with <c>AUTO_INCREMENT</c>, which it allows on one indexed column per table: a key
-    ///     MySQL generates is refused already (it cannot be read back), so this column can always be that one.
+    ///     MySQL numbers a column with <c>AUTO_INCREMENT</c>, which it allows on one indexed column per table: beside a key
+    ///     MySQL generates the model is refused (<see cref="NumbersOneColumnPerTable" />), so this column can always be that one.
     /// </remarks>
     public override string SequenceDdl(string table, RelationalColumn column) => "AUTO_INCREMENT UNIQUE";
 
@@ -261,13 +261,25 @@ public class MySqlDialect : SqlDialect
     public override bool ReadsBackByKey => true;
 
     /// <inheritdoc />
+    /// <remarks>The connection's own: another connection's insert does not change it, nor does one a trigger runs.</remarks>
+    public override string? LastGeneratedKeySql => "LAST_INSERT_ID()";
+
+    /// <inheritdoc />
+    public override bool NumbersOneColumnPerTable => true;
+
+    /// <inheritdoc />
+    public override string InsertSql(string quotedTable, string columns, string values, string? returningKey) =>
+        returningKey is null
+            ? $"INSERT INTO {quotedTable} ({columns}) VALUES ({values})"
+            : $"INSERT INTO {quotedTable} ({columns}) VALUES ({values}); SELECT LAST_INSERT_ID() AS {returningKey}";
+
+    /// <inheritdoc />
     public override string InsertSql(string quotedTable, string columns, string values, IReadOnlyList<string> returning,
         string? keyPredicate = null) =>
         returning.Count == 0
             ? $"INSERT INTO {quotedTable} ({columns}) VALUES ({values})"
             : keyPredicate is null
-                // Only a generated key comes without a predicate, and MySQL cannot read one back.
-                ? InsertSql(quotedTable, columns, values, returning[0])
+                ? base.InsertSql(quotedTable, columns, values, returning, keyPredicate)
                 : $"INSERT INTO {quotedTable} ({columns}) VALUES ({values}); " +
                   $"SELECT {string.Join(", ", returning)} FROM {quotedTable} WHERE {keyPredicate}";
 

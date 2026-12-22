@@ -320,6 +320,18 @@ public sealed class MariaDbTests
         await FilteredIndexScenarios.WhatHoldsTheFilterIsNoColumnOfTheModel(await NewDatabaseAsync(FilteredIndexScenarios.Register));
 
     [Test]
+    public async Task A_column_under_the_index_is_restated() =>
+        await FilteredIndexScenarios.AColumnUnderTheIndexIsRestated(await NewDatabaseAsync(FilteredIndexScenarios.Register));
+
+    [Test]
+    public async Task A_generated_key_comes_back_into_the_row_it_numbered() =>
+        await GeneratedKeyScenarios.EachRowTakesItsOwnKey(await NewDatabaseAsync(GeneratedKeyScenarios.Register));
+
+    [Test]
+    public async Task Keys_generated_at_once_are_not_mixed() =>
+        await GeneratedKeyScenarios.KeysTakenAtOnceAreNotMixed(await NewDatabaseAsync(GeneratedKeyScenarios.Register));
+
+    [Test]
     public async Task An_empty_database_has_no_applied_migration() =>
         await TextAndSizeScenarios.AnEmptyDatabaseHasNoAppliedMigration(await NewDatabaseAsync(TextAndSizeScenarios.Register));
 
@@ -564,7 +576,7 @@ public sealed class MariaDbTests
     [Test]
     public async Task A_generated_key_is_read_back_with_the_store_generated_members_after_it()
     {
-        // Receipt's table is MariaDB's alone: MySQL cannot read a generated key back, so the shared setup leaves it out.
+        // Receipt's table is MariaDB's alone: MySQL numbers one column per table, so the shared setup leaves it out.
         await _scope!.ServiceProvider.GetRequiredService<IMigrationExecutor>()
             .ApplyAsync([new EnsureCollectionOperation(typeof(Receipt))]);
         var repo = _scope.ServiceProvider.GetRequiredService<IAsyncRepository<Receipt, long>>();

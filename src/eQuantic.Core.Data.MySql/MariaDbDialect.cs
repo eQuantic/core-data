@@ -3,9 +3,9 @@ using eQuantic.Core.Data.Relational;
 namespace eQuantic.Core.Data.MySql;
 
 /// <summary>
-///     MariaDB's flavour of the MySQL dialect: identical syntax and driver (MySqlConnector), plus
-///     <c>INSERT … RETURNING</c> (MariaDB 10.5+) — so database-generated keys are read back into the entities
-///     on commit, the capability MySQL itself cannot offer.
+///     MariaDB's flavour of the MySQL dialect: the same driver (MySqlConnector) and mostly the same syntax, plus
+///     <c>INSERT … RETURNING</c> (MariaDB 10.5+), which hands back what the store assigned where MySQL reads the row
+///     again.
 /// </summary>
 public class MariaDbDialect : MySqlDialect
 {
@@ -61,6 +61,13 @@ public class MariaDbDialect : MySqlDialect
     /// <inheritdoc />
     /// <remarks>MariaDB reads values back with <c>RETURNING</c>, not by the key.</remarks>
     public override bool ReadsBackByKey => false;
+
+    /// <inheritdoc />
+    public override string? LastGeneratedKeySql => null;
+
+    /// <inheritdoc />
+    /// <remarks>A numbered member has a sequence object of its own.</remarks>
+    public override bool NumbersOneColumnPerTable => false;
 
     /// <inheritdoc />
     public override string InsertSql(string quotedTable, string columns, string values, IReadOnlyList<string> returning,

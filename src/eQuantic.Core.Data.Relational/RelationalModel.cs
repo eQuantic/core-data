@@ -1158,7 +1158,16 @@ public sealed class RelationalEntityBuilder<TEntity> where TEntity : class
                     "back from an insert. Assign the value on the client instead.");
             }
 
-            if (_dialect.ReadsBackByKey && _keyIsGenerated)
+            if (_dialect.NumbersOneColumnPerTable && _keyIsGenerated
+                && columns.Any(candidate => string.Equals(candidate.Property.Name, member, StringComparison.OrdinalIgnoreCase)
+                                            && candidate.StoreValue == Modeling.StoreValue.Sequence))
+            {
+                throw new NotSupportedException(
+                    $"'{typeof(TEntity).Name}.{member}' is declared numbered by the store, and {_dialect.System} numbers one column per " +
+                    "table, which is the key here. Assign the key on the client (a Guid, for one), or the member.");
+            }
+
+            if (_dialect.ReadsBackByKey && _keyIsGenerated && _dialect.LastGeneratedKeySql is null)
             {
                 throw new NotSupportedException(
                     $"'{typeof(TEntity).Name}.{member}' is declared store-generated, and {_dialect.System} reads it back by the " +

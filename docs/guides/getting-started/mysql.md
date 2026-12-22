@@ -67,7 +67,7 @@ var found = await repository.GetFilteredAsync(p => p.Category == "Peripherals");
 
 | Capability | MySQL | MariaDB |
 |---|---|---|
-| Generated-key readback | `LAST_INSERT_ID` semantics | `INSERT … RETURNING` |
+| Generated-key readback | `LAST_INSERT_ID()` | `INSERT … RETURNING` |
 | Filtered unique index | an expression in the index (MySQL 8.0.13 or later) | a virtual, invisible generated column |
 | Everything else | identical | identical |
 
