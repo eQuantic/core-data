@@ -456,7 +456,7 @@ public sealed class RelationalModelBuilder
     ///     Declares how the store compares the text of every entity in the model, whichever call maps it, except where a
     ///     member declares its own (<see cref="RelationalEntityBuilder{TEntity}.CompareText{TMember}" />,
     ///     <c>[Facet(Comparison = …)]</c>). A model written against an engine that compares text exactly (PostgreSQL)
-    ///     means the same on SQL Server, MySQL and MariaDB with <see cref="Modeling.TextComparison.CaseSensitive" />.
+    ///     means the same on SQL Server, MySQL and MariaDB with <see cref="Modeling.TextComparison.Ordinal" />.
     /// </summary>
     /// <param name="comparison">How text compares.</param>
     /// <returns>The same builder for chaining.</returns>

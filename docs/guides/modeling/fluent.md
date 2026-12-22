@@ -53,9 +53,11 @@ text member that says nothing of its own:
 
 ```csharp
 services.AddSqlServerDatabase(connectionString, model => model
-    .CompareText(TextComparison.CaseSensitive)
-    .Entity<ExternalLogin>(login => login.CompareText(x => x.Subject, TextComparison.Ordinal)));
+    .CompareText(TextComparison.Ordinal)
+    .Entity<Customer>(customer => customer.CompareText(x => x.DisplayName, TextComparison.CaseSensitive)));
 ```
+
+A model written against PostgreSQL means the same on the others with `CompareText(TextComparison.Ordinal)`.
 
 The columns the migrations create from then on compare that way on every engine, whatever collation the
 database has. A column already there keeps the collation it was created with: the drift check reports it

@@ -129,14 +129,16 @@ public enum TextComparison
 
     /// <summary>
     ///     Case and accents tell two texts apart, and text sorts as a person reads it (<c>apple</c>, <c>Banana</c>,
-    ///     <c>cherry</c>): for names and titles.
+    ///     <c>cherry</c>): for names and titles. It compares as language does, so texts that read the same may be the
+    ///     same: an accent apart from its letter, or an invisible character inside (all of them on MySQL and MariaDB,
+    ///     some on SQL Server). What identifies something takes <see cref="Ordinal" />.
     /// </summary>
     CaseSensitive = 1,
 
     /// <summary>
     ///     Two texts are the same only when their characters are, and text sorts by their code points (<c>Banana</c>,
-    ///     <c>apple</c>, <c>cherry</c>): for identifiers another system assigned, tokens and codes. SQL Server still
-    ///     ignores trailing spaces, as it does under every collation.
+    ///     <c>apple</c>, <c>cherry</c>): for whatever identifies something, a login, a token or a code. What PostgreSQL
+    ///     answers for every text. SQL Server still ignores trailing spaces, as it does under every collation.
     /// </summary>
     Ordinal = 2,
 }

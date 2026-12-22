@@ -280,6 +280,10 @@ public sealed class MariaDbTests
         await TextAndSizeScenarios.TextSortsAsItsComparisonSays(await NewDatabaseAsync(TextAndSizeScenarios.Register));
 
     [Test]
+    public async Task Text_that_only_looks_the_same_is_another_text() =>
+        await TextAndSizeScenarios.TextThatOnlyLooksTheSameIsAnotherText(await NewDatabaseAsync(TextAndSizeScenarios.Register));
+
+    [Test]
     public async Task An_upsert_finds_the_text_it_was_given() =>
         await TextAndSizeScenarios.AnUpsertFindsTheTextItWasGiven(await NewDatabaseAsync(TextAndSizeScenarios.Register));
 

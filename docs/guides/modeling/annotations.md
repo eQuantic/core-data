@@ -167,11 +167,13 @@ build to refuse.
   | `TextComparison` | Two texts are equal when | Sorted | SQL Server | MySQL | MariaDB |
   |---|---|---|---|---|---|
   | `Store` (the default) | the database says so | as the database does | — | — | — |
-  | `CaseSensitive` | case and accents match | as a person reads it: `apple`, `Banana` | `Latin1_General_100_CS_AS_KS_WS_SC` | `utf8mb4_0900_as_cs` | `utf8mb4_uca1400_nopad_as_cs` |
+  | `CaseSensitive` | they read the same, case and accents included | as a person reads it: `apple`, `Banana` | `Latin1_General_100_CS_AS_KS_WS_SC` | `utf8mb4_0900_as_cs` | `utf8mb4_uca1400_nopad_as_cs` |
   | `Ordinal` | they are the same characters | by code point: `Banana`, `apple` | `Latin1_General_100_BIN2` | `utf8mb4_0900_bin` | `utf8mb4_nopad_bin` |
 
-  Use `Ordinal` for an identifier another system gave you, and `CaseSensitive` for text a person reads in
-  order. `CompareText(…)` on the model builder declares one for every text member that says nothing
+  **Use `Ordinal` for whatever identifies something** (a login, a code, a token, another system's id): it is
+  what PostgreSQL answers for every text. `CaseSensitive` is for names and titles a person reads in order. It
+  compares as language does, so `é` in one character or in two is one text, and so is a text with an
+  invisible character inside: every one of them on MySQL and MariaDB, some on SQL Server. `CompareText(…)` on the model builder declares one for every text member that says nothing
   ([Fluent builders](fluent.md)). `StringComparison.OrdinalIgnoreCase` in a filter still ignores case. The
   drift check compares the collation of the columns that declare one, and of no other. PostgreSQL sorts
   by its database's collation, whatever is declared. SQL Server ignores trailing spaces in a comparison

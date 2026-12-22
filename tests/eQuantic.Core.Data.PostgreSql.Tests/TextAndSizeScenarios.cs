@@ -163,6 +163,26 @@ internal static class TextAndSizeScenarios
         Assert.That((await RefusedAsync(newScope, new Badge { Code = "other", Holder = "H-A" })).ConstraintName, Is.EqualTo("ux_badges_holder"));
     }
 
+    /// <summary>
+    ///     Texts that look the same and are not: an invisible character inside, an accent apart from its letter, a full-width
+    ///     letter. Only <see cref="TextComparison.Ordinal" /> promises it, which is why what identifies something takes it.
+    /// </summary>
+    public static async Task TextThatOnlyLooksTheSameIsAnotherText(Func<IServiceScope> newScope)
+    {
+        string[] codes = ["caf\u00e9", "cafe\u0301", "caf\u200b\u00e9", "ca\u00adf\u00e9", "\uff43af\u00e9", "caf\u0001\u00e9"];
+        using (var scope = newScope())
+        {
+            await CreateAsync(scope);
+            await AddAsync(scope, codes.Select(code => new Badge { Code = code, Owner = "o" }).ToArray());
+        }
+
+        using var reading = newScope();
+        foreach (var code in codes)
+        {
+            Assert.That((await Badges(reading).GetFilteredAsync(x => x.Code == code)).Select(badge => badge.Code), Is.EqualTo(new[] { code }));
+        }
+    }
+
     /// <summary>Where the engine sorts by the collation the declaration gives; PostgreSQL sorts by its database's.</summary>
     public static async Task TextSortsAsItsComparisonSays(Func<IServiceScope> newScope)
     {
