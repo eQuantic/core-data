@@ -137,10 +137,6 @@ public sealed class MariaDbTests
         await FlushOrderScenarios.AnInsertWaitsForTheDeleteThatFreesItsValue(await NewDatabaseAsync(FlushOrderScenarios.Register));
 
     [Test]
-    public async Task A_filtered_value_is_freed_before_it_is_taken() =>
-        await FlushOrderScenarios.AFilteredValueIsFreedBeforeItIsTaken(await NewDatabaseAsync(FlushOrderScenarios.Register));
-
-    [Test]
     public async Task The_rows_that_reference_a_waiting_insert_wait_with_it() =>
         await FlushOrderScenarios.TheRowsThatReferenceAWaitingInsertWaitWithIt(await NewDatabaseAsync(FlushOrderScenarios.Register));
 

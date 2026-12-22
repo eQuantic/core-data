@@ -160,13 +160,12 @@ internal static class SqlFilterRenderer
         }
 
         // Whether the member's list holds a value, or its map a key. A converter's column holds what the converter wrote,
-        // never either. A text or a byte array is a sequence to C#, and one value to the store. A dialect without array
-        // columns has lists only where it stores them as JSON, compared in the form they were written.
+        // never either. A text or a byte array is a sequence to C#, and one value to the store. A map or a list of objects
+        // is a document, whose items no engine compares with a value.
         string Membership(CollectionFilter test)
         {
             var column = ColumnOf(test.Member);
-            if (column.Converter is not null
-                || (!test.Key && (ScalarLists.IsScalar(column.Property.PropertyType) || (dialect.StoresListsAsJson && !column.IsJsonList))))
+            if (column.Converter is not null || (!test.Key && ScalarLists.ElementOf(column.Property.PropertyType) is null))
             {
                 throw new NotSupportedException(
                     $"'{configuration.EntityType.Name}.{test.Member}' is not stored as a {(test.Key ? "map" : "list")}, so the store cannot look inside it.");
