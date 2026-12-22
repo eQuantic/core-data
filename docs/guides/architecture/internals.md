@@ -30,7 +30,8 @@ Every lambda (filters, update factories, group shapes) is interpreted **once, st
 into a small IR: comparisons, `IN`, ranges, string operations, logical nodes; set/increment/
 collection assignments; group keys and aggregate bindings. Captured variables are partially
 evaluated to constants at this stage (built on eQuantic.Linq.Expressions — which also makes
-filters wire-serializable).
+filters wire-serializable), and a clause left with nothing of the entity to read
+[decides or goes away](../querying/predicates.md#optional-filters) before any renderer sees it.
 
 Providers then *render* the IR: SQL through a `SqlDialect`, CQL through the Cassandra renderer,
 Mongo filters/updates through the driver, Cosmos through the SDK's LINQ. What a renderer cannot
