@@ -8,7 +8,8 @@ namespace eQuantic.Core.Data.Query;
 
 /// <summary>
 ///     One relation count a projection asks for: <c>x.Versions.Count()</c>, <c>x.Versions.Count(v =&gt; v.DeletedAt == null)</c>,
-///     <c>LongCount</c>, the collection's <c>Count</c> property, or an array's <c>Length</c>/<c>LongLength</c>.
+///     <c>LongCount</c>, the collection's <c>Count</c> property, an array's <c>Length</c>/<c>LongLength</c>, or
+///     <c>x.Versions.Any(…)</c>, which is a count above zero.
 /// </summary>
 /// <param name="Navigation">The collection navigation counted.</param>
 /// <param name="ElementType">The related entity type.</param>
@@ -117,6 +118,16 @@ public static class RelationCountInterpreter
                     ? RelationPredicates.Condition(node.Arguments[1], $"{navigation.Name}.{node.Method.Name}")
                     : null;
                 return Slot(navigation, predicate, node.Type);
+            }
+
+            // x.Versions.Any(p) asks whether the count is above zero; over a collection nothing loaded it would always say no.
+            if (node.Method.DeclaringType == typeof(Enumerable) && node.Method.Name == nameof(Enumerable.Any)
+                && Relation(node.Arguments[0]) is { } tested)
+            {
+                var condition = node.Arguments.Count == 2
+                    ? RelationPredicates.Condition(node.Arguments[1], $"{tested.Name}.{node.Method.Name}")
+                    : null;
+                return Expression.GreaterThan(Slot(tested, condition, typeof(long)), Expression.Constant(0L));
             }
 
             return base.VisitMethodCall(node);

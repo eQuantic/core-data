@@ -1012,7 +1012,11 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                 "Include applies to entity reads; project after including, or drop the includes from the mapped read.");
         }
 
-        if (RelationCountInterpreter.Interpret(map, property => CassandraInclude.IsRelation(UnitOfWork, typeof(TEntity), property)) is { } counted)
+        var counted = RelationCountInterpreter.Interpret(map, property => CassandraInclude.IsRelation(UnitOfWork, typeof(TEntity), property));
+        RelatedMembers.Refuse(counted?.Projection ?? (LambdaExpression)map, CassandraPredicates.Navigations(UnitOfWork), path =>
+            $"'{path}' is a member of a related entity, which lives in another table, and CQL reads one table at a time; read the " +
+            "entities with Include and project them, or store the member in this table.");
+        if (counted is not null)
         {
             var members = counted.Members?.Append(_configuration.MemberFor(_configuration.KeyColumn)).ToList();
             var entities = await SelectAsync(options, limit, cancellationToken, null, members, offset).ConfigureAwait(false);
@@ -1026,13 +1030,24 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     }
 
     /// <summary>
+    ///     The path a sort names, whole: its last segment alone may name a column of this table that the sort never meant.
+    /// </summary>
+    private string SortMember(LambdaExpression selector)
+    {
+        RelatedMembers.Refuse(selector, CassandraPredicates.Navigations(UnitOfWork), path =>
+            $"'{path}' is a member of a related entity, which lives in another table, and CQL orders by the clustering columns of " +
+            "the table it reads; read the entities with Include and sort them, or store the member in this table.");
+        return selector.GetMemberPath();
+    }
+
+    /// <summary>
     ///     The first sort CQL cannot order by, or <c>null</c> when it can order the read: a member that is not a clustering
     ///     key, or one whose enum is stored as its labels, which a clustering order keeps by the labels' text while C# orders
     ///     the members' values.
     /// </summary>
     private string? NonClusteringSort(QueryOptions<TEntity>? options) =>
         options?.Sortings
-            .Select(sort => sort.KeySelector.GetMemberName())
+            .Select(sort => SortMember(sort.KeySelector))
             .FirstOrDefault(member => !_configuration.IsClusteringKey(_configuration.ColumnFor(member)) || StoredAsLabels(member));
 
     /// <summary>Whether a member's enum is stored as its labels (a <c>text</c> column).</summary>
@@ -1112,7 +1127,8 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         if (clientSort && mapColumns is not null)
         {
             // The client-side sort reads its keys from the fetched rows.
-            mapColumns = mapColumns.Concat(options!.Sortings.Select(sort => sort.KeySelector.GetMemberName())).ToList();
+            mapColumns = mapColumns.Concat(options!.Sortings.SelectMany(sort =>
+                (IEnumerable<string>?)EntityReads.Members(sort.KeySelector) ?? [])).ToList();
         }
 
         var selected = SelectedColumns(mapColumns, plan);
@@ -1447,7 +1463,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         var parts = new List<string>();
         foreach (var sort in sortings)
         {
-            var member = sort.KeySelector.GetMemberName();
+            var member = SortMember(sort.KeySelector);
             var column = _configuration.ColumnFor(member);
             if (!_configuration.IsClusteringKey(column) || StoredAsLabels(member))
             {

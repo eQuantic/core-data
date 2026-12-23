@@ -74,6 +74,35 @@ count that ignored a relation, or reads it as a member the document embeds.
 A read with relation counts refuses `Include` (a mapped read never loads navigations): count them,
 or include them in an entity read — not both.
 
+`x.Items.Any(…)` in a projection is a count above zero, and the store answers it the same way.
+
+## Members of a referenced entity
+
+On the relational engines a projection reads the members of a reference it names, at any depth, in the
+read's own statement:
+
+```csharp
+var rows = await orders.GetMappedAsync(o => new
+{
+    o.Number,
+    Customer = o.Customer.Name,
+    Country = o.Customer.Country.Name,
+    City = o.Customer == null ? "none" : o.Customer.City,
+}, options);
+```
+
+Each one is a scalar subquery on the reference's key, `(SELECT c.name FROM customers c WHERE c.id =
+orders.customer_id)`: an index probe, no join. A reference that names no row projects null, or the type's
+default where the member cannot be null, and the related entity's global filter applies, as it does in a
+filter.
+
+A reference taken whole (`o => new { o.Customer }`) and a collection used otherwise than through `Count`
+or `Any` are refused: a mapped read loads no navigation, so they would come back empty. Project the
+members you need, or read the entities with [`Include`](includes.md).
+
+Cassandra reads one table per statement and refuses a related member, naming it. On MongoDB and Cosmos DB
+the path goes to the store as written, which finds a document embedded under it and nothing else.
+
 ## When you need more than member-shuffling
 
 Computed projections (string concatenation, arithmetic) execute where the store's LINQ provider can
