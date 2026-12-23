@@ -183,9 +183,15 @@ public static class RelatedMembers
         {
             if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual
                 && (IsNull(node.Right) ? node.Left : IsNull(node.Left) ? node.Right : null) is { } tested
-                && Path(tested, entity) is { } path && References(path, navigations) is { } references
-                && references.Count == path.Count && !references[^1].IsCollection)
+                && Path(tested, entity) is { } path && References(path, navigations) is { Count: > 0 } references
+                && references.Count == path.Count)
             {
+                // The entity's own collection tested against null asks whether it was loaded, which the entity answers.
+                if (references[^1].IsCollection)
+                {
+                    return references.Count == 1 ? node : base.VisitBinary(node);
+                }
+
                 var key = Slot(new RelatedMember(references, references[^1].TargetKey, Text(path)));
                 return Expression.MakeBinary(node.NodeType, key, Expression.Constant(null));
             }

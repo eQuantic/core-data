@@ -117,6 +117,17 @@ public sealed class RelatedMembersTests
     }
 
     [Test]
+    public void The_entitys_own_collection_tested_against_null_is_left_to_the_entity()
+    {
+        Assert.That(Extract(x => new { x.Name, Loaded = x.Stops != null }).Found, Is.Null);
+
+        var (found, run) = Extract(x => x.Stops == null ? "none" : x.Driver!.Name);
+
+        Assert.That(found!.Members.Select(member => member.Text), Is.EqualTo(new[] { "Driver.Name" }));
+        Assert.That(run(new Trip(), ["ana"]), Is.EqualTo("ana"));
+    }
+
+    [Test]
     public void A_relations_test_is_a_count_above_zero()
     {
         var counted = RelationCountInterpreter.Interpret<Trip, bool>(x => !x.Stops.Any(stop => stop.TripId != Guid.Empty),
