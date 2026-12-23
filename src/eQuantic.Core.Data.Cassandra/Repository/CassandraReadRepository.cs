@@ -154,18 +154,102 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     {
         ReadShapes.RefuseRowWindow(options, "AllAsync");
         var test = await CassandraPredicates.ResolveAsync(NotNull(predicate), UnitOfWork, options, cancellationToken).ConfigureAwait(false);
-        var accepts = test.Compile();
-        var plan = (await GatedPlanAsync(options, null, cancellationToken).ConfigureAwait(false)).Chunked();
-        if (plan.EndsInMemory)
+        var lowered = Lowered(options, null);
+        if (lowered is { HasClientSteps: true } or { Take: not null })
         {
-            return (await SelectAsync(options, null, cancellationToken).ConfigureAwait(false)).All(accepts);
+            RequireClientEvaluation(options, $"the test '{test.Body}' over the rows the customization keeps");
+            return (await SelectAsync(options, null, cancellationToken).ConfigureAwait(false)).All(test.Compile());
         }
 
-        // CQL has no NOT, and its comparisons skip an unset column where C# does not accept it: the predicate is tested here,
-        // over the members it reads, and the rows stop coming at the first one it does not accept.
-        var failing = await SelectCoreAsync(plan, [.. Compile(plan.Residual), row => !accepts(row)],
-            SelectedColumns(EntityReads.Members(test), plan), Lowered(options, null)?.Options ?? options, 1, true).ConfigureAwait(false);
-        return failing.Count == 0;
+        var scope = lowered?.Options ?? options;
+        if (Opposites(test, scope) is { } opposites)
+        {
+            foreach (var beyond in opposites)
+            {
+                if ((await SelectAsync(scope, 1, cancellationToken, beyond, []).ConfigureAwait(false)).Count > 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // The rows stop coming at the first one the predicate does not accept, and carry only the columns it reads.
+        var failing = Expression.Lambda<Func<TEntity, bool>>(Expression.Not(test.Body), test.Parameters);
+        var plan = (await GatedPlanAsync(scope, null, cancellationToken, failing).ConfigureAwait(false)).Chunked();
+        return (await SelectCoreAsync(plan, Compile(plan.Residual), SelectedColumns([], plan), scope, 1, true).ConfigureAwait(false)).Count == 0;
+    }
+
+    /// <summary>
+    ///     What the rows a test does not accept match, one filter per condition the test joins, when CQL can say each exactly;
+    ///     otherwise null. CQL has no <c>NOT</c>, and a comparison skips a row whose column is unset where C# does not accept
+    ///     that row, so only a bound on a clustering key has an opposite: every row has one. A key the read already restricts
+    ///     takes no second bound.
+    /// </summary>
+    private List<Expression<Func<TEntity, bool>>>? Opposites(Expression<Func<TEntity, bool>> test, QueryOptions<TEntity>? scope)
+    {
+        var global = GlobalFilter(scope);
+        var restricted = CassandraCql.Filters(scope, null, global).Select(filter => EntityReads.Members(filter)).ToList();
+        var opposites = new List<Expression<Func<TEntity, bool>>>();
+        var pending = new Stack<Expression>([test.Body]);
+        while (pending.TryPop(out var condition))
+        {
+            if (condition is BinaryExpression { NodeType: ExpressionType.AndAlso } both)
+            {
+                pending.Push(both.Right);
+                pending.Push(both.Left);
+                continue;
+            }
+
+            if (Opposed(condition) is not { } opposed)
+            {
+                return null;
+            }
+
+            var opposite = Expression.Lambda<Func<TEntity, bool>>(opposed, test.Parameters);
+            var plan = CassandraCql.Plan(_configuration, CassandraCql.Filters(scope, opposite, global)
+                .Select(filter => CassandraPredicates.Unresolved(filter, UnitOfWork)));
+            if (plan.Residual.Count > 0
+                || (plan.RequiresAllowFiltering && !CassandraCql.AllowFilteringOptedIn(scope) && CassandraCql.ClientEvaluationOptedIn(scope)))
+            {
+                return null;
+            }
+
+            opposites.Add(opposite);
+        }
+
+        return opposites;
+
+        Expression? Opposed(Expression expression)
+        {
+            ExpressionType? opposite = expression.NodeType switch
+            {
+                ExpressionType.LessThan => ExpressionType.GreaterThanOrEqual,
+                ExpressionType.LessThanOrEqual => ExpressionType.GreaterThan,
+                ExpressionType.GreaterThan => ExpressionType.LessThanOrEqual,
+                ExpressionType.GreaterThanOrEqual => ExpressionType.LessThan,
+                _ => null,
+            };
+            return opposite is { } type && expression is BinaryExpression bound
+                                        && (IsBound(bound.Left, bound.Right) || IsBound(bound.Right, bound.Left))
+                ? Expression.MakeBinary(type, bound.Left, bound.Right)
+                : null;
+        }
+
+        bool IsBound(Expression key, Expression value) =>
+            key is MemberExpression { Expression: ParameterExpression } member
+            && _configuration.ClusteringKeys.Any(clustering => _configuration.MemberFor(clustering.Column) == member.Member.Name)
+            && restricted.All(members => members is not null && !members.Contains(member.Member.Name))
+            && !value.ReadsParameter()
+            && value.GetValue() switch
+            {
+                int or long or short or byte or DateOnly => true,
+                // A timestamp holds milliseconds: a finer bound would be cut to them, and let the row between through.
+                DateTime at => at.Ticks % TimeSpan.TicksPerMillisecond == 0,
+                DateTimeOffset at => at.Ticks % TimeSpan.TicksPerMillisecond == 0,
+                _ => false,
+            };
     }
 
     /// <inheritdoc />
@@ -289,6 +373,11 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                     .Where(row => !row.IsNull(0)).ToList();
                 return rows.Count == 0 ? default! : rows.Count == 1 ? read(rows[0]) : combine!(rows.Select(read));
             }
+        }
+        else
+        {
+            RequireClientEvaluation(options, $"the computation '{selector.Body}'");
+            ReportClientEvaluation(selector.Body.ToString());
         }
 
         return clientFallback(await SelectAsync(options, null, cancellationToken).ConfigureAwait(false));
@@ -1316,7 +1405,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     ///     test across a relation resolved into the related keys (read first, under this read's opt-ins).
     /// </summary>
     private async Task<CassandraCqlPlan> GatedPlanAsync(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Expression<Func<TEntity, bool>>? clientFilter = null)
     {
         if (Lowered(options, extraFilter) is { } lowered)
         {
@@ -1337,7 +1426,8 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         // A case-insensitive match pushes down only on an index the cluster holds case-insensitive.
         var configuration = await CassandraSearchIndexes.VerifiedAsync(UnitOfWork.GetSession(), _configuration, cancellationToken)
             .ConfigureAwait(false);
-        return Gated(CassandraCql.Plan(configuration, filters), options);
+        var gated = CassandraCql.Plan(configuration, filters);
+        return Gated(clientFilter is null ? gated : gated with { Residual = [.. gated.Residual, clientFilter] }, options);
     }
 
     private static CassandraCqlPlan Allowed(CassandraCqlPlan plan, QueryOptions<TEntity>? options, string steps)
@@ -1354,6 +1444,14 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                 $"CQL cannot express {steps}; call .AllowClientEvaluation() to run it client-side over the rows the cluster returns, " +
                 "or put what the read needs in its filter, its order along the clustering key, and its Take.");
         }
+    }
+
+    private void ReportClientEvaluation(string steps)
+    {
+        DataMetrics.ClientEvaluations.Add(1, new KeyValuePair<string, object?>("db.system", "cassandra"));
+        Microsoft.Extensions.Logging.LoggerExtensions.Log(UnitOfWork.CommandLogger,
+            Microsoft.Extensions.Logging.LogLevel.Warning, DataEvents.ClientEvaluation,
+            "Client evaluation engaged for '{Entity}': {Residual}", typeof(TEntity).Name, steps);
     }
 
     /// <summary>The read's options without its customization, which joined them as far as CQL goes, or null when it has none.</summary>
@@ -1375,10 +1473,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     /// <summary>The rows of a customized read that ends in memory, each set its last steps test read the same way, whole.</summary>
     private async Task<List<TEntity>> FinishedAsync(LoweredRead<TEntity> lowered, CancellationToken cancellationToken)
     {
-        DataMetrics.ClientEvaluations.Add(1, new KeyValuePair<string, object?>("db.system", "cassandra"));
-        Microsoft.Extensions.Logging.LoggerExtensions.Log(UnitOfWork.CommandLogger,
-            Microsoft.Extensions.Logging.LogLevel.Warning, DataEvents.ClientEvaluation,
-            "Client evaluation engaged for '{Entity}': {Residual}", typeof(TEntity).Name, lowered.ClientText);
+        ReportClientEvaluation(lowered.ClientText);
         var rows = lowered.Take == 0
             ? []
             : await SelectAsync(lowered.Options, lowered.Take, cancellationToken).ConfigureAwait(false);
@@ -1550,8 +1645,13 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                 };
             }
         }
+        else
+        {
+            RequireClientEvaluation(options, $"the computation '{selector.Body}'");
+            ReportClientEvaluation(selector.Body.ToString());
+        }
 
-        // Computed selector or residual filter: materialize and aggregate client-side (same behaviour as before).
+        // A computation, a filter CQL cannot express or an OR over several partitions: the rows are read and added up here.
         return clientSum(await SelectAsync(options, null, cancellationToken).ConfigureAwait(false));
     }
 

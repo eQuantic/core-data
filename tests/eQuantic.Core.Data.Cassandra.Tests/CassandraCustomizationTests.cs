@@ -114,16 +114,42 @@ public sealed class CassandraCustomizationTests : CassandraIntegrationTest
     }
 
     [Test]
-    public async Task AllAsync_reads_only_what_the_predicate_does()
+    public async Task AllAsync_over_a_clustering_key_asks_the_cluster_for_one_row_beyond_the_bound()
     {
         using var db = await NewSchemaAsync();
         await Seed(db, Ten);
-        var scope = new QueryOptions<Reading>().Where(x => x.SensorId == 1);
+        QueryOptions<Reading> One() => new QueryOptions<Reading>().Where(x => x.SensorId == 1);
         using var executed = new ExecutedCql();
 
-        Assert.That(await ReadingRepo(db).AllAsync(x => x.Value >= 0, scope), Is.True);
-        Assert.That(await ReadingRepo(db).AllAsync(x => x.Value < 9, scope), Is.False);
-        Assert.That(await ReadingRepo(db).AllAsync(x => x.Quality == "good", Sensor(readings => readings.Where(x => x.At > Utc(6) && x.At < Utc(9)))), Is.True);
+        Assert.That(await ReadingRepo(db).AllAsync(x => x.At >= Utc(0), One()), Is.True);
+        Assert.That(await ReadingRepo(db).AllAsync(x => x.At > Utc(0), One()), Is.False);
+        Assert.That(await ReadingRepo(db).AllAsync(x => Utc(8) >= x.At, One()), Is.False);
+        Assert.That(await ReadingRepo(db).AllAsync(x => x.At >= Utc(0) && x.At <= Utc(9), One()), Is.True);
+        Assert.That(await ReadingRepo(db).AllAsync(x => x.At < Utc(5), Sensor(readings => readings.Where(x => x.Value < 5)).AllowFiltering()), Is.True);
+
+        Assert.That(executed.Statements.Select(entry => entry.Cql).Where(cql => cql.StartsWith("SELECT", StringComparison.Ordinal)),
+            Is.Not.Empty.And.All.Contains("LIMIT"), "one row at most answers each");
+    }
+
+    [Test]
+    public async Task AllAsync_of_what_CQL_cannot_negate_needs_the_opt_in()
+    {
+        using var db = await NewSchemaAsync();
+        await Seed(db, Ten);
+        QueryOptions<Reading> One() => new QueryOptions<Reading>().Where(x => x.SensorId == 1);
+
+        var refused = Assert.ThrowsAsync<NotSupportedException>(() => ReadingRepo(db).AllAsync(x => x.Value >= 0, One()));
+        Assert.That(refused!.Message, Does.Contain("x.Value >= 0").And.Contain("AllowClientEvaluation()"));
+        Assert.ThrowsAsync<NotSupportedException>(() => ReadingRepo(db).AllAsync(x => x.At >= Utc(3), One().Where(x => x.At >= Utc(3))),
+            "a key takes one lower bound");
+        Assert.ThrowsAsync<NotSupportedException>(() => ReadingRepo(db).AllAsync(x => x.At >= Utc(3).AddTicks(1), One()),
+            "a timestamp has no room for the ticks");
+
+        using var executed = new ExecutedCql();
+        Assert.That(await ReadingRepo(db).AllAsync(x => x.Value >= 0, One().AllowClientEvaluation()), Is.True);
+        Assert.That(await ReadingRepo(db).AllAsync(x => x.Value < 9, One().AllowClientEvaluation()), Is.False);
+        Assert.That(await ReadingRepo(db).AllAsync(x => x.At >= Utc(3).AddTicks(1), Sensor(readings => readings.Where(x => x.At >= Utc(3))).AllowClientEvaluation()), Is.False);
+        Assert.That(await ReadingRepo(db).AllAsync(x => x.Value > 6, Sensor(readings => readings.OrderByDescending(x => x.At).Take(3)).AllowClientEvaluation()), Is.True);
 
         var statement = executed.Statements.Select(entry => entry.Cql).First(cql => cql.StartsWith("SELECT", StringComparison.Ordinal));
         Assert.That(statement, Does.StartWith("SELECT value FROM").IgnoreCase, "one column, not the row");

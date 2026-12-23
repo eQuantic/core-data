@@ -426,16 +426,21 @@ public sealed class CassandraRepositoryTests : CassandraIntegrationTest
     }
 
     [Test]
-    public async Task Sum_of_a_computed_selector_still_works_client_side()
+    public async Task Sum_of_a_computed_selector_runs_client_side_only_when_opted_in()
     {
         using var db = await NewSchemaAsync();
         var repo = AccountRepo(db);
         var a = NewAccount("a", 10m);
         await Seed(db, a);
 
-        var sum = await repo.SumAsync(x => x.Balance * 2, new QueryOptions<Account>().Where(x => x.Id == a.Id));
+        QueryOptions<Account> One() => new QueryOptions<Account>().Where(x => x.Id == a.Id);
 
-        Assert.That(sum, Is.EqualTo(20m));
+        var refused = Assert.ThrowsAsync<NotSupportedException>(() => repo.SumAsync(x => x.Balance * 2, One()));
+        Assert.ThrowsAsync<NotSupportedException>(() => ((IAggregateReadRepository<Account>)repo).MaxAsync(x => x.Balance * 2, One()));
+
+        Assert.That(refused!.Message, Does.Contain("x.Balance * 2").And.Contain("AllowClientEvaluation()"));
+        Assert.That(await repo.SumAsync(x => x.Balance * 2, One().AllowClientEvaluation()), Is.EqualTo(20m));
+        Assert.That(await ((IAggregateReadRepository<Account>)repo).MaxAsync(x => x.Balance * 2, One().AllowClientEvaluation()), Is.EqualTo(20m));
     }
 
     [Test]
