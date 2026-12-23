@@ -3,6 +3,7 @@ using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.MySql.Extensions;
 using eQuantic.Core.Data.MySql.Repository;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.TestInfrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.MariaDb;
 using eQuantic.Core.Data.Relational.Extensions;
@@ -52,7 +53,7 @@ public sealed class MariaDbTests
         }
         catch (Exception ex)
         {
-            _startupError = ex;
+            _startupError = await TestDatabase.DescribeAsync(_container, ex);
         }
     }
 
@@ -108,10 +109,7 @@ public sealed class MariaDbTests
     [SetUp]
     public void RequireDocker()
     {
-        if (_startupError is not null)
-        {
-            Assert.Ignore($"MariaDB test container is unavailable (Docker required): {_startupError.Message}");
-        }
+        TestDatabase.EnsureStarted("MariaDB", _startupError);
     }
 
     private IServiceScope NewScope() => _provider!.CreateScope();

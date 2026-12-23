@@ -33,6 +33,10 @@ jobs:
       - name: Build
         run: dotnet build eQuantic.Core.Data.sln -c Release --no-restore
       - name: Test (net8.0 + net10.0)
+        # The Linux job is the one that proves the providers: a database that does not start there fails
+        # its suite instead of skipping it. Windows runners have no Linux containers, so they skip.
+        env:
+          EQUANTIC_TESTS_REQUIRE_DATABASES: ${{ runner.os == 'Linux' }}
         run: dotnet test eQuantic.Core.Data.sln -c Release --no-build --logger "console;verbosity=minimal"
 
   pack:

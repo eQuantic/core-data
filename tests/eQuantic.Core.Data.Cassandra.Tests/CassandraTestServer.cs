@@ -3,6 +3,7 @@ using eQuantic.Core.Data.Cassandra.Extensions;
 using eQuantic.Core.Data.Cassandra.Repository;
 using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.TestInfrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.Cassandra;
 using global::Cassandra;
@@ -44,7 +45,7 @@ public sealed class CassandraTestServer
         }
         catch (Exception ex)
         {
-            _startupError = ex;
+            _startupError = await TestDatabase.DescribeAsync(_container, ex);
         }
     }
 
@@ -60,10 +61,7 @@ public sealed class CassandraTestServer
     /// <summary>Skips the calling test when the container could not start (Docker unavailable).</summary>
     public static void EnsureAvailable()
     {
-        if (_startupError is not null)
-        {
-            Assert.Ignore($"Cassandra test container is unavailable (Docker required): {_startupError.Message}");
-        }
+        TestDatabase.EnsureStarted("Cassandra", _startupError);
     }
 
     /// <summary>Creates a fresh, isolated keyspace with the test model (and optional migrations) registered.</summary>

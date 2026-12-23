@@ -1,6 +1,7 @@
 using eQuantic.Core.Data.MySql.Extensions;
 using eQuantic.Core.Data.MySql.Repository;
 using eQuantic.Core.Data.Relational.Repository;
+using eQuantic.Core.Data.TestInfrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using MySqlConnector;
 using Testcontainers.MariaDb;
@@ -175,7 +176,7 @@ public sealed class MariaDbNamedLockTests : NamedLockSuite
         }
         catch (Exception exception)
         {
-            _startupError = exception;
+            _startupError = await TestDatabase.DescribeAsync(_container, exception);
         }
     }
 
@@ -191,10 +192,7 @@ public sealed class MariaDbNamedLockTests : NamedLockSuite
     [SetUp]
     public void RequireDocker()
     {
-        if (_startupError is not null)
-        {
-            Assert.Ignore($"MariaDB test container is unavailable (Docker required): {_startupError.Message}");
-        }
+        TestDatabase.EnsureStarted("MariaDB", _startupError);
     }
 
     protected override string ConnectionString => _container!.GetConnectionString();

@@ -4,6 +4,7 @@ using eQuantic.Core.Data.CosmosDb.Extensions;
 using eQuantic.Core.Data.CosmosDb.Repository;
 using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.TestInfrastructure;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -122,7 +123,7 @@ public sealed class CosmosTestServer
         }
         catch (Exception ex)
         {
-            _startupError = ex;
+            _startupError = await TestDatabase.DescribeAsync(_container, ex);
         }
     }
 
@@ -210,10 +211,7 @@ public sealed class CosmosTestServer
     /// <summary>Skips the calling test when the emulator could not start.</summary>
     public static void EnsureAvailable()
     {
-        if (_startupError is not null)
-        {
-            Assert.Ignore($"Cosmos emulator is unavailable (Docker required): {_startupError.Message}");
-        }
+        TestDatabase.EnsureStarted("Cosmos DB", _startupError);
     }
 }
 

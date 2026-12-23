@@ -29,4 +29,9 @@
         <Using Include="NUnit.Framework" />
     </ItemGroup>
 
+    <ItemGroup>
+        <!-- One rule for a database that did not start: skipped on a machine without Docker, failed in CI. -->
+        <Compile Include="../Shared/TestDatabase.cs" Link="Shared/TestDatabase.cs" />
+    </ItemGroup>
+
 </Project>

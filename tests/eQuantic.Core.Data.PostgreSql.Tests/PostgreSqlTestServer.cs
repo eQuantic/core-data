@@ -2,6 +2,7 @@ using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.PostgreSql.Extensions;
 using eQuantic.Core.Data.PostgreSql.Repository;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.TestInfrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -33,7 +34,7 @@ public sealed class PostgreSqlTestServer
         }
         catch (Exception ex)
         {
-            _startupError = ex;
+            _startupError = await TestDatabase.DescribeAsync(_container, ex);
         }
     }
 
@@ -49,10 +50,7 @@ public sealed class PostgreSqlTestServer
     /// <summary>Skips the calling test when the container could not start (Docker unavailable).</summary>
     public static void EnsureAvailable()
     {
-        if (_startupError is not null)
-        {
-            Assert.Ignore($"PostgreSQL test container is unavailable (Docker required): {_startupError.Message}");
-        }
+        TestDatabase.EnsureStarted("PostgreSQL", _startupError);
     }
 
     /// <summary>Creates a fresh, isolated database with the test model registered.</summary>
