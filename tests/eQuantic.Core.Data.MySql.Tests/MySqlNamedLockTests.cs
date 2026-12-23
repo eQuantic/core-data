@@ -159,7 +159,7 @@ public sealed class MySqlNamedLockTests : NamedLockSuite
         services.AddMySqlDatabase(connectionString, _ => { });
 }
 
-/// <summary>The named-lock suite against MariaDB (a container of its own, for this fixture).</summary>
+/// <summary>The named-lock suite against the project's MariaDB.</summary>
 [TestFixture]
 public sealed class MariaDbNamedLockTests : NamedLockSuite
 {
@@ -167,27 +167,7 @@ public sealed class MariaDbNamedLockTests : NamedLockSuite
     private Exception? _startupError;
 
     [OneTimeSetUp]
-    public async Task StartAsync()
-    {
-        try
-        {
-            _container = new MariaDbBuilder().Build();
-            await _container.StartAsync();
-        }
-        catch (Exception exception)
-        {
-            _startupError = await TestDatabase.DescribeAsync(_container, exception);
-        }
-    }
-
-    [OneTimeTearDown]
-    public async Task StopAsync()
-    {
-        if (_container is not null)
-        {
-            await _container.DisposeAsync();
-        }
-    }
+    public async Task StartAsync() => (_container, _startupError) = await MariaDbSuiteServer.ServerAsync();
 
     [SetUp]
     public void RequireDocker()

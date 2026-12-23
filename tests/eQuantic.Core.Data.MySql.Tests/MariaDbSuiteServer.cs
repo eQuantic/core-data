@@ -7,8 +7,8 @@ using Testcontainers.MariaDb;
 namespace eQuantic.Core.Data.MySql.Tests;
 
 /// <summary>
-///     One MariaDB for the suites that take a database per test, started by the first of them. The container goes with the
-///     run (Testcontainers' reaper removes it).
+///     The project's one MariaDB, started by the first fixture that asks for it: beside the MySQL one, a server per fixture is
+///     load the CI runners do not have. The container goes with the run (Testcontainers' reaper removes it).
 /// </summary>
 internal static class MariaDbSuiteServer
 {
@@ -29,13 +29,21 @@ internal static class MariaDbSuiteServer
         }
     }
 
+    /// <summary>The server, or what stopped it from starting.</summary>
+    public static Task<(MariaDbContainer? Container, Exception? Error)> ServerAsync() => Server.Value;
+
     /// <summary>A fresh database with the given services, no migration run.</summary>
     public static async Task<ServiceProvider> NewDatabaseAsync(Action<IServiceCollection> register)
     {
         var (container, error) = await Server.Value;
         TestDatabase.EnsureStarted("MariaDB", error);
 
-        var builder = new MySqlConnectionStringBuilder(container!.GetConnectionString()) { UserID = "root" };
+        var builder = new MySqlConnectionStringBuilder(container!.GetConnectionString())
+        {
+            UserID = "root",
+            // Each test's database has a pool of its own, on a server that takes 151 connections: an idle one is let go.
+            ConnectionIdleTimeout = 10,
+        };
         var name = "suite_" + Guid.NewGuid().ToString("N");
         await using (var connection = new MySqlConnection(builder.ConnectionString))
         {

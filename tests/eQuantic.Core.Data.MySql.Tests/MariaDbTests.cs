@@ -13,7 +13,7 @@ namespace eQuantic.Core.Data.MySql.Tests;
 /// <summary>
 ///     Exercises the MariaDB dialect against a real server: the same MySQL engine and driver, plus
 ///     <c>INSERT … RETURNING</c> — generated keys are read back into the entities, the capability the MySQL
-///     dialect honestly rejects. The fixture boots its own container and shares one schema across its tests.
+///     dialect honestly rejects. The fixture shares one schema across its tests, on the project's MariaDB.
 /// </summary>
 [TestFixture]
 public sealed class MariaDbTests
@@ -29,8 +29,11 @@ public sealed class MariaDbTests
     {
         try
         {
-            _container = new MariaDbBuilder().Build();
-            await _container.StartAsync();
+            (_container, _startupError) = await MariaDbSuiteServer.ServerAsync();
+            if (_container is null || _startupError is not null)
+            {
+                return;
+            }
 
             var services = new ServiceCollection();
             // The bulk-load scenario rides LOAD DATA LOCAL INFILE, which the client opts into here.
@@ -53,7 +56,7 @@ public sealed class MariaDbTests
         }
         catch (Exception ex)
         {
-            _startupError = await TestDatabase.DescribeAsync(_container, ex);
+            _startupError = ex;
         }
     }
 
@@ -100,10 +103,6 @@ public sealed class MariaDbTests
 
         _scope?.Dispose();
         _provider?.Dispose();
-        if (_container is not null)
-        {
-            await _container.DisposeAsync();
-        }
     }
 
     [SetUp]
