@@ -20,8 +20,17 @@ double mean   = await aggregates.AverageAsync(p => p.Quantity, inCategory);
   to fetching the matching rows and aggregating client-side — behind the same
   [gates](pushdown.md) as any read, never silently.
 
-A computed selector (`p => p.Price * p.Quantity`) aggregates client-side over a narrowed fetch —
-correct first, pushed when provable.
+A computed selector (`p => p.Price * p.Quantity`) is computed by the database on the relational engines
+when it is arithmetic (`+`, `-`, `*`, and `/` where C# does not truncate) over mapped numbers and
+constants. A selector SQL cannot compute (a method of your own) needs every row, so it throws unless the
+read says `.AllowClientEvaluation()`. The other stores compute it over a narrowed fetch.
+
+`AllAsync` asks a relational database for one row the predicate does not accept. Cassandra has no `NOT`,
+so the predicate is tested here, over the columns it reads, and the rows stop at the first one it does not
+accept.
+
+An aggregate runs over what a [customization](customizations.md) returns: a count over one that ends in
+`Take(3)` answers three.
 
 **An enum stored as its labels** (`[EnumType]`, or `Enum<TEnum>()` on the model) aggregates by its
 members' values, as C# does, never by the labels' text. `MinAsync(t => t.Priority)` answers the member

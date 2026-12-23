@@ -40,6 +40,8 @@
       href: querying/predicates.md
     - name: Sorting and paging
       href: querying/paging.md
+    - name: Customizations
+      href: querying/customizations.md
     - name: Projections
       href: querying/projections.md
     - name: Aggregates and GROUP BY

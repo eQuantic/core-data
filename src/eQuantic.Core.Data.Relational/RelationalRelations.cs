@@ -91,10 +91,11 @@ internal sealed class RelationalRelations(RelationalModel model, Func<Type, Lamb
     /// <param name="related">The related member.</param>
     /// <param name="parameters">The statement's bound values, appended to.</param>
     /// <param name="shape">What the subquery selects, given the column and how the statement names it; the column when omitted.</param>
+    /// <param name="ownerReference">What the statement calls the entity's rows: an alias, or its table when omitted.</param>
     public string Value(SqlDialect dialect, RelationalEntityConfiguration owner, RelatedMember related, List<object?> parameters,
-        Func<RelationalColumn, string, string>? shape = null)
+        Func<RelationalColumn, string, string>? shape = null, string? ownerReference = null)
     {
-        return Step(0, owner, dialect.Quote(owner.TableName));
+        return Step(0, owner, ownerReference ?? dialect.Quote(owner.TableName));
 
         string Step(int index, RelationalEntityConfiguration from, string reference)
         {

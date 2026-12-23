@@ -3,6 +3,25 @@ using eQuantic.Core.Data.Query;
 namespace eQuantic.Core.Data.Relational;
 
 /// <summary>
+///     What a predicate needs from the query it sits in when it reaches beyond its own row: the qualified column of
+///     an enclosing row (the correlation inside a subquery), and the subqueries for a set the predicate tests.
+/// </summary>
+internal sealed class SqlRenderContext
+{
+    /// <summary>Renders a member of an enclosing row, qualified by that row's level.</summary>
+    public required Func<ParameterMember, string> Enclosing { get; init; }
+
+    /// <summary>Whether a member of an enclosing row can hold null.</summary>
+    public required Func<ParameterMember, bool> EnclosingNullable { get; init; }
+
+    /// <summary>Renders a predicate over a set of the read's own recording.</summary>
+    public required Func<SetFilter, string> Set { get; init; }
+
+    /// <summary>Renders a scalar of such a set compared to a value.</summary>
+    public required Func<SetComparisonFilter, string> SetComparison { get; init; }
+}
+
+/// <summary>
 ///     Renders the dialect-agnostic <see cref="QueryFilter" /> model into a parameterized SQL predicate. SQL is a
 ///     complete target for the model — <c>AND</c>/<c>OR</c>/<c>NOT</c>, <c>&lt;&gt;</c> and <c>NULL</c> are native —
 ///     so, unlike CQL, almost every filter pushes down whole. C# semantics are preserved where SQL's three-valued
@@ -24,8 +43,10 @@ internal static class SqlFilterRenderer
     ///     The table reference the filter's columns are qualified with — a subquery's alias — or <c>null</c> to leave them
     ///     unqualified (the statement's own table, which a correlation then names by its table name).
     /// </param>
+    /// <param name="context">What a predicate that reaches an enclosing row, or a set of the read, needs of the query around it.</param>
     public static string Render(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
-        List<object?> parameters, RelationalRelations? relations = null, string? qualifier = null)
+        List<object?> parameters, RelationalRelations? relations = null, string? qualifier = null,
+        SqlRenderContext? context = null)
     {
         return Visit(filter);
 
@@ -48,11 +69,33 @@ internal static class SqlFilterRenderer
             CollectionFilter collection => Membership(collection),
             TupleComparisonFilter tuple => dialect.TupleComparison(
                 tuple.Members.Select(Column).ToList(), tuple.Operator, tuple.Values.Select(Bind).ToList()),
+            SetFilter set => Within().Set(set),
+            SetComparisonFilter setComparison => Within().SetComparison(setComparison),
             _ => throw new NotSupportedException($"Cannot render the filter '{node.GetType().Name}' to SQL."),
         };
 
+        // A predicate that reaches beyond its row only renders inside a query that can say where that row is.
+        SqlRenderContext Within() =>
+            context ?? throw new NotSupportedException("A predicate over the queried set renders only inside a translated read.");
+
         string Comparison(ComparisonFilter comparison)
         {
+            if (comparison.Value is ParameterMember enclosing)
+            {
+                if (EnumOrder.IsOrdered(comparison.Operator) && LabelEnum(comparison.Member) is not null)
+                {
+                    throw new NotSupportedException(
+                        $"'{comparison.Member}' is stored as its enum's labels, whose text does not order as the enum's members do.");
+                }
+
+                // A correlation: both sides are columns, so C#'s null semantics need the null-safe forms whenever
+                // both can be null — and only then, since the plain form is the one an index serves.
+                var correlated = Within();
+                return Translation.SqlNulls.Compare(
+                    Column(comparison.Member), Translation.SqlNulls.CanBeNull(ColumnOf(comparison.Member)),
+                    comparison.Operator, correlated.Enclosing(enclosing), correlated.EnclosingNullable(enclosing));
+            }
+
             var column = Column(comparison.Member);
             if (comparison.Value is null)
             {
@@ -193,9 +236,12 @@ internal static class SqlFilterRenderer
                 return fragment;
             }
 
-            return function.Value is null
-                ? throw new NotSupportedException($"A comparison of '{function.Function}({function.Member})' to NULL has no defined result.")
-                : $"{fragment} {Operator(op)} {Bind(function.Value)}";
+            return function.Value switch
+            {
+                null => throw new NotSupportedException($"A comparison of '{function.Function}({function.Member})' to NULL has no defined result."),
+                ParameterMember enclosing => $"{fragment} {Operator(op)} {Within().Enclosing(enclosing)}",
+                _ => $"{fragment} {Operator(op)} {Bind(function.Value)}",
+            };
         }
 
         string In(InFilter inFilter)
@@ -258,6 +304,12 @@ internal static class SqlFilterRenderer
 
         string Bind(object? value)
         {
+            // A reference to another row, or to a set, is never a value: binding one would send the marker itself.
+            if (value is ParameterMember or RowMember or SetScalar)
+            {
+                throw new NotSupportedException("Only a constant can be bound here; a reference to another row cannot.");
+            }
+
             parameters.Add(dialect.BindValue(value));
             return "@p" + (parameters.Count - 1);
         }

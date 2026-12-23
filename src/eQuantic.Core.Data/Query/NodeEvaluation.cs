@@ -18,8 +18,16 @@ namespace eQuantic.Core.Data.Query;
 /// </summary>
 internal static class NodeEvaluation
 {
-    /// <summary>The shared serializer: its reflection caches make repeated conversion cheap, and it is thread-safe.</summary>
-    public static ExpressionSerializer Serializer { get; } = new();
+    /// <summary>
+    ///     The shared serializer: its reflection caches make repeated conversion cheap, and it is thread-safe.
+    ///     <para>
+    ///         Queryable constants stay constants holding their query. By default the serializer swaps them for a
+    ///         placeholder meant to be re-bound on another machine, which drops the very thing a translator has to
+    ///         know: which query a customization's predicate ranges over (see <see cref="QueryRecorder" />). An
+    ///         in-memory queryable used as a value list keeps its values the same way.
+    ///     </para>
+    /// </summary>
+    public static ExpressionSerializer Serializer { get; } = new(new ExpressionSerializerOptions { DetectQueryableRoots = false });
 
     /// <summary>Strips compiler-inserted conversions so a member/constant underneath is reached.</summary>
     public static ExpressionNode Unwrap(ExpressionNode node) => node switch

@@ -22,6 +22,16 @@ namespace eQuantic.Core.Data.Query;
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public static class FilterInterpreter
 {
+    /// <summary>
+    ///     The parameter whose members are the columns of the row being tested, while a lambda is interpreted in
+    ///     scope (<see cref="Interpret(LambdaNode)" />): members read from any other parameter belong to an
+    ///     enclosing row and become <see cref="ParameterMember" /> values. Unset, every parameter-rooted member is a
+    ///     column — a top-level predicate has only one parameter. Interpretation never awaits, so the scope cannot
+    ///     leak across threads.
+    /// </summary>
+    [ThreadStatic]
+    private static int? _row;
+
     /// <summary>Interprets a predicate into the filter model.</summary>
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <param name="predicate">The predicate.</param>
@@ -48,6 +58,64 @@ public static class FilterInterpreter
     /// <summary>Interprets a node-model predicate body (or one of its conjuncts/branches) into the filter model.</summary>
     /// <param name="body">The predicate body node.</param>
     public static QueryFilter Interpret(ExpressionNode body) => Visit(body);
+
+    /// <summary>
+    ///     Interprets a lambda in its own scope: its parameter's members are the tested row's columns, and a member
+    ///     of any enclosing lambda's parameter is a <see cref="ParameterMember" /> — the correlation of a predicate
+    ///     over a set (<c>newer =&gt; newer.CustomerId == order.CustomerId</c>).
+    /// </summary>
+    /// <param name="lambda">The lambda node.</param>
+    /// <param name="body">The part of its body to interpret; the whole body when omitted.</param>
+    internal static QueryFilter Interpret(LambdaNode lambda, ExpressionNode? body = null)
+    {
+        var enclosing = _row;
+        _row = lambda.Parameters is [var parameter, ..] ? parameter.Id : null;
+        try
+        {
+            return Visit(body ?? lambda.Body);
+        }
+        finally
+        {
+            _row = enclosing;
+        }
+    }
+
+    /// <summary>
+    ///     Reads an operand as the model's value for it: a member of the tested row (<see cref="RowMember" />), a
+    ///     member of an enclosing row (<see cref="ParameterMember" />), a scalar of a set (<see cref="SetScalar" />),
+    ///     or a constant.
+    /// </summary>
+    /// <param name="lambda">The lambda the operand belongs to.</param>
+    /// <param name="node">The operand.</param>
+    internal static object? Operand(LambdaNode lambda, ExpressionNode node)
+    {
+        var enclosing = _row;
+        _row = lambda.Parameters is [var parameter, ..] ? parameter.Id : null;
+        try
+        {
+            return Operand(node);
+        }
+        finally
+        {
+            _row = enclosing;
+        }
+    }
+
+    /// <summary>The member path a key selector reads from its parameter — <c>x =&gt; x.Customer.Name</c> → <c>Customer.Name</c>.</summary>
+    /// <param name="selector">The selector lambda.</param>
+    internal static string? KeyPath(LambdaNode selector)
+    {
+        var enclosing = _row;
+        _row = selector.Parameters is [var parameter, ..] ? parameter.Id : null;
+        try
+        {
+            return Path(selector.Body);
+        }
+        finally
+        {
+            _row = enclosing;
+        }
+    }
 
     /// <summary>
     ///     Rebuilds a typed predicate for a body node of a converted lambda — e.g. a conjunct the dialect refused,
@@ -141,6 +209,19 @@ public static class FilterInterpreter
 
     private static QueryFilter Compare(BinaryNode binary, ComparisonOperator op)
     {
+        // A scalar of a set compared to anything — orders.Count(...) > 1, order.PlacedAt == orders.Max(...) —
+        // keeps the scalar on the left; it must be recognised before the operands are read as values, because
+        // reading it as a value would run the recording.
+        if (SetExpressions.TryScalar(binary.Left, out var leftScalar))
+        {
+            return new SetComparisonFilter(leftScalar, op, Operand(binary.Right));
+        }
+
+        if (SetExpressions.TryScalar(binary.Right, out var rightScalar))
+        {
+            return new SetComparisonFilter(rightScalar, Flip(op), Operand(binary.Left));
+        }
+
         // x.Name.ToLower() == v (or ToUpper, either side): the member's folded text against the value as it is.
         if (op is ComparisonOperator.Equal or ComparisonOperator.NotEqual
             && (CaseFolded(binary.Left, binary.Right, out var folded) || CaseFolded(binary.Right, binary.Left, out folded)))
@@ -260,6 +341,13 @@ public static class FilterInterpreter
 
     private static QueryFilter Call(MethodCallNode call)
     {
+        // A predicate over a set of the read's own recording — orders.Any(...), orders.All(...),
+        // orders.Select(...).Contains(...) — is kept whole for the provider to translate as a subquery.
+        if (SetExpressions.TryFilter(call, Operand, out var setFilter))
+        {
+            return setFilter;
+        }
+
         if (TryText(call, out var textFilter))
         {
             return textFilter;
@@ -545,7 +633,7 @@ public static class FilterInterpreter
     {
         switch (filter)
         {
-            case ComparisonFilter { Operator: ComparisonOperator.Equal } comparison:
+            case ComparisonFilter { Operator: ComparisonOperator.Equal, Value: not (RowMember or ParameterMember) } comparison:
                 member = comparison.Member;
                 values = [comparison.Value];
                 return true;
@@ -571,7 +659,7 @@ public static class FilterInterpreter
             current = member.Expression is null ? null : Unwrap(member.Expression);
         }
 
-        if (current is not ParameterNode || parts.Count == 0)
+        if (current is not ParameterNode parameter || parts.Count == 0 || (_row is { } row && parameter.Id != row))
         {
             return null;
         }
@@ -580,14 +668,60 @@ public static class FilterInterpreter
         return string.Join(".", parts);
     }
 
+    /// <summary>The member of an enclosing row the node reads, while a lambda is interpreted in scope; else null.</summary>
+    private static ParameterMember? EnclosingMember(ExpressionNode node)
+    {
+        if (_row is not { } row)
+        {
+            return null;
+        }
+
+        var parts = new List<string>();
+        var current = Unwrap(node);
+        while (current is MemberNode member)
+        {
+            parts.Add(member.Member.Name);
+            current = member.Expression is null ? null : Unwrap(member.Expression);
+        }
+
+        if (current is not ParameterNode parameter || parameter.Id == row || parts.Count == 0)
+        {
+            return null;
+        }
+
+        parts.Reverse();
+        return new ParameterMember(parameter.Id, string.Join(".", parts));
+    }
+
+    /// <summary>
+    ///     An operand as the model's value for it: a set scalar, a member of the tested row, a member of an
+    ///     enclosing row, or a constant.
+    /// </summary>
+    private static object? Operand(ExpressionNode node)
+    {
+        if (SetExpressions.TryScalar(node, out var scalar))
+        {
+            return scalar;
+        }
+
+        return Path(node) is { } path ? new RowMember(path) : Value(node);
+    }
+
     /// <summary>
     ///     The value of a constant operand — folded, or structural-but-parameter-free and evaluated by
     ///     <see cref="NodeEvaluation" /> (the same folding LINQ providers apply at translation time).
     /// </summary>
-    private static object? Value(ExpressionNode node) =>
-        NodeEvaluation.TryValue(node, out var value)
+    private static object? Value(ExpressionNode node)
+    {
+        if (EnclosingMember(node) is { } enclosing)
+        {
+            return enclosing;
+        }
+
+        return NodeEvaluation.TryValue(node, out var value)
             ? value
             : throw new NotSupportedException("Each filter clause must compare a member to a constant value.");
+    }
 
     /// <summary>The elements of a constant collection (folded, inline-structural, or evaluated parameter-free).</summary>
     private static IReadOnlyList<object?> Values(ExpressionNode node) =>

@@ -4,6 +4,7 @@ using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using eQuantic.Core.Data.Diagnostics;
 using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Relational.Translation;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Core.Data.Repository.Read;
@@ -118,9 +119,9 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         ReadShapes.RefuseRowWindow(options, "CountAsync");
         ReadShapes.RefuseRowLocks(options, "CountAsync");
         var plan = GatedPlan(options, null);
-        if (plan.Residual.Count == 0)
+        if (plan.IsNative)
         {
-            var sql = $"SELECT COUNT(*) FROM {_dialect.Quote(_configuration.TableName)}"
+            var sql = $"SELECT COUNT(*) FROM {From(plan)}"
                       + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
             return await UnitOfWork.RetryAsync(write: false, async _ =>
             {
@@ -145,6 +146,25 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     {
         ReadShapes.RefuseRowWindow(options, "AllAsync");
         ReadShapes.RefuseRowLocks(options, "AllAsync");
+        var plan = GatedPlan(options, null);
+        if (plan.IsNative)
+        {
+            var test = FilterInterpreter.ToNode(RelationalSql.Prepared(NotNull(predicate), UnitOfWork.Relations));
+            if (TryRender(test, plan.Parameters, out var condition))
+            {
+                // A row the predicate does not accept answers for all of them. One SQL cannot decide counts as not accepted,
+                // as it does in C#.
+                var failing = plan with
+                {
+                    Where = (plan.Where.Length > 0 ? plan.Where + " AND " : string.Empty) + $"CASE WHEN {condition} THEN 1 ELSE 0 END = 0",
+                };
+                var sql = SelectSql([_configuration.Key], failing, null, false, 1, null);
+                return !await ScalarAsync(sql, plan.Parameters, _ => true, cancellationToken).ConfigureAwait(false);
+            }
+
+            RequireClientEvaluation(options, $"The predicate '{predicate.Body}' cannot be expressed in SQL");
+        }
+
         return (await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false)).All(predicate.Compile());
     }
 
@@ -227,6 +247,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     public async Task<TResult?> MinAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await AggregateAsync(selector, options, cancellationToken,
             column => $"MIN({_dialect.SortKey(column, _dialect.Quote(column.Name))})",
+            value => $"MIN({value})",
             Extreme<TResult>,
             rows => rows.Count == 0 ? default : rows.Min(selector.Compile()), arithmetic: false).ConfigureAwait(false);
 
@@ -235,6 +256,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     public async Task<TResult?> MaxAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await AggregateAsync(selector, options, cancellationToken,
             column => $"MAX({_dialect.SortKey(column, _dialect.Quote(column.Name))})",
+            value => $"MAX({value})",
             Extreme<TResult>,
             rows => rows.Count == 0 ? default : rows.Max(selector.Compile()), arithmetic: false).ConfigureAwait(false);
 
@@ -243,6 +265,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     public async Task<double> AverageAsync<TValue>(Expression<Func<TEntity, TValue>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await AggregateAsync(selector, options, cancellationToken,
             column => $"AVG(CAST({_dialect.Quote(column.Name)} AS {_dialect.SqlType(typeof(double))}))",
+            value => $"AVG(CAST({value} AS {_dialect.SqlType(typeof(double))}))",
             (value, _) => Convert.ToDouble(value),
             rows => rows.Count == 0 ? 0d : rows.Average(row => Convert.ToDouble(selector.Compile()(row))), arithmetic: true).ConfigureAwait(false);
 
@@ -258,8 +281,8 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
     private async Task<TResult> AggregateAsync<TSelected, TResult>(Expression<Func<TEntity, TSelected>> selector,
         QueryOptions<TEntity>? options, CancellationToken cancellationToken,
-        Func<RelationalColumn, string> aggregate, Func<object, Type?, TResult> convert, Func<List<TEntity>, TResult> clientFallback,
-        bool arithmetic)
+        Func<RelationalColumn, string> aggregate, Func<string, string> computed, Func<object, Type?, TResult> convert,
+        Func<List<TEntity>, TResult> clientFallback, bool arithmetic)
     {
         ReadShapes.RefuseRowWindow(options, "an aggregate");
         ReadShapes.RefuseRowLocks(options, "an aggregate");
@@ -272,17 +295,18 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         if (column is not null)
         {
             var plan = GatedPlan(options, null);
-            if (plan.Residual.Count == 0)
+            if (plan.IsNative)
             {
-                var sql = $"SELECT {aggregate(column)} FROM {_dialect.Quote(_configuration.TableName)}"
+                var sql = $"SELECT {aggregate(column)} FROM {From(plan)}"
                           + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
-                return await UnitOfWork.RetryAsync(write: false, async _ =>
-                {
-                    await using var command = await UnitOfWork.CommandAsync(sql, plan.Parameters, cancellationToken).ConfigureAwait(false);
-                    var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-                    return result is null or DBNull ? default! : convert(result, LabelEnumOf(column));
-                }, cancellationToken).ConfigureAwait(false);
+                return await ScalarAsync(sql, plan.Parameters, result => convert(result, LabelEnumOf(column)), cancellationToken)
+                    .ConfigureAwait(false);
             }
+        }
+        else if (await ComputedAsync(selector, options, computed, result => convert(result, null), cancellationToken).ConfigureAwait(false)
+                 is { Answered: true } answer)
+        {
+            return answer.Value;
         }
 
         return clientFallback(await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false));
@@ -323,7 +347,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         var predicate = having is null ? null : GroupInterpreter.InterpretHaving(having, group.Key);
         var plan = GatedPlan(options, null);
 
-        if (plan.Residual.Count > 0)
+        if (!plan.IsNative)
         {
             var rows = await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false);
             var groups = rows.GroupBy(keySelector.Compile());
@@ -348,7 +372,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             .ToList();
 
         var grouped = string.Join(", ", keys.Select(column => _dialect.Quote(column.Name)));
-        var sql = $"SELECT {string.Join(", ", select)} FROM {_dialect.Quote(_configuration.TableName)}"
+        var sql = $"SELECT {string.Join(", ", select)} FROM {From(plan)}"
                   + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty)
                   + $" GROUP BY {grouped}"
                   + (predicate is not null ? $" HAVING {HavingSql(predicate)}" : string.Empty);
@@ -537,7 +561,14 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         }
 
         var extra = continuationToken is null ? null : KeyAfter(ReadToken(continuationToken));
-        var items = await SelectAsync(options, pageSize, null, true, cancellationToken, extra).ConfigureAwait(false);
+        if (Composed(options, null) is { } composed && (composed.HasClientSteps || composed.Translation.Level.Orderings.Count > 0))
+        {
+            throw new NotSupportedException(
+                "Keyset paging orders by the key and runs on the store; a customization that orders the read, or that the store " +
+                "cannot run whole, is not supported. Use GetPagedAsync, or sort each page client-side.");
+        }
+
+        var items = await SelectAsync(options, pageSize, null, true, cancellationToken, continued: extra).ConfigureAwait(false);
         var token = items.Count < pageSize ? null : WriteToken(_configuration.Key.Property.GetValue(items[^1]));
         return new ContinuedResult<TEntity>(items, token);
     }
@@ -555,9 +586,20 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
         ReadShapes.RefuseRowWindow(options, "GetStreamAsync");
         var plan = GatedPlan(options, null);
+        if (plan.ClientSteps is ComposedRead<TEntity> composed)
+        {
+            // Its last steps need every row before they answer the first.
+            foreach (var row in await FinishedAsync(composed, cancellationToken).ConfigureAwait(false))
+            {
+                yield return row;
+            }
+
+            yield break;
+        }
+
         var residuals = Compile(plan.Residual);
         var selected = _configuration.Columns;
-        var sql = SelectSql(selected, plan.Where, options, false, null, null, plan.Parameters);
+        var sql = SelectSql(selected, plan, options, false, null, null);
 
         await using var command = await UnitOfWork.CommandAsync(sql, plan.Parameters, cancellationToken).ConfigureAwait(false);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -603,7 +645,9 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             notes.Add("Skip/Take render as the dialect's LIMIT/OFFSET (a skip alone as its bare offset); no count runs.");
         }
 
-        var plan = RelationalSql.Plan(_dialect, _configuration, options, null, global, UnitOfWork.Relations);
+        var composed = Composed(options, null);
+        var plan = composed?.Plan() ?? RelationalSql.Plan(_dialect, _configuration, options, null, global, UnitOfWork.Relations);
+        notes.AddRange(composed?.Notes() ?? []);
         foreach (var relation in RelationalSql.Relations(options, null, global, UnitOfWork.Relations))
         {
             notes.Add($"'{relation.Text}' runs as a correlated {(relation.Negated ? "NOT EXISTS" : "EXISTS")} over " +
@@ -620,16 +664,19 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             }
         }
 
-        var sql = SelectSql(_configuration.Columns, plan.Where, options, false, null, null, plan.Parameters);
+        var sql = SelectSql(_configuration.Columns, plan, options, false, null, null);
 
-        if (plan.Residual.Count > 0)
+        if (!plan.IsNative)
         {
             if (!RelationalQueryOptionsExtensions.IsClientEvaluationOptedIn(options))
             {
                 notes.Add("Requires .AllowClientEvaluation(): part of the filter cannot be expressed in SQL and runs client-side.");
             }
 
-            notes.Add("Rows are fetched without LIMIT/OFFSET and filtered client-side; paging applies after the residual.");
+            if (plan.Residual.Count > 0)
+            {
+                notes.Add("Rows are fetched without LIMIT/OFFSET and filtered client-side; paging applies after the residual.");
+            }
         }
 
         notes.Add("Partition scoping does not apply to a relational store.");
@@ -638,9 +685,9 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             _dialect.System,
             sql,
             plan.Parameters,
-            plan.Residual.Count > 0 ? plan.ResidualText : null,
+            plan.IsNative ? null : composed?.ClientText ?? plan.ResidualText,
             serverSideFiltering: false,
-            clientEvaluation: plan.Residual.Count > 0,
+            clientEvaluation: !plan.IsNative,
             partitionScoped: false,
             notes);
     }
@@ -663,7 +710,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         var members = EntityReads.Members(selector) ?? throw new NotSupportedException(DistinctMembersOnly);
         var plan = GatedPlan(options, filter);
 
-        if (plan.Residual.Count > 0)
+        if (!plan.IsNative)
         {
             var rows = await SelectAsync(options, null, null, false, cancellationToken, filter, members).ConfigureAwait(false);
             return rows.Select(selector.Compile()).Distinct().ToList();
@@ -673,7 +720,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         var projector = RelationalMapCompiler.GetOrCompile(selector, selected)
                         ?? throw new NotSupportedException(DistinctMembersOnly);
         var sql = $"SELECT DISTINCT {string.Join(", ", selected.Select(column => _dialect.Quote(column.Name)))}"
-                  + $" FROM {_dialect.Quote(_configuration.TableName)}"
+                  + $" FROM {From(plan)}"
                   + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
 
         return await UnitOfWork.RetryAsync<IReadOnlyList<TResult>>(write: false, async _ =>
@@ -768,10 +815,11 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
     internal Task<List<TEntity>> SelectAsync(QueryOptions<TEntity>? options, int? limit, int? offset,
         bool orderByKeyWhenUnsorted, CancellationToken cancellationToken,
-        Expression<Func<TEntity, bool>>? extraFilter = null, IReadOnlyCollection<string>? mapColumns = null) =>
+        Expression<Func<TEntity, bool>>? extraFilter = null, IReadOnlyCollection<string>? mapColumns = null,
+        Expression<Func<TEntity, bool>>? continued = null) =>
         // The read funnel runs whole under the transient-retry policy (a no-op unless one is registered).
         UnitOfWork.RetryAsync(write: false,
-            _ => SelectCoreAsync(options, limit, offset, orderByKeyWhenUnsorted, cancellationToken, extraFilter, mapColumns),
+            _ => SelectCoreAsync(options, limit, offset, orderByKeyWhenUnsorted, cancellationToken, extraFilter, mapColumns, continued),
             cancellationToken);
 
     /// <summary>
@@ -802,7 +850,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         if (mapColumns is not null && options is not { IncludePaths.Count: > 0 })
         {
             var plan = GatedPlan(options, null);
-            if (plan.Residual.Count == 0)
+            if (plan.IsNative)
             {
                 var selected = SelectedColumns(mapColumns, plan);
                 if (RelationalMapCompiler.GetOrCompile(map, selected) is { } projector)
@@ -818,8 +866,8 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                         activity?.SetTag("db.system", _dialect.System);
                         activity?.SetTag("equantic.client_evaluation", false);
 
-                        var sql = SelectSql(selected, plan.Where, options, orderByKeyWhenUnsorted || offset is not null,
-                            limit, offset, plan.Parameters);
+                        var sql = SelectSql(selected, plan, options, orderByKeyWhenUnsorted || offset is not null,
+                            limit, offset);
                         await using var command = await UnitOfWork.CommandAsync(sql, plan.Parameters, cancellationToken).ConfigureAwait(false);
                         var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -881,6 +929,13 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         return await UnitOfWork.RetryAsync(write: false, async _ =>
         {
             var plan = GatedPlan(options, null);
+            if (plan.ClientSteps is not null)
+            {
+                throw new NotSupportedException(
+                    "A projection that reads related rows runs on the store, and this customization ends in memory; read the entities " +
+                    "with Include and project them, or make the customization's steps ones the store can run.");
+            }
+
             var residuals = Compile(plan.Residual);
             var selected = SelectedColumns(members, plan);
             var table = _dialect.Quote(_configuration.TableName);
@@ -894,8 +949,8 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 .ToList();
 
             var push = residuals.Count == 0;
-            var sql = SelectSql(selected, plan.Where, options, orderByKeyWhenUnsorted || offset is not null,
-                push ? limit : null, push ? offset : null, plan.Parameters, subqueries);
+            var sql = SelectSql(selected, plan, options, orderByKeyWhenUnsorted || offset is not null,
+                push ? limit : null, push ? offset : null, subqueries);
 
             await using var command = await UnitOfWork.CommandAsync(sql, plan.Parameters, cancellationToken).ConfigureAwait(false);
             var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -963,13 +1018,27 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
     private async Task<List<TEntity>> SelectCoreAsync(QueryOptions<TEntity>? options, int? limit, int? offset,
         bool orderByKeyWhenUnsorted, CancellationToken cancellationToken,
-        Expression<Func<TEntity, bool>>? extraFilter = null, IReadOnlyCollection<string>? mapColumns = null)
+        Expression<Func<TEntity, bool>>? extraFilter = null, IReadOnlyCollection<string>? mapColumns = null,
+        Expression<Func<TEntity, bool>>? continued = null)
     {
         var plan = GatedPlan(options, extraFilter);
+        if (continued is not null)
+        {
+            // The page goes on over what the read returns, so its key is compared outside a customization, not under it.
+            var after = RelationalSql.Where(_dialect, _configuration, continued, null, plan.Parameters, UnitOfWork.Relations);
+            plan = plan with { Where = plan.Where.Length > 0 ? $"{plan.Where} AND {after}" : after };
+        }
+
         if (limit == 0)
         {
             // A limit of zero rows has its answer already: the store is not asked (SQL Server refuses FETCH NEXT 0).
             return [];
+        }
+
+        if (plan.ClientSteps is ComposedRead<TEntity> composed)
+        {
+            var finished = await FinishedAsync(composed, cancellationToken).ConfigureAwait(false);
+            return await IncludedAsync(Window(finished, limit, offset), options, mapColumns, cancellationToken).ConfigureAwait(false);
         }
 
         var residuals = Compile(plan.Residual);
@@ -993,8 +1062,8 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
         // LIMIT/OFFSET would cut/shift rows before the residual filter sees them, so they only push when nothing is residual.
         var push = residuals.Count == 0;
-        var sql = SelectSql(selected, plan.Where, options, orderByKeyWhenUnsorted || offset is not null,
-            push ? limit : null, push ? offset : null, plan.Parameters);
+        var sql = SelectSql(selected, plan, options, orderByKeyWhenUnsorted || offset is not null,
+            push ? limit : null, push ? offset : null);
 
         await using var command = await UnitOfWork.CommandAsync(sql, plan.Parameters, cancellationToken).ConfigureAwait(false);
         var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -1017,22 +1086,61 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             }
         }
 
-        if (!push)
+        return await IncludedAsync(push ? entities : Window(entities, limit, offset), options, mapColumns, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static List<TEntity> Window(List<TEntity> rows, int? limit, int? offset)
+    {
+        IEnumerable<TEntity> sliced = rows;
+        if (offset is { } skip)
         {
-            IEnumerable<TEntity> sliced = entities;
-            if (offset is { } skip)
-            {
-                sliced = sliced.Skip(skip);
-            }
-
-            if (limit is { } take)
-            {
-                sliced = sliced.Take(take);
-            }
-
-            entities = sliced.ToList();
+            sliced = sliced.Skip(skip);
         }
 
+        if (limit is { } take)
+        {
+            sliced = sliced.Take(take);
+        }
+
+        return sliced.ToList();
+    }
+
+    /// <summary>
+    ///     The rows of a customized read whose last steps run in memory: the statement as far as the store takes it, then the
+    ///     rest over its rows. A set one of those steps tests is read the same way, whole.
+    /// </summary>
+    private async Task<List<TEntity>> FinishedAsync(ComposedRead<TEntity> composed, CancellationToken cancellationToken)
+    {
+        DataMetrics.ClientEvaluations.Add(1, new KeyValuePair<string, object?>("db.system", _dialect.System));
+        Microsoft.Extensions.Logging.LoggerExtensions.Log(UnitOfWork.CommandLogger,
+            Microsoft.Extensions.Logging.LogLevel.Warning, DataEvents.ClientEvaluation,
+            "Client evaluation engaged for '{Entity}': {Residual}", typeof(TEntity).Name, composed.ClientText);
+
+        var plan = composed.Plan();
+        var residuals = Compile(plan.Residual);
+        var columns = _configuration.Columns;
+        var rows = new List<TEntity>();
+        await using (var command = await UnitOfWork.CommandAsync(SelectSql(columns, plan, null, false, null, null), plan.Parameters,
+                         cancellationToken).ConfigureAwait(false))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var entity = RelationalMaterializer.Materialize<TEntity>(reader, columns);
+                if (residuals.All(residual => residual(entity)))
+                {
+                    rows.Add(entity);
+                }
+            }
+        }
+
+        return await composed.FinishAsync(rows, set => FinishedAsync(set, cancellationToken)).ConfigureAwait(false);
+    }
+
+    private async Task<List<TEntity>> IncludedAsync(List<TEntity> entities, QueryOptions<TEntity>? options,
+        IReadOnlyCollection<string>? mapColumns, CancellationToken cancellationToken)
+    {
         if (options is { IncludePaths.Count: > 0 })
         {
             if (mapColumns is not null)
@@ -1048,8 +1156,24 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         return entities;
     }
 
+    /// <summary>The read composed whole when its options carry a customization, or null: a plain read goes straight to its statement.</summary>
+    private ComposedRead<TEntity>? Composed(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter) =>
+        ComposedRead<TEntity>.Applies(options)
+            ? ComposedRead<TEntity>.Compose(_dialect, _configuration, options!, GlobalFilter(options), callFilter, UnitOfWork.Relations)
+            : null;
+
+    /// <summary>What a plan's statement reads from: the table, or the customized read that stands for it under its name.</summary>
+    private string From(RelationalSqlPlan plan) => plan.From ?? _dialect.Quote(_configuration.TableName);
+
     private RelationalSqlPlan GatedPlan(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter)
     {
+        if (Composed(options, extraFilter) is { } composed)
+        {
+            return composed.IsNative || RelationalQueryOptionsExtensions.IsClientEvaluationOptedIn(options)
+                ? composed.Plan()
+                : throw composed.Refusal();
+        }
+
         var plan = RelationalSql.Plan(_dialect, _configuration, options, extraFilter, GlobalFilter(options), UnitOfWork.Relations);
 
         if (plan.Residual.Count > 0 && !RelationalQueryOptionsExtensions.IsClientEvaluationOptedIn(options))
@@ -1062,10 +1186,10 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         return plan;
     }
 
-    private string SelectSql(IReadOnlyList<RelationalColumn> selected, string where, QueryOptions<TEntity>? options,
-        bool orderByKeyWhenUnsorted, int? limit, int? offset, List<object?> parameters,
-        IReadOnlyList<string>? extraColumns = null)
+    private string SelectSql(IReadOnlyList<RelationalColumn> selected, RelationalSqlPlan plan, QueryOptions<TEntity>? options,
+        bool orderByKeyWhenUnsorted, int? limit, int? offset, IReadOnlyList<string>? extraColumns = null)
     {
+        var parameters = plan.Parameters;
         // A locking read holds its rows until the explicit transaction ends; without one, the lock would end with the
         // statement and claim nothing.
         var locking = options is { LocksRows: true };
@@ -1075,17 +1199,25 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 "A read with ForUpdate locks its rows until the transaction ends: begin one with BeginTransactionAsync first.");
         }
 
-        var sql = $"SELECT {string.Join(", ", selected.Select(column => _dialect.Quote(column.Name)).Concat(extraColumns ?? []))}"
-                  + $" FROM {_dialect.Quote(_configuration.TableName)}"
-                  + (locking ? _dialect.RowLockTableHint(options!.SkipsLockedRows) : string.Empty);
-        if (where.Length > 0)
+        if (locking && plan.From is not null)
         {
-            sql += $" WHERE {where}";
+            // Over a derived table PostgreSQL would refuse some shapes and MySQL would lock nothing, without a word.
+            throw new NotSupportedException(
+                "ForUpdate locks the rows of the table a read names, and a customization reads them through a query of its own; " +
+                "put the customization's filter and order in the options, or claim the rows by key.");
+        }
+
+        var sql = $"SELECT {string.Join(", ", selected.Select(column => _dialect.Quote(column.Name)).Concat(extraColumns ?? []))}"
+                  + $" FROM {From(plan)}"
+                  + (locking ? _dialect.RowLockTableHint(options!.SkipsLockedRows) : string.Empty);
+        if (plan.Where.Length > 0)
+        {
+            sql += $" WHERE {plan.Where}";
         }
 
         // A dialect whose paging syntax demands an ORDER BY (OFFSET/FETCH) gets a deterministic key order.
         sql += OrderBy(options, orderByKeyWhenUnsorted || ((limit is not null || offset is not null) && _dialect.RequiresOrderByForLimit),
-            parameters);
+            plan);
 
         var lockClause = locking ? _dialect.RowLockClause(options!.SkipsLockedRows) : string.Empty;
         if (limit is not null)
@@ -1111,12 +1243,18 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         return sql + lockClause;
     }
 
-    private string OrderBy(QueryOptions<TEntity>? options, bool orderByKeyWhenUnsorted, List<object?> parameters)
+    private string OrderBy(QueryOptions<TEntity>? options, bool orderByKeyWhenUnsorted, RelationalSqlPlan plan)
     {
-        if (options?.Sortings is { Count: > 0 } sortings)
+        // A customized read has its own order, the options' sortings already in it: a derived table does not keep one.
+        if (plan.Order is { Length: > 0 } composed)
+        {
+            return " ORDER BY " + composed;
+        }
+
+        if (plan.Order is null && options?.Sortings is { Count: > 0 } sortings)
         {
             var relations = UnitOfWork.Relations;
-            var parts = sortings.Select(sort => _dialect.OrderTerm(SortKey(sort.KeySelector, relations, parameters),
+            var parts = sortings.Select(sort => _dialect.OrderTerm(SortKey(sort.KeySelector, relations, plan.Parameters),
                 sort.Direction == SortDirection.Descending, options.NullsOrderOf(sort)));
             return " ORDER BY " + string.Join(", ", parts);
         }
@@ -1157,26 +1295,85 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         if (column is not null)
         {
             var plan = GatedPlan(options, null);
-            if (plan.Residual.Count == 0)
+            if (plan.IsNative)
             {
-                var sql = $"SELECT SUM({_dialect.Quote(column.Name)}) FROM {_dialect.Quote(_configuration.TableName)}"
+                var sql = $"SELECT SUM({_dialect.Quote(column.Name)}) FROM {From(plan)}"
                           + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
-                return await UnitOfWork.RetryAsync(write: false, async _ =>
-                {
-                    await using var command = await UnitOfWork.CommandAsync(sql, plan.Parameters, cancellationToken).ConfigureAwait(false);
-                    var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-                    if (result is null or DBNull)
-                    {
-                        return default!;
-                    }
-
-                    var target = Nullable.GetUnderlyingType(typeof(TSum)) ?? typeof(TSum);
-                    return (TSum)Convert.ChangeType(result, target);
-                }, cancellationToken).ConfigureAwait(false);
+                return await ScalarAsync(sql, plan.Parameters, Summed<TSum>, cancellationToken).ConfigureAwait(false);
             }
+        }
+        else if (await ComputedAsync(selector, options, value => $"SUM({value})", Summed<TSum>, cancellationToken).ConfigureAwait(false)
+                 is { Answered: true } answer)
+        {
+            return answer.Value;
         }
 
         return clientSum(await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false));
+    }
+
+    private static TSum Summed<TSum>(object result) =>
+        (TSum)Convert.ChangeType(result, Nullable.GetUnderlyingType(typeof(TSum)) ?? typeof(TSum));
+
+    /// <summary>
+    ///     An aggregate over a computation (<c>line =&gt; line.Price * line.Quantity</c>), which the database makes when it is
+    ///     arithmetic over mapped numbers and constants. Anything else needs every row, so it goes through the gate: a sum that
+    ///     read the table without saying so was how this used to answer.
+    /// </summary>
+    private async Task<(bool Answered, TResult Value)> ComputedAsync<TResult>(LambdaExpression selector, QueryOptions<TEntity>? options,
+        Func<string, string> aggregate, Func<object, TResult> convert, CancellationToken cancellationToken)
+    {
+        var plan = GatedPlan(options, null);
+        if (!plan.IsNative)
+        {
+            return (false, default!);
+        }
+
+        string value;
+        try
+        {
+            value = SqlValueRenderer.Render(_dialect, _configuration, ValueInterpreter.Interpret(selector), plan.Parameters);
+        }
+        catch (NotSupportedException refusal)
+        {
+            RequireClientEvaluation(options, $"The selector '{selector.Body}' cannot be computed in SQL ({refusal.Message})");
+            return (false, default!);
+        }
+
+        var sql = $"SELECT {aggregate(value)} FROM {From(plan)}" + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
+        return (true, await ScalarAsync(sql, plan.Parameters, convert, cancellationToken).ConfigureAwait(false));
+    }
+
+    private Task<TResult> ScalarAsync<TResult>(string sql, List<object?> parameters, Func<object, TResult> convert,
+        CancellationToken cancellationToken) =>
+        UnitOfWork.RetryAsync(write: false, async _ =>
+        {
+            await using var command = await UnitOfWork.CommandAsync(sql, parameters, cancellationToken).ConfigureAwait(false);
+            var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            return result is null or DBNull ? default! : convert(result);
+        }, cancellationToken);
+
+    private bool TryRender(eQuantic.Linq.Expressions.Nodes.LambdaNode predicate, List<object?> parameters, out string sql)
+    {
+        try
+        {
+            return SqlFilterRenderer.TryRender(_dialect, _configuration, FilterInterpreter.Interpret(predicate.Body), parameters, out sql,
+                UnitOfWork.Relations);
+        }
+        catch (NotSupportedException)
+        {
+            sql = string.Empty;
+            return false;
+        }
+    }
+
+    /// <summary>Lets a read of every row through only behind <c>.AllowClientEvaluation()</c>.</summary>
+    private static void RequireClientEvaluation(QueryOptions<TEntity>? options, string reason)
+    {
+        if (!RelationalQueryOptionsExtensions.IsClientEvaluationOptedIn(options))
+        {
+            throw new NotSupportedException(
+                $"{reason}; call .AllowClientEvaluation() to run it client-side over the rows the read selects, or restructure it.");
+        }
     }
 
     private RelationalColumn? SumColumn(LambdaExpression selector)

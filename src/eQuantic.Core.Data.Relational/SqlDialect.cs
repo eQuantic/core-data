@@ -118,6 +118,13 @@ public abstract class SqlDialect
     /// <param name="pattern">The bound pattern's placeholder.</param>
     public virtual string LikeIgnoringCase(string column, string pattern) => $"LOWER({column}) LIKE LOWER({pattern}) ESCAPE '!'";
 
+    /// <summary>
+    ///     Whether a derived table inside a subquery may read the subquery's enclosing row — the shape of a set that is
+    ///     narrowed to the row, paged, then tested. MariaDB refuses it; the translator then routes the shape through
+    ///     the client-evaluation gate instead of sending a statement the server rejects.
+    /// </summary>
+    internal virtual bool CorrelatesInsideDerivedTables => true;
+
     /// <summary>The DDL type for a CLR type (used by <c>CREATE TABLE</c> migrations).</summary>
     public abstract string SqlType(Type type);
 
