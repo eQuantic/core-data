@@ -343,6 +343,22 @@ public abstract class RelatedMemberSuite
         Assert.That(collection!.Message, Does.Contain("Lines").And.Contain("Include"));
     }
 
+    [Test]
+    public void A_group_a_distinct_read_and_an_aggregate_never_take_the_entitys_own_member_for_the_related_one()
+    {
+        var purchases = Purchases();
+        var refusals = new[]
+        {
+            Assert.ThrowsAsync<NotSupportedException>(() => ((IGroupedReadRepository<Purchase>)purchases)
+                .GroupByAsync(p => p.Patron!.Name, group => new { group.Key, Count = group.Count() })),
+            Assert.ThrowsAsync<NotSupportedException>(() => ((IAggregateReadRepository<Purchase>)purchases).MaxAsync(p => p.Patron!.Name)),
+            Assert.ThrowsAsync<NotSupportedException>(() => purchases.SumAsync(p => p.Patron!.Credit)),
+        };
+
+        Assert.That(refusals.Select(refusal => refusal!.Message), Has.All.Contains("Patron."));
+        Assert.ThrowsAsync<NotSupportedException>(() => ((IDistinctReadRepository<Purchase>)purchases).GetDistinctAsync(p => p.Patron!.Name));
+    }
+
     /// <summary>The statements the engine ran.</summary>
     private sealed class Statements : ILoggerProvider, ILogger
     {

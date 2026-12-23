@@ -202,6 +202,138 @@ public abstract class CustomizationContract
         Assert.That(plan.Notes, Has.None.Contains("client-side"));
     }
 
+    // ---------------------------------------------------------------- whatever the chain
+
+    /// <summary>
+    ///     Chains drawn from a fixed seed, each run through the store and through LINQ to Objects: what the operators do
+    ///     together, which a test per operator does not say. A chain that differs is named by its steps.
+    /// </summary>
+    [Test]
+    public async Task Chains_of_any_steps_answer_as_LINQ_to_Objects_does()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        var random = new Random(20261223);
+        var wrong = new List<string>();
+        for (var number = 0; number < 80; number++)
+        {
+            var (chain, steps, ordered) = RandomChain(random);
+            var expected = chain(seeded.AsQueryable()).ToList();
+            try
+            {
+                var rows = (await db.Orders.GetAllAsync(After(chain))).Select(order => order.Id).ToList();
+                var count = await db.Orders.CountAsync(After(chain));
+                var same = ordered
+                    ? rows.SequenceEqual(expected.Select(order => order.Id))
+                    : rows.OrderBy(id => id).SequenceEqual(expected.Select(order => order.Id).OrderBy(id => id));
+                if (!same || count != expected.Count)
+                {
+                    wrong.Add($"{steps}: {rows.Count} rows, a count of {count}, and {expected.Count} expected{(same ? "" : " (other rows, or another order)")}");
+                }
+
+                if (ordered)
+                {
+                    var page = await db.Orders.GetPagedAsync(new PageRequest(2, 3), After(chain));
+                    if (!page.Items.Select(order => order.Id).SequenceEqual(expected.Skip(3).Take(3).Select(order => order.Id)) || page.TotalCount != expected.Count)
+                    {
+                        wrong.Add($"{steps}: page 2 of 3");
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                wrong.Add($"{steps}: {exception.GetType().Name} {exception.Message.Split('\n')[0]}");
+            }
+        }
+
+        Assert.That(wrong, Is.Empty, string.Join("\n", wrong));
+    }
+
+    /// <summary>
+    ///     Up to six steps, their constants drawn beforehand so both runs see the same ones. A sort always ends in a member no
+    ///     two orders share, and a concatenation is sorted at once: the rest is what SQL leaves open.
+    /// </summary>
+    private static (Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> Chain, string Steps, bool Ordered) RandomChain(Random random)
+    {
+        var steps = new List<Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>>>();
+        var names = new List<string>();
+        var (ordered, sets) = (false, 0);
+
+        void Add(string name, Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> step)
+        {
+            names.Add(name);
+            steps.Add(step);
+        }
+
+        void Sort()
+        {
+            ordered = true;
+            switch (random.Next(4))
+            {
+                case 0: Add("OrderBy(PlacedAt)", q => q.OrderBy(o => o.PlacedAt)); break;
+                case 1: Add("OrderByDescending(Total)", q => q.OrderByDescending(o => o.Total)); break;
+                case 2: Add("OrderBy(Customer).ThenByDescending(PlacedAt)", q => q.OrderBy(o => o.CustomerId).ThenByDescending(o => o.PlacedAt)); break;
+                default: Add("OrderByDescending(Status).ThenBy(Total)", q => q.OrderByDescending(o => o.Status).ThenBy(o => o.Total)); break;
+            }
+        }
+
+        for (var length = random.Next(2, 7); steps.Count < length;)
+        {
+            var total = Totals[random.Next(Totals.Length)];
+            var few = random.Next(0, 6);
+            var many = random.Next(4, 16);
+            var customer = Customers[random.Next(Customers.Length)];
+            switch (random.Next(sets < 2 ? 24 : 18))
+            {
+                case 0 or 1: Sort(); break;
+                case 2: Add($"Where(Total > {total})", q => q.Where(o => o.Total > total)); break;
+                case 3: Add("Where(open)", q => q.Where(o => o.Status == "open")); break;
+                case 4: Add("Where(not shipped, or cheap)", q => q.Where(o => o.ShippedAt == null || o.Total < total)); break;
+                case 5: Add("Where(not the customer's)", q => q.Where(o => !(o.CustomerId == customer && o.Total > total))); break;
+                case 6 or 7: Add($"Take({many})", q => q.Take(many)); break;
+                case 8: Add($"Skip({few})", q => q.Skip(few)); break;
+                case 9: Add($"TakeLast({many})", q => q.TakeLast(many)); break;
+                case 10: Add($"SkipLast({few})", q => q.SkipLast(few)); break;
+                case 11: Add($"TakeWhile(Total != {total})", q => q.TakeWhile(o => o.Total != total)); break;
+                case 12: Add($"SkipWhile(Total != {total})", q => q.SkipWhile(o => o.Total != total)); break;
+                case 13: Add("Reverse()", q => q.Reverse()); break;
+                case 14: Add("DistinctBy(Customer)", q => q.DistinctBy(o => o.CustomerId)); break;
+                case 15: Add("Distinct()", q => q.Distinct()); break;
+                case 16: Add($"Except(Total > {total})", q => q.Except(q.Where(o => o.Total > total))); break;
+                case 17: Add("Intersect(open)", q => q.Intersect(q.Where(o => o.Status == "open"))); break;
+                case 18:
+                    sets++;
+                    Add($"Union(Total < {total})", q => q.Where(o => o.Status == "closed").Union(q.Where(o => o.Total < total)));
+                    Sort();
+                    break;
+                case 19:
+                    sets++;
+                    Add("Concat(the others)", q => q.Where(o => o.Total > total).Concat(q.Where(o => o.Total <= total)));
+                    Sort();
+                    break;
+                case 20:
+                    sets++;
+                    Add("Where(no newer)", q => q.Where(o => !q.Any(n => n.CustomerId == o.CustomerId && n.PlacedAt > o.PlacedAt)));
+                    break;
+                case 21:
+                    sets++;
+                    Add($"Where(Count >= {1 + (few % 3)})", q => q.Where(o => q.Count(n => n.CustomerId == o.CustomerId) >= 1 + (few % 3)));
+                    break;
+                case 22:
+                    sets++;
+                    Add("Where(the customer's largest)", q => q.Where(o => o.Total == q.Where(n => n.CustomerId == o.CustomerId).Max(n => n.Total)));
+                    break;
+                default:
+                    sets++;
+                    Add($"Where(customers with Total > {total})",
+                        q => q.Where(o => q.Where(n => n.Total > total).Select(n => n.CustomerId).Contains(o.CustomerId)));
+                    break;
+            }
+        }
+
+        return (query => steps.Aggregate(query, (current, step) => step(current)), string.Join(".", names), ordered);
+    }
+
     // ---------------------------------------------------------------- a customization takes effect
 
     [Test]
