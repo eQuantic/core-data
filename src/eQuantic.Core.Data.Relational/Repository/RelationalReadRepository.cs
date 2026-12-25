@@ -634,7 +634,8 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
         if (options is { IncludePaths.Count: > 0 })
         {
-            notes.Add($"Each include ({string.Join(", ", options.IncludePaths)}) runs as one follow-up IN query.");
+            notes.Add($"Each include ({string.Join(", ", options.IncludePaths)}) runs as one follow-up IN query" +
+                      (options.IgnoreQueryFilters ? "." : ", the related entity's global query filter ANDed into it."));
         }
 
         if (options is { IncludeShapes.Count: > 0 })
@@ -1014,8 +1015,8 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var kept = window.ToList();
             if (options is { IncludePaths.Count: > 0 })
             {
-                await RelationalInclude.ApplyAsync(UnitOfWork, kept.Select(row => row.Entity).ToList(), options.IncludePaths,
-                    cancellationToken, options.IncludeShapes).ConfigureAwait(false);
+                await RelationalInclude.ApplyAsync(UnitOfWork, kept.Select(row => row.Entity).ToList(), options, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             return kept.Select(row => project(row.Entity, row.Counts, row.Related)).ToList();
@@ -1176,8 +1177,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                     "Include applies to entity reads; project after including, or drop the includes from the mapped read.");
             }
 
-            await RelationalInclude.ApplyAsync(UnitOfWork, entities, options.IncludePaths, cancellationToken, options.IncludeShapes)
-                .ConfigureAwait(false);
+            await RelationalInclude.ApplyAsync(UnitOfWork, entities, options, cancellationToken).ConfigureAwait(false);
         }
 
         return entities;

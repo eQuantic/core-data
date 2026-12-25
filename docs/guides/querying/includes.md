@@ -33,6 +33,38 @@ the order. A shape applies to a navigation of the read entity itself (the first 
 a dotted path below it loads in full. A shape on a reference is refused — a filter, an order or a
 limit means a collection.
 
+## What a global filter hides stays hidden
+
+An include loads the related rows a read of their entity would return: the entity's
+[global filter](../concepts/contracts.md#global-query-filters) (its tenant scope, its soft-delete)
+applies to them, at every level of a dotted path, and the store runs it in the include's own query.
+
+```csharp
+services.AddSingleton(new QueryFilters().For<Item>(i => !i.Hidden));
+
+var orders = await repo.GetAllAsync(new QueryOptions<Order>().Include(x => x.Items));   // no hidden item
+var all = await repo.GetAllAsync(new QueryOptions<Order>()
+    .Include(x => x.Items).IgnoringQueryFilters());                                     // every item, of every order
+```
+
+- **A shape applies to what is left.** `Take(3)` is three rows the caller may see: a hidden one takes no
+  place in the skip or in the limit.
+- **A reference to a hidden row stays `null`**, as one to a missing row does, and the entity that holds it
+  is still returned, its foreign key with it. (Entity Framework drops that entity when the reference is
+  required, because it joins it.) A collection whose every row is hidden is empty.
+- **`IgnoringQueryFilters()` is the read's**, so it lifts the filters of the read entity and of everything it
+  includes.
+- **A filter the store cannot run is refused, never skipped.** The include asks for the opt-in a read of
+  that entity asks for, on the parent's options: `.AllowClientEvaluation()` on the relational engines for
+  what SQL cannot express, and on Cassandra the opt-ins of [its gates](#what-each-store-costs).
+
+| Store | Where the global filter runs |
+|---|---|
+| Relational | in the follow-up query's `WHERE`, inside the ranked subquery of a shape with a skip or a limit. Behind `.AllowClientEvaluation()`, the part SQL cannot express runs over the fetched rows, and each parent's skip and limit after it |
+| MongoDB | in the first `$match` of the `$lookup`'s own pipeline, which needs MongoDB 5.0 or later. An include of an entity with no filter keeps the plain `$lookup` |
+| Cosmos DB | in the second query's `WHERE` |
+| Cassandra | in the second query, under the read's gates |
+
 ## How it executes
 
 | Store | An include | A shaped include |
@@ -64,16 +96,19 @@ Foreign keys resolve by convention — reference `Buyer` → `BuyerId` on the or
   can, and keep the limit for display. An id is unique within a partition only, so when two
   documents of the referenced container hold the id a reference names, the include refuses
   (`InvalidOperationException`) rather than attach either of them, one of which may be another
-  tenant's: give such documents ids unique across the container.
+  tenant's: give such documents ids unique across the container, or a global filter that tells them
+  apart (a tenant's does, and on the partition key it keeps the second query in one partition).
 - **Cassandra** has no join either. The second query runs through the same
   [gates](pushdown.md) as any read, **under the read's own opt-ins**: a read on a foreign key that
   is not the related table's partition key names none of its partitions, so it is a scan and needs
   `.AllowFiltering()`; a filter CQL cannot express (`!=`, a null test) needs
   `.AllowClientEvaluation()`, and so does a foreign key outside the primary key, which takes no CQL
   `IN`: the table is read whole and the parents' keys matched client-side. Both opt-ins go on the
-  parent's options. Model the related table partitioned by the foreign key and clustered in the order
-  it is read, and the include is partition-routed queries with `PER PARTITION LIMIT`, 100 parents' keys
-  each.
+  parent's options. The related entity's global filter is part of that query: a tenant on the partition
+  key needs nothing more, one on a regular column needs `.AllowFiltering()`, and a soft-delete, which is
+  a null test, needs `.AllowClientEvaluation()`. Model the related table partitioned by the foreign key
+  and clustered in the order it is read, and the include is partition-routed queries with
+  `PER PARTITION LIMIT`, 100 parents' keys each.
 
 ## Honest limits
 
@@ -84,7 +119,7 @@ Foreign keys resolve by convention — reference `Buyer` → `BuyerId` on the or
   single FK column cannot address a two-column key. Load it explicitly with its key tuple.
 - Including a member that is not a navigation (a Cassandra list column, say) is refused, naming the
   member: a row's own columns already load with it.
-- On MongoDB a shaped include writes the joined array into the navigation's own element, so the
+- On MongoDB an include writes the joined documents into the navigation's own element, so the
   navigation must stay class-mapped (leave it `null` when writing the parent).
 - Include paths are strings (`nameof` keeps them safe) because they travel well — the wire-format
   options carry them unchanged; the typed overload records the same path.
