@@ -407,7 +407,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var quoted = _dialect.Quote(column.Name);
             return aggregate switch
             {
-                GroupAggregate.Sum => $"SUM({quoted})",
+                GroupAggregate.Sum => _dialect.Sum(quoted, column.Property.PropertyType),
                 GroupAggregate.Min => $"MIN({quoted})",
                 GroupAggregate.Max => $"MAX({quoted})",
                 _ => $"AVG(CAST({quoted} AS {_dialect.SqlType(typeof(double))}))",
@@ -516,11 +516,12 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                         .ToArray()),
                     GroupKeyBinding named => RelationalMaterializer.ChangeValue(
                         keyValues[KeyIndex(group.Key, named.KeyName!)], projector.TargetType(index)),
-                    var aggregate => RelationalMaterializer.ChangeValue(
+                    GroupAggregateBinding aggregate => RelationalMaterializer.ChangeValue(
                         reader.IsDBNull(aggregateOrdinals[aggregate])
                             ? null
-                            : GroupInterpreter.Projected(RelationalMaterializer.Read(reader, aggregateOrdinals[aggregate]), projector.TargetType(index)),
+                            : aggregate.Projected(RelationalMaterializer.Read(reader, aggregateOrdinals[aggregate])),
                         projector.TargetType(index)),
+                    var unknown => throw new NotSupportedException($"Unknown group binding '{unknown.GetType().Name}'."),
                 };
             }
 
@@ -1332,12 +1333,12 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var plan = GatedPlan(options, null);
             if (plan.IsNative)
             {
-                var sql = $"SELECT SUM({Summand(column, selector.Body.Type)}) FROM {From(plan)}"
+                var sql = $"SELECT {Sum(column, selector.Body.Type)} FROM {From(plan)}"
                           + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
                 return await ScalarAsync(sql, plan.Parameters, Summed<TSum>, cancellationToken).ConfigureAwait(false);
             }
         }
-        else if (await ComputedAsync(selector, options, value => $"SUM({value})", Summed<TSum>, cancellationToken).ConfigureAwait(false)
+        else if (await ComputedAsync(selector, options, value => _dialect.Sum(value, selector.Body.Type), Summed<TSum>, cancellationToken).ConfigureAwait(false)
                  is { Answered: true } answer)
         {
             return answer.Value;
@@ -1347,17 +1348,17 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     }
 
     /// <summary>
-    ///     What a sum of a column adds: the column, in the type the selector casts it to when the column's own could overflow
-    ///     or round (a decimal does neither).
+    ///     The sum of a column, added in the type the selector casts it to when the column's own could overflow or round (a
+    ///     decimal does neither).
     /// </summary>
-    private string Summand(RelationalColumn column, Type sum)
+    private string Sum(RelationalColumn column, Type sum)
     {
         var from = Nullable.GetUnderlyingType(column.Property.PropertyType) ?? column.Property.PropertyType;
         var to = Nullable.GetUnderlyingType(sum) ?? sum;
         var value = _dialect.Quote(column.Name);
         return from == to || from == typeof(decimal) || !ValueInterpreter.IsNumber(from)
-            ? value
-            : _dialect.Widened(value, from, to == typeof(float) ? typeof(double) : to);
+            ? _dialect.Sum(value, from)
+            : _dialect.Sum(_dialect.Widened(value, from, to), to);
     }
 
     /// <summary>Refuses to compute in memory with a relation the read does not include.</summary>

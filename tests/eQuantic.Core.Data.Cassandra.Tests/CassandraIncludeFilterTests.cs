@@ -2,6 +2,7 @@ using eQuantic.Core.Data.Cassandra.Repository;
 using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Read;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace eQuantic.Core.Data.Cassandra.Tests;
@@ -94,6 +95,32 @@ public sealed class CassandraIncludeFilterTests : CassandraIntegrationTest
         var all = await ReadAsync(Runs.Include(run => run.Steps).IgnoringQueryFilters());
         Assert.That(Minutes(all["build"]), Is.EquivalentTo(new[] { 1, 2, 3, 4 }), "with no filter, the read needs no opt-in");
         Assert.That(Minutes(all["deploy"]), Is.EqualTo(new[] { 5 }));
+    }
+
+    /// <summary>A customization is lowered into a read of its own, which must carry the read's word on the global filters.</summary>
+    [Test]
+    public async Task An_include_of_a_customized_read_is_filtered_unless_the_read_ignores_the_filters()
+    {
+        await SeedAsync(new QueryFilters().For<ShapeStep>(step => step.Status == "shown"));
+        QueryOptions<ShapeRun> Customized(Func<IQueryable<ShapeRun>, IQueryable<ShapeRun>> after) =>
+            Runs.Include(run => run.Steps).AllowFiltering().AllowClientEvaluation().WithAfterCustomization(after);
+        var repository = (IContinuationReadRepository<ShapeRun>)_db.Resolve<IAsyncRepository<ShapeRun, Guid>>();
+
+        foreach (var after in new Func<IQueryable<ShapeRun>, IQueryable<ShapeRun>>[] { runs => runs.Take(5), runs => runs.Where(run => run.Name.Length > 1) })
+        {
+            var filtered = await ReadAsync(Customized(after));
+            Assert.That(Minutes(filtered["build"]), Is.EquivalentTo(new[] { 1, 2, 3 }));
+            Assert.That(filtered["deploy"].Steps, Is.Empty);
+
+            var all = await ReadAsync(Customized(after).IgnoringQueryFilters());
+            Assert.That(Minutes(all["build"]), Is.EquivalentTo(new[] { 1, 2, 3, 4 }));
+            Assert.That(Minutes(all["deploy"]), Is.EqualTo(new[] { 5 }));
+        }
+
+        var page = await repository.GetPageAsync(5, options: Customized(runs => runs.Where(run => run.Name == "build")));
+        var whole = await repository.GetPageAsync(5, options: Customized(runs => runs.Where(run => run.Name == "build")).IgnoringQueryFilters());
+        Assert.That(Minutes(page.Items.Single()), Is.EquivalentTo(new[] { 1, 2, 3 }));
+        Assert.That(Minutes(whole.Items.Single()), Is.EquivalentTo(new[] { 1, 2, 3, 4 }));
     }
 
     [Test]

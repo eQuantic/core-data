@@ -39,6 +39,11 @@ public sealed class CustomerOrder : IEntity<Guid>
     /// <summary>The order this one replaces: another member of the same type, with a converter of its own.</summary>
     public OrderNumber Replaces { get; set; } = new(0);
 
+    /// <summary>Two numbers kept as text, which orders 9 after 10.</summary>
+    public int Low { get; set; }
+
+    public int High { get; set; }
+
     [Modeling.DateStorage(WithoutZone = true)]
     public DateTime OpenedAt { get; set; }
 
@@ -97,6 +102,8 @@ public sealed class PricedLine : IEntity<Guid>
 
     public int? Bonus { get; set; }
 
+    public float Weight { get; set; }
+
     public Guid GetKey() => Id;
 
     public void SetKey(Guid key) => Id = key;
@@ -150,6 +157,8 @@ public abstract class CustomizationContract
             services.AddRelationalModel(model => model
                 .Entity<CustomerOrder>(order => order.Table("customer_orders")
                     .Converts(x => x.Number, number => $"NO-{number.Value:D4}", text => new OrderNumber(int.Parse(text[3..])))
+                    .Converts(x => x.Low, number => number.ToString(System.Globalization.CultureInfo.InvariantCulture), int.Parse)
+                    .Converts(x => x.High, number => number.ToString(System.Globalization.CultureInfo.InvariantCulture), int.Parse)
                     .Converts(x => x.Replaces, number => $"NO-{number.Value:D4}", text => new OrderNumber(int.Parse(text[3..]))))
                 .Entity<CustomerCard>(card => card.Table("customer_cards"))
                 .Entity<PricedLine>(line => line.Table("priced_order_lines")));
@@ -194,6 +203,8 @@ public abstract class CustomizationContract
         Stage = (OrderStage)(1 + (index % 3)),
         Number = new OrderNumber(index),
         Replaces = new OrderNumber(index / 2),
+        Low = index,
+        High = index + 1,
         OpenedAt = Start.AddHours(index),
         DueAt = Start.AddHours(index + 3 * (index % 4)),
         Note = index % 5 == 0 ? null : index % 2 == 0 ? "a gift" : "for the office",
@@ -1177,6 +1188,20 @@ public abstract class CustomizationContract
     }
 
     [Test]
+    public async Task Two_members_kept_as_text_are_never_ordered_by_it()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> above =
+            orders => orders.Where(order => orders.Any(n => n.CustomerId == order.CustomerId && n.Low > order.High));
+        Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> equal = orders => orders.Where(order => orders.Any(n => n.Low == order.High));
+
+        Assert.CatchAsync<NotSupportedException>(() => db.Orders.GetAllAsync(After(above)));
+        AssertSame(await db.Orders.GetAllAsync(After(above).AllowClientEvaluation()), above(seeded.AsQueryable()), ordered: false);
+        AssertSame(await db.Orders.GetAllAsync(After(equal)), equal(seeded.AsQueryable()), ordered: false);
+    }
+
+    [Test]
     public async Task The_largest_label_is_not_the_one_whose_text_comes_last()
     {
         using var db = await OpenAsync();
@@ -1249,6 +1274,30 @@ public abstract class CustomizationContract
 
             Assert.That(read, Is.EquivalentTo(expected), filter.ToString());
         }
+
+        // A cast over an aggregate of the whole set, and one inside a value the filter only compares with.
+        Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> whole =
+            orders => orders.Where(order => (int)orders.Max(n => n.Total) == order.Units + 8 || (int)orders.Min(n => n.Total) == order.Units + 8);
+        Assert.CatchAsync<NotSupportedException>(() => db.Orders.GetAllAsync(After(whole)));
+        AssertSame(await db.Orders.GetAllAsync(After(whole).AllowClientEvaluation()), whole(rows.AsQueryable()), ordered: false);
+        Assert.That(whole(rows.AsQueryable()), Is.Not.Empty);
+
+        decimal[] limits = [1.9m, 3.2m];
+        var limit = 4.8m;
+        foreach (var filter in new System.Linq.Expressions.Expression<Func<CustomerOrder, bool>>[]
+                 {
+                     order => order.Units == limits.Sum(each => (int)each),
+                     order => order.Units == (int)limits.Sum(each => each),
+                     order => limits.Select(each => (int)each).Contains(order.Units),
+                     order => order.Units == (int)limit,
+                     order => order.Total > (decimal)limits.Max(each => (double)each) + 8,
+                 })
+        {
+            var expected = rows.Where(filter.Compile()).Select(order => order.Total).ToList();
+            Assert.That(expected, Is.Not.Empty, filter.ToString());
+            Assert.That((await db.Orders.GetAllAsync(new QueryOptions<CustomerOrder>().Where(filter))).Select(order => order.Total),
+                Is.EquivalentTo(expected), filter.ToString());
+        }
     }
 
     [Test]
@@ -1266,10 +1315,10 @@ public abstract class CustomizationContract
         var grouped = (IGroupedReadRepository<CustomerOrder>)db.Orders;
 
         var cast = await grouped.GroupByAsync(order => order.Status,
-            orders => new { orders.Key, Sum = (int)orders.Sum(order => order.Total), Average = (long)orders.Average(order => order.Total), Whole = (double)orders.Max(order => order.Total) });
+            orders => new { orders.Key, Sum = (int)orders.Sum(order => order.Total), Average = (long)orders.Average(order => order.Total), Whole = (double)orders.Max(order => order.Total), Exact = (decimal)(int)orders.Sum(order => order.Total) });
 
         Assert.That(cast, Is.EquivalentTo(rows.GroupBy(order => order.Status)
-            .Select(orders => new { orders.Key, Sum = (int)orders.Sum(order => order.Total), Average = (long)orders.Average(order => order.Total), Whole = (double)orders.Max(order => order.Total) })));
+            .Select(orders => new { orders.Key, Sum = (int)orders.Sum(order => order.Total), Average = (long)orders.Average(order => order.Total), Whole = (double)orders.Max(order => order.Total), Exact = (decimal)(int)orders.Sum(order => order.Total) })));
         Assert.CatchAsync<NotSupportedException>(() => grouped.GroupByAsync(order => (int)order.Total, orders => new { orders.Key, Count = orders.Count() }));
         Assert.CatchAsync<NotSupportedException>(() => grouped.GroupByAsync(order => order.Status, orders => new { orders.Key, Sum = orders.Sum(order => (int)order.Total) }));
         Assert.CatchAsync<NotSupportedException>(() => grouped.GroupByAsync(order => order.Status, orders => new { orders.Key }, orders => (int)orders.Max(order => order.Total) == 10));
@@ -1284,21 +1333,45 @@ public abstract class CustomizationContract
             await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), Quantity = quantity, Bonus = quantity, Price = price });
         }
 
+        // A sum skips a null, cast or not, as SQL does.
+        await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), Quantity = 0, Bonus = null, Price = 0m });
         await db.CommitAsync();
         var aggregates = (IAggregateReadRepository<PricedLine>)db.Lines;
 
         Assert.That(await db.Lines.SumAsync(line => (double)line.Price), Is.EqualTo(13.5d).Within(1e-9));
         Assert.That(await db.Lines.SumAsync(line => (float)line.Price), Is.EqualTo(13.5f).Within(1e-4f));
-        Assert.That(await aggregates.AverageAsync(line => (double)line.Price), Is.EqualTo(4.5d).Within(1e-9));
+        Assert.That(await aggregates.AverageAsync(line => (double)line.Price), Is.EqualTo(3.375d).Within(1e-9));
         Assert.That(await aggregates.MaxAsync(line => (double)line.Price), Is.EqualTo(10.5d));
-        Assert.That(await aggregates.MinAsync(line => (float)line.Price), Is.EqualTo(0.75f));
+        Assert.That(await aggregates.MinAsync(line => (float)line.Price), Is.EqualTo(0f));
         Assert.That(await db.Lines.SumAsync(line => (long)line.Bonus!), Is.EqualTo(4_000_000_004L));
         Assert.That(await db.Lines.SumAsync(line => (long?)line.Bonus), Is.EqualTo(4_000_000_004L));
+        Assert.That(await db.Lines.SumAsync(line => (long)line.Bonus! * 2), Is.EqualTo(8_000_000_008L));
+        Assert.That(await aggregates.MaxAsync(line => (int)line.Bonus! - line.Packs), Is.EqualTo(1_999_999_999));
+        Assert.That(await aggregates.MaxAsync(line => line.Bonus!.Value - line.Packs), Is.EqualTo(1_999_999_999));
         Assert.That(await db.Lines.SumAsync(line => (decimal)line.Quantity), Is.EqualTo(4_000_000_004m));
         Assert.That(await db.Lines.SumAsync(line => (double)line.Price * line.Quantity), Is.EqualTo(25_500_000_003d).Within(1e-3));
         Assert.That(await db.Lines.SumAsync(line => (double)line.Price / line.Packs), Is.EqualTo(13.5d).Within(1e-9));
         Assert.CatchAsync<NotSupportedException>(() => aggregates.MaxAsync(line => (int)line.Price));
         Assert.CatchAsync<NotSupportedException>(() => aggregates.MaxAsync(line => (long)(int)line.Price));
+    }
+
+    [Test]
+    public async Task A_sum_of_floats_is_added_in_double_as_CSharp_adds_it()
+    {
+        using var db = await OpenAsync();
+        foreach (var price in new[] { 16_777_216m, 1m, 1m })
+        {
+            await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), Price = price, Quantity = (int)price, Packs = 1, Weight = (float)price });
+        }
+
+        await db.CommitAsync();
+
+        Assert.That(await db.Lines.SumAsync(line => (float)line.Price * line.Packs), Is.EqualTo(16_777_218f));
+        Assert.That(await db.Lines.SumAsync(line => (float)line.Price), Is.EqualTo(16_777_218f));
+        Assert.That(await db.Lines.SumAsync(line => line.Weight), Is.EqualTo(16_777_218f));
+        Assert.That(await db.Lines.SumAsync(line => line.Weight * line.Packs), Is.EqualTo(16_777_218f));
+        Assert.That((await db.Lines.GetAllAsync(new QueryOptions<PricedLine>()
+            .WithAfterCustomization(lines => lines.Where(line => lines.Sum(n => n.Weight) > 16_777_217f && line.Price > 1)))).Count(), Is.EqualTo(1));
     }
 
     [Test]

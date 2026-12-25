@@ -137,6 +137,13 @@ public abstract class SqlDialect
     /// <param name="to">The wider type.</param>
     internal virtual string Widened(string value, Type from, Type to) => $"CAST({value} AS {SqlType(to)})";
 
+    /// <summary>A sum as C# makes it: floats are added as doubles, which keeps the digits of a small one beside a large one.</summary>
+    /// <param name="value">The rendered number.</param>
+    /// <param name="type">The type it has.</param>
+    internal string Sum(string value, Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float)
+        ? Widened($"SUM({Widened(value, typeof(float), typeof(double))})", typeof(double), typeof(float))
+        : $"SUM({value})";
+
     /// <summary>What a division computed in a type divides: the number in that type.</summary>
     /// <param name="value">The rendered number.</param>
     /// <param name="from">The type it has.</param>

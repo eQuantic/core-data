@@ -29,6 +29,9 @@ cast that drops something, like `(int)p.Price`), and any computed selector on Ca
 it throws unless the read says `.AllowClientEvaluation()`. MongoDB and Cosmos DB compute it over a narrowed
 fetch. A selector computed in memory reads no relation unless the read includes it.
 
+A null has nothing to add: the database skips it, `(long)p.Bonus!` included, where C# would throw. Floats are added
+as doubles, as C# adds them.
+
 `AllAsync` asks a relational database for one row the predicate does not accept. Cassandra has no `NOT`, and
 its comparisons skip a row whose column is unset, so only a bound on a clustering key (`r => r.At >= from`)
 is asked that way. Any other predicate needs `.AllowClientEvaluation()`: it is tested here, over the columns

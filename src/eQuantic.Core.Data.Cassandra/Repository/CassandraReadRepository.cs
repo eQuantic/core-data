@@ -593,7 +593,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                     GroupKeyBinding named => ChangeValue(
                         keyValues[KeyOrdinal(group, named.KeyName!)], targets[index]),
                     GroupAggregateBinding aggregate => ChangeValue(
-                        GroupInterpreter.Projected(cellValues[CellIndex(cells, aggregate.Aggregate, aggregate.Member)], targets[index]), targets[index]),
+                        aggregate.Projected(cellValues[CellIndex(cells, aggregate.Aggregate, aggregate.Member)]), targets[index]),
                     var unknown => throw new NotSupportedException($"Unknown group binding '{unknown.GetType().Name}'."),
                 };
             }

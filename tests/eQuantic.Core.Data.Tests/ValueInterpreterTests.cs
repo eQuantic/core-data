@@ -104,11 +104,13 @@ public sealed class ValueInterpreterTests
     }
 
     [Test]
-    public void A_floating_number_holds_any_other_and_a_null_has_no_value_to_take()
+    public void A_floating_number_holds_any_other_and_a_nullable_is_read_as_its_number()
     {
         Assert.That(((WidenedValue)Interpret(line => (double)line.Price)).Type, Is.EqualTo(typeof(double)));
         Assert.That(((WidenedValue)Interpret(line => (float?)line.Discount)).Operand, Is.TypeOf<ColumnValue>());
-        Assert.Catch<NotSupportedException>(() => Interpret(line => (double)line.Discount!), "C# throws for a null, and a store skips it");
+        Assert.That(((WidenedValue)Interpret(line => (double)line.Discount!)).Operand, Is.TypeOf<ColumnValue>(), "an aggregate skips a null, cast or not");
+        Assert.That(Interpret(line => (decimal)line.Discount!), Is.TypeOf<ColumnValue>());
+        Assert.That(((ColumnValue)Interpret(line => line.Discount!.Value)).Path, Is.EqualTo("Discount"));
     }
 
     [Test]
@@ -124,12 +126,14 @@ public sealed class ValueInterpreterTests
                      (Expression<Func<Line, int>>)(line => (int)line.Discount!),
                      (Expression<Func<Line, int>>)(line => (int)line.Weight),
                      (Expression<Func<Line, long>>)(line => (long)(int)line.Price),
+                     (Expression<Func<Line, int>>)(line => checked((int)line.Weight)),
                      (Expression<Func<Line, bool>>)(line => (int)(line.Price * line.Quantity) == line.Packs),
                  })
         {
             var back = (LambdaExpression)NodeEvaluation.ToExpression(NodeEvaluation.ToNode(selector));
 
             Assert.That(back.ToString(), Is.EqualTo(selector.ToString()));
+            Assert.That(back.Body.NodeType, Is.EqualTo(selector.Body.NodeType));
             Assert.That(back.Compile().DynamicInvoke(new Line { Price = 10.9m, Discount = 3.7m, Weight = -2.5, Quantity = 1, Packs = 10 }),
                 Is.EqualTo(selector.Compile().DynamicInvoke(new Line { Price = 10.9m, Discount = 3.7m, Weight = -2.5, Quantity = 1, Packs = 10 })));
         }

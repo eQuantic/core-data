@@ -52,17 +52,23 @@ internal static class NodeEvaluation
         // `array.Contains(x)` to MemoryExtensions.Contains (its ByRefLike node stays structural after folding).
         UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Operand: { } operand } => Unwrap(operand),
         MethodCallNode { Object: null, Method.Name: "op_Implicit" or "op_Explicit", Arguments: [var argument] } => Unwrap(argument),
-        MethodCallNode { Object: null, Method: { Name: nameof(NumberCast.Kept), DeclaringType.Name: { } declaring }, Arguments: [var number] }
+        MethodCallNode { Object: null, Method: { Name: nameof(NumberCast.Kept), DeclaringType.Name: { } declaring }, Arguments: [var number, _] }
             when declaring == typeof(NumberCast).FullName => Unwrap(number),
         _ => node,
     };
 
     /// <summary>What a cast that drops a fraction is made on, or the node itself: for a caller that makes the cast on the answer.</summary>
     public static ExpressionNode UnderCast(ExpressionNode node) =>
-        Unwrap(node) is MethodCallNode { Object: null, Method: { Name: nameof(NumberCast.Dropped), DeclaringType.Name: { } declaring }, Arguments: [var number] }
+        UnderDropped(node) is { } number ? Unwrap(number) : Unwrap(node);
+
+    /// <summary>Whether a value is what a cast leaves of a number once its fraction is dropped, whatever it is cast to after that.</summary>
+    public static bool DropsFraction(ExpressionNode node) => UnderDropped(node) is not null;
+
+    private static ExpressionNode? UnderDropped(ExpressionNode node) =>
+        Unwrap(node) is MethodCallNode { Object: null, Method: { Name: nameof(NumberCast.Dropped), DeclaringType.Name: { } declaring }, Arguments: [var number, _] }
         && declaring == typeof(NumberCast).FullName
-            ? Unwrap(number)
-            : Unwrap(node);
+            ? number
+            : null;
 
     /// <summary>Attempts to evaluate the node as a parameter-free value.</summary>
     public static bool TryValue(ExpressionNode node, out object? value)
@@ -78,7 +84,7 @@ internal static class NodeEvaluation
         {
             // The value is evaluated exactly once per translation, so interpretation beats paying the JIT:
             // Compile(preferInterpretation: true) skips codegen entirely for these one-shot lambdas.
-            value = Expression.Lambda(Serializer.ToExpression(node)).Compile(preferInterpretation: true).DynamicInvoke();
+            value = Expression.Lambda(ToExpression(node)).Compile(preferInterpretation: true).DynamicInvoke();
             return true;
         }
         catch
@@ -131,10 +137,19 @@ internal static class NodeEvaluation
             // to each number, so none of them would come back.
             var drops = ValueInterpreter.DropsFraction(node);
             return (drops || (ValueInterpreter.Converts(node) && (Nullable.GetUnderlyingType(node.Operand.Type) ?? node.Operand.Type) == typeof(decimal)))
-                   && node.Operand.ReadsParameter()
+                   && ReadsRows(node.Operand)
                 ? Expression.Convert(Expression.Call(drops && !castsRun ? NumberCast.DroppedMethod : NumberCast.KeptMethod,
-                    Expression.Convert(Visit(node.Operand), typeof(object))), node.Type)
+                    Expression.Convert(Visit(node.Operand), typeof(object)),
+                    Expression.Constant(new Cast(node.Type, node.NodeType == ExpressionType.ConvertChecked))), node.Type)
                 : base.VisitUnary(node);
+        }
+
+        /// <summary>Whether an expression reads a row or the queried set, so nothing has its value yet: <c>(int)orders.Max(n =&gt; n.Total)</c>.</summary>
+        private static bool ReadsRows(Expression expression)
+        {
+            var reader = new RowReader();
+            reader.Visit(expression);
+            return reader.Found;
         }
 
         protected override Expression VisitInvocation(InvocationExpression node) =>
@@ -174,27 +189,56 @@ internal static class NodeEvaluation
         }
     }
 
+    /// <summary>Looks for a parameter, a lambda's own among them, or a query of a recording.</summary>
+    private sealed class RowReader : ExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        public override Expression? Visit(Expression? node)
+        {
+            Found = Found || node is ParameterExpression
+                          || (node is ConstantExpression or MemberExpression && typeof(IQueryable).IsAssignableFrom(node.Type)
+                                                                             && !node.ReadsParameter() && node.GetValue() is IRecordedQuery);
+            return Found ? node : base.Visit(node);
+        }
+    }
+
     /// <summary>The casts <see cref="ToCalls" /> made calls of, back.</summary>
     private sealed class ToCasts : ExpressionVisitor
     {
-        protected override Expression VisitUnary(UnaryExpression node) =>
-            node.Operand is MethodCallExpression { Arguments: [UnaryExpression number] } call && call.Method.DeclaringType == typeof(NumberCast)
-                ? Expression.Convert(Visit(number.Operand), node.Type)
-                : base.VisitUnary(node);
+        protected override Expression VisitUnary(UnaryExpression node) => Made(node.Operand) ?? base.VisitUnary(node);
+
+        // The call without the cast around it, which reading a value takes off: the number it makes, boxed as the call returns it.
+        protected override Expression VisitMethodCall(MethodCallExpression node) =>
+            Made(node) is { } cast ? Expression.Convert(cast, typeof(object)) : base.VisitMethodCall(node);
+
+        private Expression? Made(Expression node) =>
+            node is MethodCallExpression { Arguments: [UnaryExpression number, ConstantExpression { Value: Cast cast }] }
+                ? cast.Overflows ? Expression.ConvertChecked(Visit(number.Operand), cast.Type) : Expression.Convert(Visit(number.Operand), cast.Type)
+                : null;
     }
+
+    /// <summary>What a cast was written as.</summary>
+    /// <param name="Type">The type it makes.</param>
+    /// <param name="Overflows">Whether it was written <c>checked</c>.</param>
+    private sealed record Cast(Type Type, bool Overflows);
 
     /// <summary>A cast between numbers as the node model carries it: a call the cast is made on. <see cref="ToExpression" /> takes it out, so none runs.</summary>
     private static class NumberCast
     {
-        public static readonly MethodInfo KeptMethod = ((Func<object?, object?>)Kept).Method;
+        public static readonly MethodInfo KeptMethod = ((Func<object?, Cast, object?>)Kept).Method;
 
-        public static readonly MethodInfo DroppedMethod = ((Func<object?, object?>)Dropped).Method;
+        public static readonly MethodInfo DroppedMethod = ((Func<object?, Cast, object?>)Dropped).Method;
 
         /// <summary>One whose result is the number, to the type's digits: a store reads through it.</summary>
-        public static object? Kept(object? value) => value;
+        /// <param name="value">The number.</param>
+        /// <param name="cast">The cast.</param>
+        public static object? Kept(object? value, Cast cast) => value;
 
         /// <summary>One that drops the fraction: a value of its own, which no store is told to compute.</summary>
-        public static object? Dropped(object? value) => value;
+        /// <param name="value">The number.</param>
+        /// <param name="cast">The cast.</param>
+        public static object? Dropped(object? value, Cast cast) => value;
     }
 
     /// <summary>A delegate as an object whose method runs it.</summary>
