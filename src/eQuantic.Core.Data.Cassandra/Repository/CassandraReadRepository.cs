@@ -110,7 +110,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         var items = await SelectAsync(options, page.Take, cancellationToken, null, null, page.Skip).ConfigureAwait(false);
         if (options is { IncludePaths.Count: > 0 })
         {
-            await CassandraInclude.ApplyAsync(UnitOfWork, items, options).ConfigureAwait(false);
+            await CassandraInclude.ApplyAsync(UnitOfWork, items, options, cancellationToken).ConfigureAwait(false);
         }
 
         return new PagedResult<TEntity>(items, total, page.PageIndex, page.PageSize);
@@ -753,7 +753,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         var items = entities.ToList();
         if (options is { IncludePaths.Count: > 0 })
         {
-            await CassandraInclude.ApplyAsync(UnitOfWork, items, options).ConfigureAwait(false);
+            await CassandraInclude.ApplyAsync(UnitOfWork, items, options, cancellationToken).ConfigureAwait(false);
         }
 
         return new ContinuedResult<TEntity>(items, state is null ? null : Convert.ToBase64String(state));
@@ -793,7 +793,9 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         if (options is { IncludePaths.Count: > 0 })
         {
             notes.Add($"Each include ({string.Join(", ", options.IncludePaths)}) runs as one second query over the related table " +
-                      "(IN over the parents' keys), under the read's gates; a shape's order and limit apply per parent as the rows are " +
+                      "(IN over the parents' keys" +
+                      (options.IgnoreQueryFilters ? string.Empty : " and the related entity's global query filter") +
+                      "), under the read's gates; a shape's order and limit apply per parent as the rows are " +
                       "stitched, its limit pushed down as PER PARTITION LIMIT when the foreign key is the partition key and the order is the clustering order.");
         }
 
@@ -996,7 +998,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         var entities = await SelectAsync(options, effective, cancellationToken, extraFilter, null, offset).ConfigureAwait(false);
         if (options is { IncludePaths.Count: > 0 })
         {
-            await CassandraInclude.ApplyAsync(UnitOfWork, entities, options).ConfigureAwait(false);
+            await CassandraInclude.ApplyAsync(UnitOfWork, entities, options, cancellationToken).ConfigureAwait(false);
         }
 
         return entities;

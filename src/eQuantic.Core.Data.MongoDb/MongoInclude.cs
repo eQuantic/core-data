@@ -35,28 +35,69 @@ namespace eQuantic.Core.Data.MongoDb;
 ///         <c>$sort</c>, <c>$skip</c> and <c>$limit</c> run inside it, per parent, on the server (MongoDB 5.0 or
 ///         later). The joined array lands in the navigation's own element, so the navigation must be class-mapped.
 ///     </para>
+///     <para>
+///         An include loads the related documents a read of their entity would return: where the entity has a global filter,
+///         the join is a <c>$lookup</c> with a pipeline too (MongoDB 5.0 or later), whose first <c>$match</c> is the filter,
+///         ahead of a shape's stages. A reference to a document the filter hides stays null. A read with
+///         <c>.IgnoringQueryFilters()</c> joins every related document.
+///     </para>
 /// </summary>
 internal static class MongoInclude
 {
     private const BindingFlags Members = BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance;
 
-    /// <summary>Applies every include path to the query.</summary>
-    public static IQueryable<TEntity> Apply<TEntity>(IQueryable<TEntity> query, MongoUnitOfWork unitOfWork,
-        IReadOnlyCollection<string> paths, IReadOnlyDictionary<string, IncludeShape>? shapes = null) where TEntity : class
+    /// <summary>The stages that keep the documents of a related entity a read may see, or <c>null</c> when it may see them all.</summary>
+    private delegate Task<BsonArray?> VisibleStages(Type related);
+
+    /// <summary>
+    ///     Applies the read's include paths to the query. A test a related entity's global filter makes across its own
+    ///     relations resolves through <paramref name="relations" /> as in a read of that entity, unless the query is only
+    ///     being explained, which reads nothing.
+    /// </summary>
+    public static async Task<IQueryable<TEntity>> ApplyAsync<TEntity>(IQueryable<TEntity> query, MongoUnitOfWork unitOfWork,
+        QueryOptions<TEntity> options, MongoRelations relations, bool explaining) where TEntity : class
     {
-        foreach (var path in paths)
+        VisibleStages visible = options.IgnoreQueryFilters
+            ? static _ => Task.FromResult<BsonArray?>(null)
+            : related => VisibleAsync(related, relations, explaining);
+
+        foreach (var path in options.IncludePaths)
         {
             if (string.IsNullOrWhiteSpace(path))
             {
                 continue;
             }
 
-            query = shapes is not null && shapes.TryGetValue(path.Trim(), out var shape)
-                ? ApplyShaped(query, unitOfWork, path.Trim(), shape)
-                : ApplyPath(query, unitOfWork, path.Trim());
+            query = options.IncludeShapes.TryGetValue(path.Trim(), out var shape)
+                ? await ApplyShapedAsync(query, unitOfWork, path.Trim(), shape, visible).ConfigureAwait(false)
+                : await ApplyPathAsync(query, unitOfWork, path.Trim(), visible).ConfigureAwait(false);
         }
 
         return query;
+    }
+
+    /// <summary>The global filter of a related entity as the first stages of its <c>$lookup</c>, or <c>null</c> when it has none.</summary>
+    private static async Task<BsonArray?> VisibleAsync(Type related, MongoRelations relations, bool explaining)
+    {
+        if (relations.GlobalFilter(related) is not { } global)
+        {
+            return null;
+        }
+
+        if (explaining)
+        {
+            return [new BsonDocument("$match", RenderFilter(related, MongoPredicates.UnresolvedPredicate(global)))];
+        }
+
+        var resolved = await relations.PredicateAsync((LambdaExpression)MongoPredicates.Rewrite(global)).ConfigureAwait(false);
+        var stages = new BsonArray(resolved.Stages) { new BsonDocument("$match", RenderFilter(related, resolved.Predicate)) };
+        if (resolved.Fields.Count > 0)
+        {
+            // What a relation's own $lookup answered is no member of the document that is returned.
+            stages.Add(new BsonDocument("$unset", new BsonArray(resolved.Fields)));
+        }
+
+        return stages;
     }
 
     /// <summary>
@@ -97,8 +138,8 @@ internal static class MongoInclude
         return Lookup(unitOfWork, parentType, PrimaryKey(parentType), count.ElementType, foreignKey, pipeline, field);
     }
 
-    private static IQueryable<TEntity> ApplyShaped<TEntity>(IQueryable<TEntity> query, MongoUnitOfWork unitOfWork, string path,
-        IncludeShape shape)
+    private static async Task<IQueryable<TEntity>> ApplyShapedAsync<TEntity>(IQueryable<TEntity> query, MongoUnitOfWork unitOfWork,
+        string path, IncludeShape shape, VisibleStages visible)
         where TEntity : class
     {
         var navigation = typeof(TEntity).GetProperty(path, Members)
@@ -111,12 +152,10 @@ internal static class MongoInclude
                          ?? throw new InvalidOperationException(
                              $"Cannot include '{path}': no foreign key found on '{elementType.Name}' back to '{typeof(TEntity).Name}' " +
                              $"(expected [ForeignKey(\"{typeof(TEntity).Name}\")] or a '{typeof(TEntity).Name}Id' property).");
-        var target = MongoStages.ElementName(typeof(TEntity), navigation.Name)
-                     ?? throw new NotSupportedException(
-                         $"Cannot include '{path}' with a shape: the navigation is not mapped on '{typeof(TEntity).Name}', so the " +
-                         "joined documents have no element to land in. Keep the member mapped (and null when written).");
+        var target = Target(typeof(TEntity), navigation);
 
-        var pipeline = new BsonArray();
+        // The global filter goes first: the shape orders and counts the documents the read may see.
+        var pipeline = await visible(elementType).ConfigureAwait(false) ?? [];
         if (shape.Filter is not null)
         {
             pipeline.Add(new BsonDocument("$match", RenderFilter(elementType, shape.Filter)));
@@ -141,6 +180,13 @@ internal static class MongoInclude
         return MongoStages.Append(query, [lookup]);
     }
 
+    /// <summary>The element a navigation is stored under, which a <c>$lookup</c> of the pipeline fills.</summary>
+    private static string Target(Type entityType, PropertyInfo navigation) =>
+        MongoStages.ElementName(entityType, navigation.Name)
+        ?? throw new NotSupportedException(
+            $"Cannot include '{navigation.Name}': the navigation is not mapped on '{entityType.Name}', so the joined documents " +
+            "have no element to land in. Keep the member mapped (and null when written).");
+
     /// <summary>A <c>$lookup</c> with a pipeline, from the collection the unit of work keeps the element type in.</summary>
     private static BsonDocument Lookup(MongoUnitOfWork unitOfWork, Type parentType, PropertyInfo localKey, Type elementType,
         PropertyInfo foreignKey, BsonArray pipeline, string target) =>
@@ -162,7 +208,8 @@ internal static class MongoInclude
             : (IReadOnlyList<BsonDocument>)typeof(MongoStages).GetMethod(nameof(MongoStages.Sort))!
                 .MakeGenericMethod(elementType).Invoke(null, [sorts])!;
 
-    private static IQueryable<TEntity> ApplyPath<TEntity>(IQueryable<TEntity> query, MongoUnitOfWork unitOfWork, string path)
+    private static async Task<IQueryable<TEntity>> ApplyPathAsync<TEntity>(IQueryable<TEntity> query, MongoUnitOfWork unitOfWork,
+        string path, VisibleStages visible)
         where TEntity : class
     {
         var navigation = typeof(TEntity).GetProperty(path, Members)
@@ -177,6 +224,12 @@ internal static class MongoInclude
                 ?? throw new InvalidOperationException(
                     $"Cannot include '{path}': no foreign key found on '{elementType.Name}' back to '{typeof(TEntity).Name}' " +
                     $"(expected [ForeignKey(\"{typeof(TEntity).Name}\")] or a '{typeof(TEntity).Name}Id' property).");
+            if (await visible(elementType).ConfigureAwait(false) is { } elements)
+            {
+                return MongoStages.Append(query, [Lookup(unitOfWork, typeof(TEntity), primaryKey, elementType, foreignKey, elements,
+                    Target(typeof(TEntity), navigation))]);
+            }
+
             return Dispatch(nameof(Collection), [typeof(TEntity), elementType, primaryKey.PropertyType],
                 query, unitOfWork, navigation, primaryKey, foreignKey);
         }
@@ -188,6 +241,18 @@ internal static class MongoInclude
                 $"Cannot include '{path}': no foreign key found on '{typeof(TEntity).Name}' " +
                 $"(expected [ForeignKey(\"{navigation.Name}\")] or a '{navigation.Name}Id' property).");
         var referencedKey = PrimaryKey(referencedType);
+        if (await visible(referencedType).ConfigureAwait(false) is { } referenced)
+        {
+            // The first match, or no member at all: a reference to a hidden document reads as one to a missing document.
+            referenced.Add(new BsonDocument("$limit", 1));
+            var target = Target(typeof(TEntity), navigation);
+            return MongoStages.Append(query,
+            [
+                Lookup(unitOfWork, typeof(TEntity), localKey, referencedType, referencedKey, referenced, target),
+                new BsonDocument("$set", new BsonDocument(target, new BsonDocument("$first", "$" + target))),
+            ]);
+        }
+
         return Dispatch(nameof(Reference), [typeof(TEntity), referencedType, localKey.PropertyType],
             query, unitOfWork, navigation, localKey, referencedKey);
     }

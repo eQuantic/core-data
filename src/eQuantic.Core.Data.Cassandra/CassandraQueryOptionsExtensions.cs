@@ -150,7 +150,7 @@ internal static class CassandraCql
         var alternatives = new List<CassandraCqlAlternative>();
         var requiresFiltering = false;
         var partitionScoped = false;
-        var pushed = new List<(LambdaNode Lambda, ExpressionNode Conjunct, QueryFilter Filter, string Cql, object?[] Values, bool Filtering)>();
+        var pushed = new List<(LambdaNode Lambda, ExpressionNode Conjunct, QueryFilter Filter, string Cql)>();
 
         foreach (var filter in filters)
         {
@@ -183,7 +183,7 @@ internal static class CassandraCql
                 {
                     if (rendered.Cql.Length > 0)
                     {
-                        pushed.Add((lambda, conjunct, interpreted, rendered.Cql, rendered.Values, rendered.RequiresAllowFiltering));
+                        pushed.Add((lambda, conjunct, interpreted, rendered.Cql));
                     }
                 }
                 else if (alternatives.Count == 0 && TryOrSplit(configuration, conjunct, alternatives))
@@ -201,15 +201,27 @@ internal static class CassandraCql
         }
 
         var unreachable = UnreachableIns(configuration, pushed.Select(candidate => candidate.Cql).ToList());
+        var reachable = new List<QueryFilter>();
         for (var index = 0; index < pushed.Count; index++)
         {
-            var (lambda, conjunct, interpreted, cql, values, filtering) = pushed[index];
             if (unreachable.Contains(index))
             {
-                residual.Add(FilterInterpreter.RebuildPredicate<TEntity>(lambda, conjunct));
+                residual.Add(FilterInterpreter.RebuildPredicate<TEntity>(pushed[index].Lambda, pushed[index].Conjunct));
                 continue;
             }
 
+            reachable.Add(pushed[index].Filter);
+        }
+
+        foreach (var interpreted in CassandraCqlRenderer.OncePerColumn(configuration, reachable))
+        {
+            if (interpreted is ConstantFilter { Value: false })
+            {
+                return new CassandraCqlPlan(CassandraCqlRenderer.Nothing(configuration), [], RequiresAllowFiltering: false, [], [],
+                    PartitionScoped: true);
+            }
+
+            var (cql, values, filtering) = CassandraCqlRenderer.Render(configuration, interpreted);
             if (interpreted is InFilter inFilter && CassandraCqlRenderer.IsChunkable(configuration, inFilter))
             {
                 chunkable.Add((clauses.Count, inFilter));

@@ -118,6 +118,11 @@ internal static class MongoPredicates
         return notes;
     }
 
+    /// <summary>A predicate the driver renders on its own, with every relation replaced by an empty key list, for a plan that runs nothing.</summary>
+    public static LambdaExpression UnresolvedPredicate(LambdaExpression predicate) =>
+        RelationPredicates.ResolveAsync((LambdaExpression)Rewrite(predicate), Navigation,
+            (_, _, _, _) => Task.FromResult<IReadOnlyCollection<object?>>([]), CancellationToken.None).GetAwaiter().GetResult();
+
     /// <summary>The query with every relation replaced by an empty key list, for a plan that runs nothing.</summary>
     public static Expression Unresolved(Expression query)
     {

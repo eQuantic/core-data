@@ -141,9 +141,10 @@ labels, the JSON columns and the store-generated columns.
   chunk of 100 parents' keys), under the read's own gates and opt-ins: a related read that names none
   of the related table's partitions (its foreign key is not the partition key) is a scan, behind
   `.AllowFiltering()`, and a foreign key outside the primary key takes no CQL `IN`, so the table is
-  read whole and its rows kept client-side, behind both opt-ins. Partition the related table by the
-  foreign key and cluster it in the order it is read, and a shaped include's limit runs on the
-  cluster as `PER PARTITION LIMIT`.
+  read whole and its rows kept client-side, behind both opt-ins. The related entity's global filter
+  joins that query under the same gates: a soft-delete, a null test CQL has no form for, needs
+  `.AllowClientEvaluation()`. Partition the related table by the foreign key and cluster it in the
+  order it is read, and a shaped include's limit runs on the cluster as `PER PARTITION LIMIT`.
   Navigations (members of an entity type, or collections of them) are not columns: the model leaves
   them out.
 - **Relation counts** in a projection are `COUNT(*) … GROUP BY fk` when the related table is

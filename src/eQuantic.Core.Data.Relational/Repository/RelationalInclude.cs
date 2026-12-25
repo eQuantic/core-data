@@ -1,8 +1,10 @@
 using System.Collections;
 using System.Linq.Expressions;
 using System.Reflection;
+using eQuantic.Core.Data.Diagnostics;
 using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Repository.Options;
+using Microsoft.Extensions.Logging;
 
 namespace eQuantic.Core.Data.Relational.Repository;
 
@@ -23,15 +25,32 @@ namespace eQuantic.Core.Data.Relational.Repository;
 ///     parent ranks each parent's rows with <c>ROW_NUMBER() OVER (PARTITION BY fk ORDER BY …)</c>, so only the rows
 ///     each parent keeps travel. Keys past the dialect's parameter limit (2,100 on SQL Server) split the follow-up
 ///     query into as many statements as the limit needs.
+///     <para>
+///         An include loads the related rows a read of their entity would return: the entity's global filter goes in the
+///         follow-up query's <c>WHERE</c>, before the ranks, and a part of it SQL cannot express asks for the read's
+///         <c>.AllowClientEvaluation()</c>. A reference to a row the filter hides stays null. A read with
+///         <c>.IgnoringQueryFilters()</c> loads every related row, at every level of a path.
+///     </para>
 /// </summary>
 internal static class RelationalInclude
 {
     private const BindingFlags Members = BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance;
 
-    /// <summary>Loads every include path into the materialized entities.</summary>
+    /// <summary>
+    ///     The rows of a related entity the read may see: its global filter as the <c>WHERE</c> the database runs and the
+    ///     values it binds, and the part SQL cannot express, run over the fetched rows.
+    /// </summary>
+    private sealed record VisibleRows(string Where, IReadOnlyList<object?> Parameters, Func<object, bool>? Keeps)
+    {
+        public static readonly VisibleRows All = new(string.Empty, [], null);
+
+        /// <summary>The predicate ahead of the statement's own, which every statement has.</summary>
+        public string Prefix => Where.Length == 0 ? string.Empty : Where + " AND ";
+    }
+
+    /// <summary>Loads the read's include paths into the materialized entities.</summary>
     public static async Task ApplyAsync<TEntity>(RelationalUnitOfWork unitOfWork, List<TEntity> entities,
-        IReadOnlyCollection<string> paths, CancellationToken cancellationToken,
-        IReadOnlyDictionary<string, IncludeShape>? shapes = null)
+        QueryOptions<TEntity> options, CancellationToken cancellationToken)
         where TEntity : class
     {
         if (entities.Count == 0)
@@ -39,7 +58,11 @@ internal static class RelationalInclude
             return;
         }
 
-        foreach (var path in paths)
+        VisibleRows Visible(PropertyInfo navigation, RelationalEntityConfiguration related) => options.IgnoreQueryFilters
+            ? VisibleRows.All
+            : VisibleOf(unitOfWork, navigation, related, RelationalQueryOptionsExtensions.IsClientEvaluationOptedIn(options));
+
+        foreach (var path in options.IncludePaths)
         {
             if (string.IsNullOrWhiteSpace(path))
             {
@@ -52,8 +75,8 @@ internal static class RelationalInclude
             foreach (var segment in path.Split('.', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             {
                 // A shape belongs to a navigation of the read entity itself: the first segment of a path.
-                var shape = depth++ == 0 && shapes is not null && shapes.TryGetValue(segment, out var declared) ? declared : null;
-                (current, currentType) = await ApplySegmentAsync(unitOfWork, current, currentType, segment, shape, cancellationToken)
+                var shape = depth++ == 0 && options.IncludeShapes.TryGetValue(segment, out var declared) ? declared : null;
+                (current, currentType) = await ApplySegmentAsync(unitOfWork, current, currentType, segment, shape, Visible, cancellationToken)
                     .ConfigureAwait(false);
                 if (current.Count == 0)
                 {
@@ -66,7 +89,7 @@ internal static class RelationalInclude
     /// <summary>Loads one path segment into the current level's entities; returns the loaded targets for the next level.</summary>
     private static async Task<(IReadOnlyList<object> Targets, Type Type)> ApplySegmentAsync(
         RelationalUnitOfWork unitOfWork, IReadOnlyList<object> entities, Type entityType, string segment,
-        IncludeShape? shape, CancellationToken cancellationToken)
+        IncludeShape? shape, Func<PropertyInfo, RelationalEntityConfiguration, VisibleRows> visible, CancellationToken cancellationToken)
     {
         var navigation = entityType.GetProperty(segment, Members)
                          ?? throw new NotSupportedException(
@@ -74,7 +97,7 @@ internal static class RelationalInclude
 
         if (ElementType(navigation.PropertyType) is { } elementType)
         {
-            return (await CollectionAsync(unitOfWork, entities, entityType, navigation, elementType, shape, cancellationToken)
+            return (await CollectionAsync(unitOfWork, entities, entityType, navigation, elementType, shape, visible, cancellationToken)
                 .ConfigureAwait(false), elementType);
         }
 
@@ -84,8 +107,44 @@ internal static class RelationalInclude
                 $"Cannot shape the include '{segment}': a filter, an order or a limit applies to a collection, and it is a reference.");
         }
 
-        return (await ReferenceAsync(unitOfWork, entities, entityType, navigation, cancellationToken).ConfigureAwait(false),
+        return (await ReferenceAsync(unitOfWork, entities, entityType, navigation, visible, cancellationToken).ConfigureAwait(false),
             navigation.PropertyType);
+    }
+
+    /// <summary>What a read may see of the entity a navigation leads to, refused when SQL cannot say it and the read did not opt in.</summary>
+    private static VisibleRows VisibleOf(RelationalUnitOfWork unitOfWork, PropertyInfo navigation,
+        RelationalEntityConfiguration related, bool clientEvaluation) =>
+        unitOfWork.GlobalFilter(related.EntityType) is null
+            ? VisibleRows.All
+            : (VisibleRows)typeof(RelationalInclude)
+                .GetMethod(nameof(FilteredBy), BindingFlags.NonPublic | BindingFlags.Static)!
+                .MakeGenericMethod(related.EntityType)
+                .Invoke(null, BindingFlags.DoNotWrapExceptions, null, [unitOfWork, navigation, related, clientEvaluation], null)!;
+
+    private static VisibleRows FilteredBy<TRelated>(RelationalUnitOfWork unitOfWork, PropertyInfo navigation,
+        RelationalEntityConfiguration related, bool clientEvaluation) where TRelated : class
+    {
+        var plan = RelationalSql.Plan(unitOfWork.Dialect, related, null, globalFilter: unitOfWork.GlobalFilter<TRelated>(),
+            relations: unitOfWork.Relations);
+        if (plan.Residual.Count == 0)
+        {
+            return new VisibleRows(plan.Where, plan.Parameters, null);
+        }
+
+        if (!clientEvaluation)
+        {
+            throw new NotSupportedException(
+                $"Cannot include '{navigation.Name}': the clause(s) '{plan.ResidualText}' of the global query filter of " +
+                $"'{typeof(TRelated).Name}' cannot be expressed in SQL; call .AllowClientEvaluation() on the read to run them " +
+                "client-side over the rows it includes, or .IgnoringQueryFilters() to include every row.");
+        }
+
+        // As for the read's own residual: the opt-in allowed it, and the logs/metrics make it operable in production.
+        DataMetrics.ClientEvaluations.Add(1, new KeyValuePair<string, object?>("db.system", unitOfWork.Dialect.System));
+        unitOfWork.CommandLogger.Log(LogLevel.Warning, DataEvents.ClientEvaluation,
+            "Client evaluation engaged for '{Entity}': {Residual}", typeof(TRelated).Name, plan.ResidualText);
+        var residuals = plan.Residual.Select(PredicateNormalizer.CompileResidual<TRelated>).ToList();
+        return new VisibleRows(plan.Where, plan.Parameters, row => residuals.All(residual => residual((TRelated)row)));
     }
 
     /// <summary>
@@ -105,7 +164,8 @@ internal static class RelationalInclude
     }
 
     private static async Task<IReadOnlyList<object>> ReferenceAsync(RelationalUnitOfWork unitOfWork,
-        IReadOnlyList<object> entities, Type entityType, PropertyInfo navigation, CancellationToken cancellationToken)
+        IReadOnlyList<object> entities, Type entityType, PropertyInfo navigation,
+        Func<PropertyInfo, RelationalEntityConfiguration, VisibleRows> visible, CancellationToken cancellationToken)
     {
         var configuration = unitOfWork.Model.For(navigation.PropertyType);
         if (configuration.HasCompositeKey)
@@ -128,7 +188,8 @@ internal static class RelationalInclude
             return [];
         }
 
-        var referenced = await LoadAsync(unitOfWork, configuration, configuration.Key, ids, cancellationToken).ConfigureAwait(false);
+        var referenced = await LoadAsync(unitOfWork, configuration, configuration.Key, ids, visible(navigation, configuration),
+            cancellationToken).ConfigureAwait(false);
         var byKey = referenced.ToDictionary(entity => configuration.Key.Property.GetValue(entity)!);
 
         foreach (var entity in entities)
@@ -144,7 +205,7 @@ internal static class RelationalInclude
 
     private static async Task<IReadOnlyList<object>> CollectionAsync(RelationalUnitOfWork unitOfWork,
         IReadOnlyList<object> entities, Type entityType, PropertyInfo navigation, Type elementType, IncludeShape? shape,
-        CancellationToken cancellationToken)
+        Func<PropertyInfo, RelationalEntityConfiguration, VisibleRows> visible, CancellationToken cancellationToken)
     {
         var (configuration, parentConfiguration, foreignKey) = Collection(unitOfWork.Model, entityType, navigation, elementType);
 
@@ -158,8 +219,10 @@ internal static class RelationalInclude
         var elements = shape is { TakeCount: 0 }
             ? []
             : shape is null
-                ? await LoadAsync(unitOfWork, configuration, foreignKey, keys, cancellationToken).ConfigureAwait(false)
-                : await LoadShapedAsync(unitOfWork, configuration, foreignKey, keys, shape, cancellationToken).ConfigureAwait(false);
+                ? await LoadAsync(unitOfWork, configuration, foreignKey, keys, visible(navigation, configuration), cancellationToken)
+                    .ConfigureAwait(false)
+                : await LoadShapedAsync(unitOfWork, configuration, foreignKey, keys, shape, visible(navigation, configuration),
+                    cancellationToken).ConfigureAwait(false);
 
         // GroupBy keeps the rows' order within each group, so a shaped include's order survives the stitching.
         var byParent = elements.GroupBy(element => foreignKey.Property.GetValue(element)!)
@@ -183,22 +246,24 @@ internal static class RelationalInclude
     }
 
     /// <summary>
-    ///     Loads a shaped collection: the shape's filter joins the <c>IN</c> in the <c>WHERE</c>, its order is the
+    ///     Loads a shaped collection: the global filter and the shape's join the <c>IN</c> in the <c>WHERE</c>, its order is the
     ///     <c>ORDER BY</c>, and a skip or a limit ranks each parent's rows with <c>ROW_NUMBER()</c> partitioned by the
     ///     foreign key, keeping the ranks the window allows. Only the rows a parent keeps leave the database. The parents'
     ///     keys go in as many statements as the dialect's parameter limit needs: a parent's rows are ranked within one
-    ///     statement, since all of them answer to its one key.
+    ///     statement, since all of them answer to its one key. Where part of the global filter runs client-side, the ranks
+    ///     would count rows it drops: every ordered row is fetched, and each parent's window is cut after it.
     /// </summary>
     private static async Task<List<object>> LoadShapedAsync(RelationalUnitOfWork unitOfWork,
         RelationalEntityConfiguration configuration, RelationalColumn foreignKey, IReadOnlyList<object?> keys,
-        IncludeShape shape, CancellationToken cancellationToken)
+        IncludeShape shape, VisibleRows visible, CancellationToken cancellationToken)
     {
         var dialect = unitOfWork.Dialect;
         var filter = shape.Filter is null ? null : FilterInterpreter.Interpret(shape.Filter);
-        var ranked = shape.SkipCount is not null || shape.TakeCount is not null;
+        var windowed = shape.SkipCount is not null || shape.TakeCount is not null;
+        var ranked = windowed && visible.Keeps is null;
 
-        // What every statement binds besides the keys: the filter's values and the bounds of the ranks.
-        var shared = new List<object?>();
+        // What every statement binds besides the keys: the filters' values and the bounds of the ranks.
+        var shared = visible.Parameters.ToList();
         if (filter is not null)
         {
             SqlFilterRenderer.Render(dialect, configuration, filter, shared);
@@ -219,9 +284,8 @@ internal static class RelationalInclude
         var loaded = new List<object>();
         foreach (var chunk in Chunks(keys, dialect.MaxParameters - bound))
         {
-            var parameters = chunk.Select(dialect.BindValue).ToList();
-            var placeholders = string.Join(", ", Enumerable.Range(0, parameters.Count).Select(index => "@p" + index));
-            var where = $"{dialect.Quote(foreignKey.Name)} IN ({placeholders})";
+            var parameters = visible.Parameters.ToList();
+            var where = visible.Prefix + In(dialect, foreignKey, chunk, parameters);
             if (filter is not null)
             {
                 where += " AND " + SqlFilterRenderer.Render(dialect, configuration, filter, parameters);
@@ -249,10 +313,14 @@ internal static class RelationalInclude
                       $"WHERE {bounds} ORDER BY {rank}";
             }
 
-            await ReadIntoAsync(unitOfWork, configuration, sql, parameters, loaded, cancellationToken).ConfigureAwait(false);
+            await ReadIntoAsync(unitOfWork, configuration, sql, parameters, visible, loaded, cancellationToken).ConfigureAwait(false);
         }
 
-        return loaded;
+        return windowed && !ranked
+            ? loaded.GroupBy(foreignKey.Property.GetValue)
+                .SelectMany(rows => rows.Skip(shape.SkipCount ?? 0).Take(shape.TakeCount ?? int.MaxValue))
+                .ToList()
+            : loaded;
     }
 
     /// <summary>The column a sort of a related entity names (<c>s =&gt; s.StartedAt</c>).</summary>
@@ -272,37 +340,49 @@ internal static class RelationalInclude
     }
 
     /// <summary>
-    ///     Loads the rows whose column holds one of the values: one <c>IN</c> per as many values as the dialect binds in a
-    ///     statement.
+    ///     Loads the visible rows whose column holds one of the values: one <c>IN</c> per as many values as the dialect binds
+    ///     in a statement beside the global filter's.
     /// </summary>
     private static async Task<List<object>> LoadAsync(RelationalUnitOfWork unitOfWork,
         RelationalEntityConfiguration configuration, RelationalColumn filterColumn, IReadOnlyList<object?> values,
-        CancellationToken cancellationToken)
+        VisibleRows visible, CancellationToken cancellationToken)
     {
         var dialect = unitOfWork.Dialect;
         var select = $"SELECT {string.Join(", ", configuration.Columns.Select(column => dialect.Quote(column.Name)))}"
-                     + $" FROM {dialect.Quote(configuration.TableName)} WHERE {dialect.Quote(filterColumn.Name)} IN (";
+                     + $" FROM {dialect.Quote(configuration.TableName)} WHERE {visible.Prefix}";
 
         var loaded = new List<object>();
-        foreach (var chunk in Chunks(values, dialect.MaxParameters))
+        foreach (var chunk in Chunks(values, dialect.MaxParameters - visible.Parameters.Count))
         {
-            var parameters = chunk.Select(dialect.BindValue).ToList();
-            var sql = select + string.Join(", ", Enumerable.Range(0, parameters.Count).Select(index => "@p" + index)) + ")";
-            await ReadIntoAsync(unitOfWork, configuration, sql, parameters, loaded, cancellationToken).ConfigureAwait(false);
+            var parameters = visible.Parameters.ToList();
+            var sql = select + In(dialect, filterColumn, chunk, parameters);
+            await ReadIntoAsync(unitOfWork, configuration, sql, parameters, visible, loaded, cancellationToken).ConfigureAwait(false);
         }
 
         return loaded;
     }
 
-    /// <summary>Runs a read of entities and adds what it returns to <paramref name="loaded" />.</summary>
+    /// <summary><c>column IN (…)</c>, its values bound after the ones the statement already binds.</summary>
+    private static string In(SqlDialect dialect, RelationalColumn column, IReadOnlyList<object?> values, List<object?> parameters)
+    {
+        var placeholders = string.Join(", ", Enumerable.Range(parameters.Count, values.Count).Select(index => "@p" + index));
+        parameters.AddRange(values.Select(dialect.BindValue));
+        return $"{dialect.Quote(column.Name)} IN ({placeholders})";
+    }
+
+    /// <summary>Runs a read of entities and adds the visible ones it returns to <paramref name="loaded" />.</summary>
     private static async Task ReadIntoAsync(RelationalUnitOfWork unitOfWork, RelationalEntityConfiguration configuration,
-        string sql, IReadOnlyList<object?> parameters, List<object> loaded, CancellationToken cancellationToken)
+        string sql, IReadOnlyList<object?> parameters, VisibleRows visible, List<object> loaded, CancellationToken cancellationToken)
     {
         await using var command = await unitOfWork.CommandAsync(sql, parameters, cancellationToken).ConfigureAwait(false);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            loaded.Add(RelationalMaterializer.Materialize(configuration.EntityType, reader, configuration.Columns));
+            var row = RelationalMaterializer.Materialize(configuration.EntityType, reader, configuration.Columns);
+            if (visible.Keeps is null || visible.Keeps(row))
+            {
+                loaded.Add(row);
+            }
         }
     }
 
