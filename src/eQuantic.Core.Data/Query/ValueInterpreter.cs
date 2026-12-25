@@ -106,7 +106,8 @@ internal static class ValueInterpreter
         switch (node)
         {
             case UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion
-                when Widens(conversion.Operand.Type, conversion.Type):
+                when Widens(conversion.Operand.Type, conversion.Type)
+                     || (Converts(conversion) && !Narrows(conversion) && !Unwraps(conversion)):
                 var operand = Visit(conversion.Operand, row);
                 return operand.Type == (Nullable.GetUnderlyingType(conversion.Type) ?? conversion.Type)
                     ? operand
@@ -169,27 +170,44 @@ internal static class ValueInterpreter
         return finder.Found;
     }
 
-    private static bool Integral(Type type)
+    internal static bool Integral(Type type)
     {
         type = Nullable.GetUnderlyingType(type) ?? type;
         return type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte)
                || type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort) || type == typeof(sbyte);
     }
 
-    /// <summary>Whether a conversion takes a number to another type that may not hold it: <c>(int)line.Price</c>.</summary>
-    internal static bool Narrows(UnaryExpression conversion) =>
-        conversion.NodeType is ExpressionType.Convert or ExpressionType.ConvertChecked
-        && Converts(conversion) && !Widens(conversion.Operand.Type, conversion.Type);
+    /// <summary>
+    ///     Whether a conversion takes a number to another type that drops part of it or may not hold it: <c>(int)line.Price</c>.
+    ///     A floating type holds any number, to its digits.
+    /// </summary>
+    internal static bool Narrows(UnaryExpression conversion)
+    {
+        var source = Nullable.GetUnderlyingType(conversion.Operand.Type) ?? conversion.Operand.Type;
+        var target = Nullable.GetUnderlyingType(conversion.Type) ?? conversion.Type;
+        return conversion.NodeType is ExpressionType.Convert or ExpressionType.ConvertChecked
+               && Converts(conversion) && target != typeof(double) && target != typeof(float) && !Widens(source, target);
+    }
+
+    /// <summary>Whether a conversion takes a number that may have a fraction to one that has none: <c>(int)line.Price</c>.</summary>
+    internal static bool DropsFraction(UnaryExpression conversion) =>
+        Narrows(conversion) && Integral(conversion.Type) && !Integral(conversion.Operand.Type);
+
+    /// <summary>Whether a conversion takes the value out of a nullable, which C# refuses for a null.</summary>
+    private static bool Unwraps(UnaryExpression conversion) =>
+        Nullable.GetUnderlyingType(conversion.Operand.Type) is not null && Nullable.GetUnderlyingType(conversion.Type) is null;
 
     /// <summary>Whether a conversion takes a number to another numeric type, the nullable of its own apart.</summary>
     internal static bool Converts(UnaryExpression conversion)
     {
         var source = Nullable.GetUnderlyingType(conversion.Operand.Type) ?? conversion.Operand.Type;
         var target = Nullable.GetUnderlyingType(conversion.Type) ?? conversion.Type;
-        return source != target && Numeric(source) && Numeric(target);
-
-        static bool Numeric(Type type) => type == typeof(decimal) || type == typeof(double) || type == typeof(float) || Integral(type);
+        return source != target && IsNumber(source) && IsNumber(target);
     }
+
+    /// <summary>Whether a type is one of C#'s numbers.</summary>
+    internal static bool IsNumber(Type type) =>
+        type == typeof(decimal) || type == typeof(double) || type == typeof(float) || Integral(type);
 
     /// <summary>Whether the conversion is one C# makes implicitly between numbers — it never changes a value's meaning.</summary>
     private static bool Widens(Type from, Type to)

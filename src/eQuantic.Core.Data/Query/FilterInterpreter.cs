@@ -125,7 +125,7 @@ public static class FilterInterpreter
     /// <param name="lambda">The converted lambda the node came from (its parameters anchor the rebuild).</param>
     /// <param name="body">The body node to rebuild.</param>
     public static Expression<Func<TEntity, bool>> RebuildPredicate<TEntity>(LambdaNode lambda, ExpressionNode body) =>
-        NodeEvaluation.Serializer.ToExpression<Func<TEntity, bool>>(new LambdaNode { Parameters = lambda.Parameters, Body = body });
+        (Expression<Func<TEntity, bool>>)NodeEvaluation.ToExpression(new LambdaNode { Parameters = lambda.Parameters, Body = body });
 
     private static QueryFilter Visit(ExpressionNode node)
     {

@@ -382,8 +382,9 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         }
 
         // Interpret first so the contract is uniform across providers: the same shapes, the same rejections.
-        var group = GroupInterpreter.Interpret(NotNull(keySelector), NotNull(resultSelector));
-        var predicate = having is null ? null : GroupInterpreter.InterpretHaving(having, group.Key);
+        // The driver runs the selectors as they are written, so a cast in one is the server's.
+        var group = GroupInterpreter.Interpret(NotNull(keySelector), NotNull(resultSelector), castsRun: true);
+        var predicate = having is null ? null : GroupInterpreter.InterpretHaving(having, group.Key, castsRun: true);
         EnumOrder.RefuseLabelAggregates(group, predicate, member =>
             MemberType(member) is { } type && MongoModeling.IsLabelEnum(type) ? Nullable.GetUnderlyingType(type) ?? type : null);
 

@@ -23,7 +23,8 @@ double mean   = await aggregates.AverageAsync(p => p.Quantity, inCategory);
 A computed selector (`p => p.Price * p.Quantity`) is computed by the database on the relational engines
 when it is arithmetic (`+`, `-`, `*`, and `/` where C# does not truncate) over mapped numbers and
 constants, in the type C# computes it in: `(long)p.Quantity` sums past what an `int` holds, and
-`(decimal)p.Quantity / p.Packs` keeps its fraction. A selector SQL cannot compute (a method of your own, or a
+`(decimal)p.Quantity / p.Packs` keeps its fraction. A cast to a number that holds the member (`(double)p.Price`)
+runs there too. A selector SQL cannot compute (a method of your own, or a
 cast that drops something, like `(int)p.Price`), and any computed selector on Cassandra, needs every row, so
 it throws unless the read says `.AllowClientEvaluation()`. MongoDB and Cosmos DB compute it over a narrowed
 fetch. A selector computed in memory reads no relation unless the read includes it.
@@ -94,6 +95,10 @@ in memory silently — it refuses to lie about where the work happens. (A hand-b
 keeps working when it lands.)
 
 ## HAVING semantics
+
+A cast over an aggregate is made on the answer, as C# makes it: `(int)g.Sum(p => p.Price)` drops the fraction of the
+sum. A key, a member or a `having` cast to a type that drops its fraction (`GroupByAsync(p => (int)p.Price, …)`) runs
+on MongoDB, and is refused on the relational engines and Cassandra, which would read the whole column.
 
 `having` receives the same `IGrouping` shape and may reference the projected aggregates or others —
 aggregates the projection didn't select are still computed server-side where the store allows.

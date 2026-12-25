@@ -118,10 +118,16 @@ public static class GroupInterpreter
     /// <summary>Interprets the selectors into the grouped-query model.</summary>
     public static GroupQuery Interpret<TEntity, TKey, TResult>(
         Expression<Func<TEntity, TKey>> keySelector,
-        Expression<Func<IGrouping<TKey, TEntity>, TResult>> resultSelector)
+        Expression<Func<IGrouping<TKey, TEntity>, TResult>> resultSelector) => Interpret(keySelector, resultSelector, castsRun: false);
+
+    /// <summary>Interprets the selectors for a store that runs them itself when <paramref name="castsRun" />: a cast is then the store's to make.</summary>
+    internal static GroupQuery Interpret<TEntity, TKey, TResult>(
+        Expression<Func<TEntity, TKey>> keySelector,
+        Expression<Func<IGrouping<TKey, TEntity>, TResult>> resultSelector,
+        bool castsRun)
     {
-        var key = Key(FilterInterpreter.ToNode(keySelector).Body);
-        var result = FilterInterpreter.ToNode(resultSelector);
+        var key = Key(((LambdaNode)NodeEvaluation.ToNode(keySelector, castsRun)).Body);
+        var result = (LambdaNode)NodeEvaluation.ToNode(resultSelector, castsRun);
         var grouping = result.Parameters[0];
 
         switch (NodeEvaluation.Unwrap(result.Body))
@@ -169,6 +175,22 @@ public static class GroupInterpreter
         throw Unsupported("the key selector");
     }
 
+    /// <summary>
+    ///     An aggregate's answer as the projection casts it: <c>(int)g.Sum(x =&gt; x.Total)</c> drops the fraction, where a
+    ///     conversion of the value alone would round it.
+    /// </summary>
+    /// <param name="answer">What the store answered.</param>
+    /// <param name="target">The type of the projected member.</param>
+    internal static object? Projected(object? answer, Type target) => !ValueInterpreter.Integral(target)
+        ? answer
+        : answer switch
+        {
+            decimal number => decimal.Truncate(number),
+            double number => Math.Truncate(number),
+            float number => MathF.Truncate(number),
+            _ => answer,
+        };
+
     private static GroupBinding Binding(string target, ExpressionNode value, ParameterNode grouping, IReadOnlyList<GroupKeyMember> key)
     {
         value = NodeEvaluation.Unwrap(value);
@@ -191,7 +213,7 @@ public static class GroupInterpreter
         }
 
         // g.Count() / g.Sum(x => x.Member) and friends.
-        if (value is MethodCallNode { Object: null, Arguments: { Count: >= 1 } arguments } call
+        if (NodeEvaluation.UnderCast(value) is MethodCallNode { Object: null, Arguments: { Count: >= 1 } arguments } call
             && IsGrouping(arguments[0], grouping))
         {
             switch (call.Method.Name)
@@ -215,11 +237,15 @@ public static class GroupInterpreter
     ///     <c>g.Key.Member</c>) against values, combined with <c>&amp;&amp;</c>, <c>||</c> and <c>!</c>.
     /// </summary>
     /// <param name="having">The predicate over the grouping.</param>
-    /// <param name="key">The interpreted grouping key (from <see cref="Interpret{TEntity,TKey,TResult}" />).</param>
+    /// <param name="key">The interpreted grouping key (from <see cref="Interpret{TEntity,TKey,TResult}(Expression{Func{TEntity,TKey}},Expression{Func{IGrouping{TKey,TEntity},TResult}})" />).</param>
     public static GroupPredicate InterpretHaving<TEntity, TKey>(
-        Expression<Func<IGrouping<TKey, TEntity>, bool>> having, IReadOnlyList<GroupKeyMember> key)
+        Expression<Func<IGrouping<TKey, TEntity>, bool>> having, IReadOnlyList<GroupKeyMember> key) => InterpretHaving(having, key, castsRun: false);
+
+    /// <summary>Interprets a <c>HAVING</c> for a store that runs it itself when <paramref name="castsRun" />.</summary>
+    internal static GroupPredicate InterpretHaving<TEntity, TKey>(
+        Expression<Func<IGrouping<TKey, TEntity>, bool>> having, IReadOnlyList<GroupKeyMember> key, bool castsRun)
     {
-        var lambda = FilterInterpreter.ToNode(having);
+        var lambda = (LambdaNode)NodeEvaluation.ToNode(having, castsRun);
         return Having(lambda.Body, lambda.Parameters[0], key, negated: false);
     }
 

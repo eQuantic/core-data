@@ -517,7 +517,9 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                     GroupKeyBinding named => RelationalMaterializer.ChangeValue(
                         keyValues[KeyIndex(group.Key, named.KeyName!)], projector.TargetType(index)),
                     var aggregate => RelationalMaterializer.ChangeValue(
-                        reader.IsDBNull(aggregateOrdinals[aggregate]) ? null : RelationalMaterializer.Read(reader, aggregateOrdinals[aggregate]),
+                        reader.IsDBNull(aggregateOrdinals[aggregate])
+                            ? null
+                            : GroupInterpreter.Projected(RelationalMaterializer.Read(reader, aggregateOrdinals[aggregate]), projector.TargetType(index)),
                         projector.TargetType(index)),
                 };
             }
@@ -1319,8 +1321,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         ReadShapes.RefuseRowWindow(options, "SumAsync");
         ReadShapes.RefuseRowLocks(options, "SumAsync");
 
-        // A sum of a column adds in the column's type, and one of the column converted, in the wider type it asked for.
-        var column = SumColumn(selector, widened: false);
+        var column = SumColumn(selector);
         if (LabelEnumOf(column) is { } labels)
         {
             throw EnumOrder.ArithmeticRefusal(labels, "SumAsync");
@@ -1331,7 +1332,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var plan = GatedPlan(options, null);
             if (plan.IsNative)
             {
-                var sql = $"SELECT SUM({_dialect.Quote(column.Name)}) FROM {From(plan)}"
+                var sql = $"SELECT SUM({Summand(column, selector.Body.Type)}) FROM {From(plan)}"
                           + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
                 return await ScalarAsync(sql, plan.Parameters, Summed<TSum>, cancellationToken).ConfigureAwait(false);
             }
@@ -1343,6 +1344,20 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         }
 
         return clientSum(await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    ///     What a sum of a column adds: the column, in the type the selector casts it to when the column's own could overflow
+    ///     or round (a decimal does neither).
+    /// </summary>
+    private string Summand(RelationalColumn column, Type sum)
+    {
+        var from = Nullable.GetUnderlyingType(column.Property.PropertyType) ?? column.Property.PropertyType;
+        var to = Nullable.GetUnderlyingType(sum) ?? sum;
+        var value = _dialect.Quote(column.Name);
+        return from == to || from == typeof(decimal) || !ValueInterpreter.IsNumber(from)
+            ? value
+            : _dialect.Widened(value, from, to == typeof(float) ? typeof(double) : to);
     }
 
     /// <summary>Refuses to compute in memory with a relation the read does not include.</summary>
@@ -1416,14 +1431,11 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         }
     }
 
-    /// <summary>The column a selector reads as it is, or null when it computes something.</summary>
-    /// <param name="selector">The selector.</param>
-    /// <param name="widened">Whether a column converted to a wider number still counts as the column.</param>
-    private RelationalColumn? SumColumn(LambdaExpression selector, bool widened = true)
+    /// <summary>The column a selector reads, cast or not to a number that holds it, or null when it computes something.</summary>
+    private RelationalColumn? SumColumn(LambdaExpression selector)
     {
         var body = selector.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary
-               && (widened ? !ValueInterpreter.Narrows(unary) : !ValueInterpreter.Converts(unary)))
+        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary && !ValueInterpreter.Narrows(unary))
         {
             body = unary.Operand;
         }
