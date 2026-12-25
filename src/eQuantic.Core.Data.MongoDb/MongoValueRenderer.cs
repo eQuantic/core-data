@@ -18,7 +18,7 @@ namespace eQuantic.Core.Data.MongoDb;
 /// <param name="document">The type of the documents tested.</param>
 internal sealed class MongoValueRenderer(Type document)
 {
-    private readonly List<(BsonValue Value, string Name)> _bound = [];
+    private int _bound;
 
     /// <summary>The filter document of a test.</summary>
     /// <param name="filter">The test.</param>
@@ -480,8 +480,7 @@ internal sealed class MongoValueRenderer(Type document)
             return body(value);
         }
 
-        var name = "v" + _bound.Count;
-        _bound.Add((value, name));
+        var name = "v" + _bound++;
         return Call("$let", new BsonDocument { { "vars", new BsonDocument(name, value) }, { "in", body("$$" + name) } });
     }
 

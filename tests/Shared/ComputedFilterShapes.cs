@@ -139,8 +139,9 @@ public static class ComputedFilterShapes
     private static readonly string?[] Names =
         [null, "", "  ", "\t", "o1", "O1", " o1 ", "\tab ", "porto", "a\r\n", "bob%", "carrier-1", "\u00a0x\u2003"];
 
-    // Texts that no collation takes for one another, in characters that every character set has.
-    private static readonly string?[] Notes = [null, "", "north", "\tsouth ", "caf\u00e9 5", "west-1", "\u00a0"];
+    // Texts in characters that every character set has. The last four are codes, two of them but for their case, which only
+    // the comparison the code declares tells. Eleven, so that each meets every code.
+    private static readonly string?[] Notes = [null, "", "north", "\tsouth ", "caf\u00e9 5", "west-1", "\u00a0", "o1", "O1", "x-2", "X-3"];
 
     private static readonly int[] Years = [2024, 2025, 2027];
     private static readonly int?[] Sums = [null, 2, 4];
@@ -373,6 +374,9 @@ public static class ComputedFilterShapes
         Case("the column's collation: Replace", x => x.Note!.Replace("caf\u00e9", "bar") == "bar 5", x => x.Note?.Replace("caf\u00e9", "bar") == "bar 5"),
         Case("the column's collation: Substring", x => x.Note!.Substring(0) == "north", x => x.Note == "north"),
         Case("the column's collation: ToUpper", x => x.Note!.ToUpper().Contains("OUT"), x => x.Note?.ToUpper().Contains("OUT") == true),
+        Case("the column's collation: equal to a member of another", x => x.Note == x.Code),
+        Case("the column's collation: unlike a member of another", x => x.Code != x.Note),
+        Case("the column's collation: a default of another", x => (x.Note ?? x.Code) == x.Code),
         Case("the column's collation: Contains a member", x => (x.Note + x.Name).Contains(x.Code), x => (x.Note + x.Name).Contains(x.Code)),
     ];
 

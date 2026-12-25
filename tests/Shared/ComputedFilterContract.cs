@@ -106,6 +106,22 @@ public abstract class ComputedFilterContract
     }
 
     [Test]
+    public async Task A_count_and_a_test_of_every_row_by_a_computed_filter_answer_as_LINQ_to_Objects_does()
+    {
+        using var scope = await ReadingAsync();
+        var rows = InMemory();
+        Expression<Func<Shipment, bool>> some = x => x.Total * x.Quantity > 20, every = x => x.Total * 2 > -50, not = x => x.PlacedAt.Year > 2025;
+
+        Assert.That(await Shipments(scope).CountAsync(new QueryOptions<Shipment>().Where(some)), Is.EqualTo(rows.Count(some.Compile())));
+        Assert.That(await Shipments(scope).AnyAsync(new QueryOptions<Shipment>().Where(some)), Is.True);
+        Assert.That(await Shipments(scope).AnyAsync(new QueryOptions<Shipment>().Where(x => x.Total * 2 > 1000)), Is.False);
+        Assert.That(await Shipments(scope).AllAsync(every), Is.EqualTo(rows.All(every.Compile())).And.True);
+        Assert.That(await Shipments(scope).AllAsync(not), Is.EqualTo(rows.All(not.Compile())).And.False);
+        Assert.That(await Shipments(scope).AllAsync(x => x.Name!.Length < 100), Is.False, "a null name is no shorter than any text");
+        Assert.That((await Shipments(scope).GetFirstAsync(new QueryOptions<Shipment>().Where(some)))!.Id, Is.AnyOf(rows.Where(some.Compile()).Select(row => (object)row.Id).ToArray()));
+    }
+
+    [Test]
     public async Task A_computed_global_filter_is_applied_in_the_database()
     {
         var newScope = await SeededAsync(services => services.AddSingleton(
