@@ -1,0 +1,137 @@
+using System.Linq.Expressions;
+using eQuantic.Core.Data.ComputedFilters.Contract;
+using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.Repository.Options;
+using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Bson;
+using MongoDB.Driver;
+
+namespace eQuantic.Core.Data.MongoDb.Tests;
+
+/// <summary>
+///     A filter that computes runs in MongoDB, and answers as C# does, whether a member without a value is null in the
+///     document or not in it.
+/// </summary>
+[TestFixture]
+public sealed class MongoComputedFilterTests : MongoIntegrationTest
+{
+    private readonly List<MongoTestDatabase> _databases = [];
+    private readonly Dictionary<bool, MongoTestDatabase> _read = [];
+
+    [OneTimeTearDown]
+    public void DropDatabases() => _databases.ForEach(database => database.Dispose());
+
+    private async Task<MongoTestDatabase> SeededAsync(bool absent, Action<IServiceCollection>? configure = null)
+    {
+        var database = NewDatabase(configure ?? (_ => { }));
+        _databases.Add(database);
+        using var scope = database.NewScope();
+        await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Carrier, string>>().AddRangeAsync(ComputedFilterShapes.Carriers());
+        await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Leg, string>>().AddRangeAsync(ComputedFilterShapes.Legs());
+        await Shipments(scope).AddRangeAsync(ComputedFilterShapes.Rows());
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        if (absent)
+        {
+            var documents = database.Database.GetCollection<BsonDocument>(nameof(Shipment));
+            foreach (var member in new[]
+                     {
+                         nameof(Shipment.Name), nameof(Shipment.Discount), nameof(Shipment.Volume), nameof(Shipment.Packs), nameof(Shipment.ShippedAt),
+                         nameof(Shipment.ReturnedAt), nameof(Shipment.Fragile), nameof(Shipment.CarrierId), nameof(Shipment.Note),
+                     })
+            {
+                var written = await documents.UpdateManyAsync(new BsonDocument(member, BsonNull.Value), new BsonDocument("$unset", new BsonDocument(member, "")));
+                Assert.That(written.ModifiedCount, Is.GreaterThan(0), $"no document held a null {member} to remove");
+            }
+        }
+
+        return database;
+    }
+
+    /// <summary>The database the reads share, which no test writes to.</summary>
+    private async Task<IServiceScope> ReadingAsync(bool absent) =>
+        (_read.TryGetValue(absent, out var database) ? database : _read[absent] = await SeededAsync(absent)).NewScope();
+
+    private static IAsyncRepository<Shipment, string> Shipments(IServiceScope scope) =>
+        scope.ServiceProvider.GetRequiredService<IAsyncRepository<Shipment, string>>();
+
+    /// <summary>Every shape MongoDB takes: a relation is read by its keys first, so its documents are tested against values only.</summary>
+    public static IEnumerable<ComputedCase> Shapes() =>
+    [
+        .. ComputedFilterShapes.Numbers(), .. ComputedFilterShapes.Mathematics(), .. ComputedFilterShapes.Texts(), .. ComputedFilterShapes.Dated(),
+        .. ComputedFilterShapes.AcrossAReference().Where(shape => shape.Text == "a reference's member computed"),
+    ];
+
+    [Test]
+    public async Task A_computed_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] ComputedCase computed, [Values] bool absent)
+    {
+        using var scope = await ReadingAsync(absent);
+        var rows = ComputedFilterShapes.Related();
+        foreach (var filter in new[] { computed, computed.Negated() })
+        {
+            var found = await Shipments(scope).GetFilteredAsync(filter.Filter);
+            Assert.That(ComputedFilterShapes.Difference(filter.Text, found.Select(row => row.Id), rows.Where(filter.InMemory)), Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task Any_combination_of_computed_filters_answers_as_LINQ_to_Objects_does([Values] bool absent)
+    {
+        using var scope = await ReadingAsync(absent);
+        var rows = ComputedFilterShapes.Related();
+        var wrong = new List<string>();
+        foreach (var drawn in ComputedFilterShapes.Drawn(Shapes().ToList(), 200))
+        {
+            var found = await Shipments(scope).GetFilteredAsync(drawn.Filter);
+            if (ComputedFilterShapes.Difference(drawn.Text, found.Select(row => row.Id), rows.Where(drawn.InMemory)) is { } difference)
+            {
+                wrong.Add(difference);
+            }
+        }
+
+        Assert.That(wrong, Is.Empty, $"{wrong.Count} of 200 differ:\n{string.Join("\n", wrong.Take(5))}");
+    }
+
+    [Test]
+    public async Task A_related_document_beside_the_entity_s_own_members_is_refused()
+    {
+        using var scope = await ReadingAsync(absent: false);
+        foreach (var computed in ComputedFilterShapes.AcrossAReference().Where(shape => shape.Text != "a reference's member computed"))
+        {
+            var refusal = Assert.CatchAsync<NotSupportedException>(() => Shipments(scope).GetFilteredAsync(computed.Filter), computed.Text);
+            Assert.That(refusal!.Message, Does.Contain("entity's own members").Or.Contain("another set"), computed.Text);
+        }
+    }
+
+    /// <summary>One shape of each kind: a write by a filter renders it as a read does.</summary>
+    public static IEnumerable<ComputedCase> Written() => Shapes().Where(shape => shape.Text
+        is "two dates" or "a product" or "a cast of a decimal" or "Trim" or "Year of two members" or "Math.Round to 2" or "Year in a list");
+
+    [TestCaseSource(nameof(Written))]
+    public async Task An_update_and_a_delete_by_a_computed_filter_write_the_rows_CSharp_answers(ComputedCase computed)
+    {
+        var database = await SeededAsync(absent: false);
+        var expected = ComputedFilterShapes.Related().Where(computed.InMemory).ToList();
+        using var scope = database.NewScope();
+
+        Assert.That(await Shipments(scope).UpdateManyAsync(computed.Filter, x => new Shipment { Marked = true }), Is.EqualTo(expected.Count));
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        var marked = await Shipments(scope).GetFilteredAsync(x => x.Marked);
+        Assert.That(ComputedFilterShapes.Difference(computed.Text, marked.Select(row => row.Id), expected), Is.Null);
+
+        Assert.That(await Shipments(scope).DeleteManyAsync(computed.Filter), Is.EqualTo(expected.Count));
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.That(await Shipments(scope).CountAsync(), Is.EqualTo(ComputedFilterShapes.Rows().Count - expected.Count));
+    }
+
+    [Test]
+    public async Task A_computed_global_filter_is_applied_in_the_database()
+    {
+        var database = await SeededAsync(absent: false, services => services.AddSingleton(
+            new QueryFilters().For<Shipment>(_ => (Expression<Func<Shipment, bool>>)(x => x.Total * x.Quantity > 20))));
+        using var scope = database.NewScope();
+
+        Assert.That(ComputedFilterShapes.Difference("the global filter", (await Shipments(scope).GetAllAsync()).Select(row => row.Id),
+            ComputedFilterShapes.Related().Where(x => x.Total * x.Quantity > 20)), Is.Null);
+    }
+}

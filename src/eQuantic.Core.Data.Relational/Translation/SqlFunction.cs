@@ -9,10 +9,6 @@ namespace eQuantic.Core.Data.Relational.Translation;
 /// <param name="collation">The collation of the text the function is of, or <c>null</c> for the database's.</param>
 internal sealed class SqlFunction(FunctionValue value, Func<QueryValue, string> render, Func<object?, string> bind, string? collation)
 {
-    /// <summary>All that is white space to C# (<see cref="char.IsWhiteSpace(char)" />), which <c>string.Trim()</c> takes off.</summary>
-    public static readonly string WhiteSpace =
-        new(Enumerable.Range(0, char.MaxValue + 1).Select(code => (char)code).Where(char.IsWhiteSpace).ToArray());
-
     private readonly string?[] _arguments = new string?[value.Arguments.Count];
 
     /// <summary>The function.</summary>

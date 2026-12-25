@@ -238,10 +238,10 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     internal override string IsBlank(string text, Func<object?, string> bind) =>
-        $"CONVERT({text} USING utf8mb4) NOT REGEXP {bind($"[^{SqlFunction.WhiteSpace}]")}";
+        $"CONVERT({text} USING utf8mb4) NOT REGEXP {bind($"[^{WhiteSpace.All}]")}";
 
-    private static readonly string Leading = $"^[{SqlFunction.WhiteSpace}]+";
-    private static readonly string Trailing = $"[{SqlFunction.WhiteSpace}]+$";
+    private static readonly string Leading = $"^[{WhiteSpace.All}]+";
+    private static readonly string Trailing = $"[{WhiteSpace.All}]+$";
 
     /// <inheritdoc />
     /// <remarks>Left to <c>CONCAT</c> to write: a cast would give it the connection's collation, to be at odds with the column's.</remarks>

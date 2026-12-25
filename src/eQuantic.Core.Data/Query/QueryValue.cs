@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace eQuantic.Core.Data.Query;
 
@@ -335,4 +336,11 @@ internal sealed class EmptyTextFilter(QueryValue text, bool orWhiteSpace, string
 
     /// <summary>The name of the method.</summary>
     public string Method { get; } = method;
+}
+
+/// <summary>What is white space to C#, where a store's own <c>TRIM</c> takes spaces alone, or others too.</summary>
+internal static class WhiteSpace
+{
+    /// <summary>Every character <see cref="char.IsWhiteSpace(char)" /> answers for, which <c>string.Trim()</c> takes off.</summary>
+    public static readonly string All = new(Enumerable.Range(0, char.MaxValue + 1).Select(code => (char)code).Where(char.IsWhiteSpace).ToArray());
 }

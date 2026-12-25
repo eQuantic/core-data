@@ -399,7 +399,7 @@ public class SqlServerDialect : SqlDialect
 
     /// <inheritdoc />
     internal override string IsBlank(string text, Func<object?, string> bind) =>
-        $"PATINDEX({bind($"%[^{SqlFunction.WhiteSpace}]%")}, {text} COLLATE {ByCharacter}) = 0";
+        $"PATINDEX({bind($"%[^{WhiteSpace.All}]%")}, {text} COLLATE {ByCharacter}) = 0";
 
     /// <inheritdoc />
     internal override string WholeText(string value) => $"CAST({value} AS nvarchar(20))";
@@ -469,7 +469,7 @@ public class SqlServerDialect : SqlDialect
 
         string Part(string field) => $"DATEPART({field}, {call[0]})";
 
-        string First(string text) => $"PATINDEX({call.Bind($"%[^{SqlFunction.WhiteSpace}]%")}, ({text} + N'.') COLLATE {ByCharacter})";
+        string First(string text) => $"PATINDEX({call.Bind($"%[^{WhiteSpace.All}]%")}, ({text} + N'.') COLLATE {ByCharacter})";
 
         string TrimmedStart(string text) => $"SUBSTRING({text}, {First(text)}, 2147483647)";
 

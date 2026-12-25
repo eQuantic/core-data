@@ -29,6 +29,17 @@ internal static class MongoStages
         (string)typeof(MongoStages).GetMethod(nameof(FieldName), 1, [typeof(LambdaExpression)])!
             .MakeGenericMethod(type).Invoke(null, [selector])!;
 
+    /// <summary>The stored field a member selector over <paramref name="type" /> names, and how the driver writes it.</summary>
+    public static (string Name, IBsonSerializer Serializer) Field(Type type, LambdaExpression selector) =>
+        ((string, IBsonSerializer))typeof(MongoStages).GetMethod(nameof(Rendered), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(type).Invoke(null, [selector])!;
+
+    private static (string Name, IBsonSerializer Serializer) Rendered<T>(LambdaExpression selector)
+    {
+        var field = new ExpressionFieldDefinition<T>(selector).Render(Args<T>());
+        return (field.FieldName, field.FieldSerializer);
+    }
+
     /// <summary>Renders a predicate over <typeparamref name="T" /> as a <c>$match</c> filter document.</summary>
     public static BsonDocument Filter<T>(LambdaExpression predicate) =>
         Builders<T>.Filter.Where((Expression<Func<T, bool>>)MongoPredicates.Rendered(predicate)).Render(Args<T>());
