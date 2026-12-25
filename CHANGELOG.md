@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.7.2](https://github.com/eQuantic/core-data/compare/v7.7.1...v7.7.2) (2026-12-25)
+
+### Bug Fixes
+
+* an include loads only the related rows a global filter lets through ([#57](https://github.com/eQuantic/core-data/issues/57)) ([b88e028](https://github.com/eQuantic/core-data/commit/b88e028c1b7c3c1709c849b69f83dc9c36060cf7)), closes [#56](https://github.com/eQuantic/core-data/issues/56)
+
 ## [7.7.1](https://github.com/eQuantic/core-data/compare/v7.7.0...v7.7.1) (2026-12-25)
 
 ### Bug Fixes
