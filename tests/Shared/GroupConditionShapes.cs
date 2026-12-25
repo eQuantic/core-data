@@ -21,6 +21,10 @@ public sealed class Load : IEntity<string>
 
     public LoadGrade? Grade { get; set; }
 
+    public LoadPriority? Priority { get; set; }
+
+    public DateTime? SentAt { get; set; }
+
     public bool? Fragile { get; set; }
 
     public int? Weight { get; set; }
@@ -41,6 +45,14 @@ public sealed class Load : IEntity<string>
 /// <summary>Kept as its labels, whose text orders otherwise than the values do (High, Low, Mid).</summary>
 [Modeling.EnumType]
 public enum LoadGrade
+{
+    Low = 1,
+    Mid = 2,
+    High = 3,
+}
+
+/// <summary>Kept as its number.</summary>
+public enum LoadPriority
 {
     Low = 1,
     Mid = 2,
@@ -75,6 +87,8 @@ public sealed record GroupCase(string Text, Func<IGroupedReadRepository<Load>, Q
 /// </summary>
 public static class GroupConditionShapes
 {
+    private static readonly DateTime Noon = new(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);
+
     /// <summary>
     ///     Two routes without a weight in any row, one with a weight in some, one whose weights add up to zero, and others. The
     ///     rows without a grade are those of a route without a weight: a group whose key and whose maximum are both null.
@@ -85,7 +99,7 @@ public static class GroupConditionShapes
         void Add(string route, string? zone, LoadGrade? grade, bool? fragile, int? weight, string? note, int units) => rows.Add(new Load
         {
             Id = $"{route}-{rows.Count:D2}", Route = route, Zone = zone, Grade = grade, Fragile = fragile, Weight = weight,
-            Price = weight * 1.5m, Note = note, Units = units,
+            Price = weight * 1.5m, Note = note, Units = units, Priority = (LoadPriority?)grade, SentAt = weight is { } hours ? Noon.AddHours(hours) : null,
         });
 
         Add("none", null, null, null, null, null, 1);
@@ -151,6 +165,12 @@ public static class GroupConditionShapes
         Routes("average != null", g => g.Average(x => x.Weight) != null),
         Routes("!(max of a decimal > v)", g => !(g.Max(x => x.Price) > 4.5m)),
         Routes("average of a decimal != v", g => g.Average(x => x.Price) != 4.5m),
+        Routes("max of a numbered enum <= v", g => g.Max(x => x.Priority) <= LoadPriority.Mid),
+        Routes("!(max of a numbered enum <= v)", g => !(g.Max(x => x.Priority) <= LoadPriority.Mid)),
+        Routes("max of a numbered enum != v", g => g.Max(x => x.Priority) != LoadPriority.Mid),
+        Routes("max of a date <= v", g => g.Max(x => x.SentAt) <= Noon.AddHours(3)),
+        Routes("!(max of a date <= v)", g => !(g.Max(x => x.SentAt) <= Noon.AddHours(3))),
+        Routes("max of a date != v", g => g.Max(x => x.SentAt) != Noon.AddHours(3)),
         Routes("max of a text != v", g => g.Max(x => x.Note) != "beta"),
         Routes("!(min of a text == v && b)", g => !(g.Min(x => x.Note) == "alpha" && g.Count() > 0)),
     ];
@@ -201,6 +221,10 @@ public static class GroupConditionShapes
         Case("a number: !(key > v)", x => x.Weight, g => !(g.Key > 3)),
         Case("a number: key <= v", x => x.Weight, g => g.Key <= 3),
         Case("a number: !(key <= v || max of another > w)", x => x.Weight, g => !(g.Key <= 3 || g.Max(x => x.Units) > 7)),
+        Case("a numbered enum: key <= v", x => x.Priority, g => g.Key <= LoadPriority.Mid),
+        Case("a numbered enum: !(key <= v && b)", x => x.Priority, g => !(g.Key <= LoadPriority.Mid && g.Count() > 0)),
+        Case("a date: key < v", x => x.SentAt, g => g.Key < Noon.AddHours(3)),
+        Case("a date: !(key < v)", x => x.SentAt, g => !(g.Key < Noon.AddHours(3))),
         Case("a flag: key != v", x => x.Fragile, g => g.Key != true),
         Case("a flag: !(key == v && b)", x => x.Fragile, g => !(g.Key == false && g.Count() > 0)),
         Case("labels: key != v", x => x.Grade, g => g.Key != LoadGrade.Mid),

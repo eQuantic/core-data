@@ -43,7 +43,11 @@ public sealed class MongoGroupConditionTests : MongoIntegrationTest
         if (absent)
         {
             var documents = database.Database.GetCollection<BsonDocument>(nameof(Load));
-            foreach (var member in new[] { nameof(Load.Zone), nameof(Load.Grade), nameof(Load.Fragile), nameof(Load.Weight), nameof(Load.Price), nameof(Load.Note) })
+            foreach (var member in new[]
+                     {
+                         nameof(Load.Zone), nameof(Load.Grade), nameof(Load.Priority), nameof(Load.SentAt), nameof(Load.Fragile), nameof(Load.Weight),
+                         nameof(Load.Price), nameof(Load.Note),
+                     })
             {
                 var written = await documents.UpdateManyAsync(new BsonDocument(member, BsonNull.Value), new BsonDocument("$unset", new BsonDocument(member, "")));
                 Assert.That(written.ModifiedCount, Is.GreaterThan(0), $"no document held a null {member} to remove");
