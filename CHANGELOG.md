@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.8.2](https://github.com/eQuantic/core-data/compare/v7.8.1...v7.8.2) (2026-12-25)
+
+### Bug Fixes
+
+* **cosmos:** a filter reads a member that may be null through Value, HasValue and a default ([#59](https://github.com/eQuantic/core-data/issues/59)) ([a03dd83](https://github.com/eQuantic/core-data/commit/a03dd83849feba93669baf6a7067c94e9fdb09bf))
+
 ## [7.8.1](https://github.com/eQuantic/core-data/compare/v7.8.0...v7.8.1) (2026-12-25)
 
 ### Bug Fixes
