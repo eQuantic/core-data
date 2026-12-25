@@ -55,14 +55,17 @@ public static class UnionInterpreter
     /// </summary>
     /// <param name="branches">The composed branches, in order.</param>
     /// <returns>One aligned projection per branch, in branch order.</returns>
-    public static IReadOnlyList<UnionProjection> InterpretAll(IReadOnlyList<UnionBranch> branches)
+    public static IReadOnlyList<UnionProjection> InterpretAll(IReadOnlyList<UnionBranch> branches) => InterpretAll(branches, castsRun: false);
+
+    /// <summary>Interprets the branches for a store that runs their projections itself when <paramref name="castsRun" />: a cast is then the store's to make.</summary>
+    internal static IReadOnlyList<UnionProjection> InterpretAll(IReadOnlyList<UnionBranch> branches, bool castsRun)
     {
         var projections = new List<UnionProjection>(branches.Count);
         IReadOnlyList<string> targets = [];
 
         for (var index = 0; index < branches.Count; index++)
         {
-            var projection = Interpret(branches[index]);
+            var projection = Interpret(branches[index], castsRun);
             if (index == 0)
             {
                 targets = projection.Bindings.Select(binding => binding.Target).ToList();
@@ -106,9 +109,11 @@ public static class UnionInterpreter
 
     /// <summary>Interprets the branch's projection.</summary>
     /// <param name="branch">The composed branch.</param>
-    public static UnionProjection Interpret(UnionBranch branch)
+    public static UnionProjection Interpret(UnionBranch branch) => Interpret(branch, castsRun: false);
+
+    private static UnionProjection Interpret(UnionBranch branch, bool castsRun)
     {
-        var lambda = FilterInterpreter.ToNode(branch.Projection);
+        var lambda = (LambdaNode)NodeEvaluation.ToNode(branch.Projection, castsRun);
 
         switch (NodeEvaluation.Unwrap(lambda.Body))
         {

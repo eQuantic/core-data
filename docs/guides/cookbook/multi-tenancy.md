@@ -23,7 +23,9 @@ services.AddSingleton(new QueryFilters()
 
 Every read on `Order`/`Invoice` — filtered, paged, aggregated, grouped, unioned — now carries
 `tenantId == current` ANDed into whatever else the query says. The filter goes through the same
-[pushdown pipeline](../querying/pushdown.md) as any predicate, so it executes server-side.
+[pushdown pipeline](../querying/pushdown.md) as any predicate, so it executes server-side. A read that
+[includes](../querying/includes.md#what-a-global-filter-hides-stays-hidden) invoices from another entity
+carries the invoices' filter too, so no navigation reaches another tenant's row.
 
 ## Escaping deliberately
 

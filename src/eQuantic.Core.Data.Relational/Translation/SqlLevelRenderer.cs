@@ -363,7 +363,7 @@ internal sealed class SqlLevelRenderer<TEntity>
                     SetScalarKind.Max => $"MAX({value})",
                     SetScalarKind.Min => $"MIN({value})",
                     // C#'s Sum of no rows is zero, nullable or not; SQL's is NULL.
-                    SetScalarKind.Sum => $"COALESCE(SUM({value}), 0)",
+                    SetScalarKind.Sum => $"COALESCE({_dialect.Sum(value, type)}, 0)",
                     _ => Integral(type)
                         ? $"AVG(CAST({value} AS {_dialect.SqlType(typeof(double))}))"
                         : $"AVG({value})",

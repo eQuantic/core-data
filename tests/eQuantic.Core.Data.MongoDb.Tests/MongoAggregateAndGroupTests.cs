@@ -73,6 +73,11 @@ public sealed class MongoAggregateAndGroupTests : MongoIntegrationTest
 
         var kept = await grouped.GroupByAsync(x => x.Category, g => new { g.Key }, g => (int)g.Max(x => x.Price) == 10);
         Assert.That(kept.Select(x => x.Key), Is.EqualTo(new[] { "tools" }));
+
+        var union = await Uow(db).UnionAsync(UnionQuery.All(
+            Union.Of<Product>().Where(x => x.Category == "tools").Select(x => new { x.Name, Units = (int)x.Price }),
+            Union.Of<Product>().Where(x => x.Category == "toys").Select(x => new { x.Name, Units = x.Quantity })));
+        Assert.That(union.Select(x => x.Units), Is.EquivalentTo(new[] { 10, 10, 3, 4, 5 }));
     }
 
     [Test]

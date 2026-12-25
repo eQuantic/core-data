@@ -61,6 +61,21 @@ public sealed class GroupAggregateBinding(string target, GroupAggregate aggregat
 
     /// <summary>The aggregated member path, or <c>null</c> for <see cref="GroupAggregate.Count" />.</summary>
     public string? Member { get; } = member;
+
+    /// <summary>Whether the projection casts the answer to a type that drops its fraction: <c>(int)g.Sum(x =&gt; x.Total)</c>.</summary>
+    internal bool DropsFraction { get; init; }
+
+    /// <summary>The store's answer as the projection casts it, whatever the type of the member it goes into.</summary>
+    /// <param name="answer">What the store answered.</param>
+    internal object? Projected(object? answer) => !DropsFraction
+        ? answer
+        : answer switch
+        {
+            decimal number => decimal.Truncate(number),
+            double number => Math.Truncate(number),
+            float number => MathF.Truncate(number),
+            _ => answer,
+        };
 }
 
 /// <summary>The interpreted grouped query: the key members and the projected bindings, in projection order.</summary>
@@ -175,22 +190,6 @@ public static class GroupInterpreter
         throw Unsupported("the key selector");
     }
 
-    /// <summary>
-    ///     An aggregate's answer as the projection casts it: <c>(int)g.Sum(x =&gt; x.Total)</c> drops the fraction, where a
-    ///     conversion of the value alone would round it.
-    /// </summary>
-    /// <param name="answer">What the store answered.</param>
-    /// <param name="target">The type of the projected member.</param>
-    internal static object? Projected(object? answer, Type target) => !ValueInterpreter.Integral(target)
-        ? answer
-        : answer switch
-        {
-            decimal number => decimal.Truncate(number),
-            double number => Math.Truncate(number),
-            float number => MathF.Truncate(number),
-            _ => answer,
-        };
-
     private static GroupBinding Binding(string target, ExpressionNode value, ParameterNode grouping, IReadOnlyList<GroupKeyMember> key)
     {
         value = NodeEvaluation.Unwrap(value);
@@ -223,7 +222,7 @@ public static class GroupInterpreter
                 case nameof(Enumerable.Sum) or nameof(Enumerable.Min) or nameof(Enumerable.Max) or nameof(Enumerable.Average)
                     when arguments.Count == 2 && NodeEvaluation.Unwrap(arguments[1]) is LambdaNode selector
                          && MemberPath(selector.Body) is { } member:
-                    return new GroupAggregateBinding(target, AggregateOf(call.Method.Name), member);
+                    return new GroupAggregateBinding(target, AggregateOf(call.Method.Name), member) { DropsFraction = NodeEvaluation.DropsFraction(value) };
             }
         }
 

@@ -107,7 +107,7 @@ internal static class ValueInterpreter
         {
             case UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion
                 when Widens(conversion.Operand.Type, conversion.Type)
-                     || (Converts(conversion) && !Narrows(conversion) && !Unwraps(conversion)):
+                     || (Converts(conversion) && !Narrows(conversion)) || Unwraps(conversion):
                 var operand = Visit(conversion.Operand, row);
                 return operand.Type == (Nullable.GetUnderlyingType(conversion.Type) ?? conversion.Type)
                     ? operand
@@ -118,6 +118,8 @@ internal static class ValueInterpreter
                 return new NegatedValue(Visit(negation.Operand, row));
             case BinaryExpression binary when Arithmetic(binary) is { } op:
                 return new ArithmeticValue(op, Visit(binary.Left, row), Visit(binary.Right, row), binary.Type);
+            case MemberExpression { Member.Name: nameof(Nullable<int>.Value), Expression: { } nullable } when Nullable.GetUnderlyingType(nullable.Type) is not null:
+                return Visit(nullable, row);
             case MemberExpression member when Path(member, row) is { } path:
                 return new ColumnValue(path, member.Type);
         }
@@ -193,9 +195,9 @@ internal static class ValueInterpreter
     internal static bool DropsFraction(UnaryExpression conversion) =>
         Narrows(conversion) && Integral(conversion.Type) && !Integral(conversion.Operand.Type);
 
-    /// <summary>Whether a conversion takes the value out of a nullable, which C# refuses for a null.</summary>
+    /// <summary>Whether a conversion only takes the number out of its nullable: an aggregate skips the null C# would throw for.</summary>
     private static bool Unwraps(UnaryExpression conversion) =>
-        Nullable.GetUnderlyingType(conversion.Operand.Type) is not null && Nullable.GetUnderlyingType(conversion.Type) is null;
+        Nullable.GetUnderlyingType(conversion.Operand.Type) is { } number && number == conversion.Type && IsNumber(number);
 
     /// <summary>Whether a conversion takes a number to another numeric type, the nullable of its own apart.</summary>
     internal static bool Converts(UnaryExpression conversion)

@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.7.1](https://github.com/eQuantic/core-data/compare/v7.7.0...v7.7.1) (2026-12-25)
+
+### Bug Fixes
+
+* a sort and a projection read a referenced entity's members from its own row ([#54](https://github.com/eQuantic/core-data/issues/54)) ([c2dd4b2](https://github.com/eQuantic/core-data/commit/c2dd4b21c9a2f52b4d9fdf0365c8c54f86a25f8c)), closes [#53](https://github.com/eQuantic/core-data/issues/53)
+
 ## [7.7.0](https://github.com/eQuantic/core-data/compare/v7.6.0...v7.7.0) (2026-12-22)
 
 ### Features

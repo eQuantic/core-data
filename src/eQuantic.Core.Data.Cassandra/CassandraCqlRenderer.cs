@@ -1,3 +1,4 @@
+using System.Collections;
 using eQuantic.Core.Data.Query;
 
 namespace eQuantic.Core.Data.Cassandra;
@@ -89,6 +90,55 @@ internal static class CassandraCqlRenderer
     /// </summary>
     public static string Nothing(CassandraEntityConfiguration configuration) =>
         string.Join(" AND ", configuration.PartitionKeys.Select(key => $"{key} IN ()"));
+
+    /// <summary>
+    ///     The filters with every column named once among their equalities and <c>IN</c>s: CQL refuses a second one ("cannot be
+    ///     restricted by more than one relation"), which an include makes when the related entity's global filter tests the
+    ///     foreign key the parents' keys are already on. What is left is the values every one of them allows, and a
+    ///     <see cref="ConstantFilter" /> of <c>false</c> when there are none.
+    /// </summary>
+    public static IReadOnlyList<QueryFilter> OncePerColumn(CassandraEntityConfiguration configuration, IReadOnlyList<QueryFilter> filters)
+    {
+        var merged = new List<QueryFilter>();
+        foreach (var filter in filters)
+        {
+            var index = Allowed(filter) is { } added
+                ? merged.FindIndex(earlier => Allowed(earlier) is { } known
+                                              && CassandraEntityConfiguration.Same(configuration.ColumnFor(known.Member), configuration.ColumnFor(added.Member)))
+                : -1;
+            if (index < 0)
+            {
+                merged.Add(filter);
+                continue;
+            }
+
+            // Compared as the column stores them, so an enum and its label, or a key and its wider type, are one value.
+            var (member, values) = Allowed(merged[index])!.Value;
+            var column = configuration.ColumnFor(member);
+            var others = Allowed(filter)!.Value.Values.Select(value => Stored(configuration, column, value)).ToList();
+            var common = values
+                .Where(value => others.Any(other => StructuralComparisons.StructuralEqualityComparer.Equals(Stored(configuration, column, value), other)))
+                .ToList();
+            if (common.Count == 0)
+            {
+                return [new ConstantFilter(false)];
+            }
+
+            merged[index] = common.Count == 1
+                ? new ComparisonFilter(member, ComparisonOperator.Equal, common[0])
+                : new InFilter(member, common);
+        }
+
+        return merged;
+    }
+
+    /// <summary>The values an equality or an <c>IN</c> allows its member, or <c>null</c> for any other filter.</summary>
+    private static (string Member, IReadOnlyList<object?> Values)? Allowed(QueryFilter filter) => filter switch
+    {
+        ComparisonFilter { Operator: ComparisonOperator.Equal } comparison => (comparison.Member, [comparison.Value]),
+        InFilter inFilter => (inFilter.Member, inFilter.Values),
+        _ => null,
+    };
 
     private static void Conjunction(QueryFilter filter, CassandraEntityConfiguration configuration,
         List<string> clauses, List<object?> values, ref bool requiresFiltering)

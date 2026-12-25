@@ -16,7 +16,7 @@ three places, all deliberate.
 | `FindAsync(id)` | `GetAsync(id)` |
 | `Include(x => x.Nav).ThenInclude(...)` | `.Include("Nav")` / `.Include("Nav.Child")` |
 | `ExecuteUpdateAsync` / `ExecuteDeleteAsync` | `UpdateManyAsync(filter, factory)` / `DeleteManyAsync(filter)` |
-| `HasQueryFilter(...)` | `QueryFilters.For<T>(...)` (per-scope factories included) |
+| `HasQueryFilter(...)` | `QueryFilters.For<T>(...)` (per-scope factories included); it filters includes too, and a hidden required reference is `null` instead of dropping its owner |
 | `[Column("name")]` / `HasColumnName` | `[StoredAs("name")]` / `.Column(x => …, "name")` |
 | `HasKey(x => new { a, b })` | `.Key(x => new { a, b })` |
 | `IsRowVersion()` / `IsConcurrencyToken()` | `[ConcurrencyToken]` / `.ConcurrencyToken(x => …)` |
