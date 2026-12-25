@@ -37,6 +37,8 @@ public sealed class CassandraTestServer
                 .WithEntrypoint("bash", "-c",
                     "sed -ri 's/^#?[[:space:]]*(enable_sasi_indexes|sasi_indexes_enabled):.*//' /etc/cassandra/cassandra.yaml" +
                     " && echo 'sasi_indexes_enabled: true' >> /etc/cassandra/cassandra.yaml" +
+                    // A keyspace is dropped after its test, and nobody wants a snapshot of it first.
+                    " && sed -ri 's/^auto_snapshot:.*/auto_snapshot: false/' /etc/cassandra/cassandra.yaml" +
                     " && exec docker-entrypoint.sh cassandra -f")
                 .Build();
             await _container.StartAsync();
@@ -173,6 +175,10 @@ public sealed class CassandraTestDatabase : IDisposable
 
     public void Dispose()
     {
+        // Every table the server still holds makes the next schema change slower: with a run's worth of them, creating one
+        // took longer than the driver waits for an answer.
+        Session.Execute(new SimpleStatement($"DROP KEYSPACE IF EXISTS {Keyspace}").SetReadTimeoutMillis(60_000));
+
         // Capture the cluster before disposing the container-owned session, then dispose it so the control
         // connection and per-host pools of this test's cluster are released (no leak across the run).
         var cluster = Session.Cluster;
