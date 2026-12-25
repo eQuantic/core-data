@@ -28,6 +28,9 @@ public sealed class CosmosIncludeFilterTests
     private IServiceScope? _scope;
     private string _partition = null!;
 
+    // The runs of the test: they share their container with the steps, so a read names them by id.
+    private List<string> _runs = [];
+
     [OneTimeSetUp]
     public void OpenClient()
     {
@@ -87,6 +90,7 @@ public sealed class CosmosIncludeFilterTests
         Open(filters);
         var (ana, bia) = (new ShapeRunner { Category = _partition, Name = "ana" }, new ShapeRunner { Category = _partition, Name = "bia" });
         var (build, deploy) = (new ShapeRun { Category = _partition, Name = "build" }, new ShapeRun { Category = _partition, Name = "deploy" });
+        _runs = [build.Id, deploy.Id];
         await AddAsync(ana, bia);
         await AddAsync(build, deploy);
         await AddAsync(Step(build, "old", 1, ana), Step(build, "middle", 2, bia), Step(build, "new", 3, ana), Step(build, "secret", 4, ana),
@@ -106,8 +110,8 @@ public sealed class CosmosIncludeFilterTests
     {
         get
         {
-            var partition = _partition;
-            return new QueryOptions<ShapeRun>().Where(run => run.Category == partition).OrderBy(run => run.Name);
+            var (partition, ids) = (_partition, _runs);
+            return new QueryOptions<ShapeRun>().Where(run => run.Category == partition && ids.Contains(run.Id)).OrderBy(run => run.Name);
         }
     }
 
@@ -122,7 +126,7 @@ public sealed class CosmosIncludeFilterTests
         await SeedAsync(HidingSecrets);
 
         var runs = await ReadAsync(Runs.Include(run => run.Steps));
-        Assert.That(_sent.Texts.Any(text => text.Contains("ShapeRunId") && text.Contains("secret")), Is.True,
+        Assert.That(_sent.Texts.Any(text => text.Contains("shapeRunId") && text.Contains("secret")), Is.True,
             "the filter runs in the include's own query:\n" + string.Join("\n", _sent.Texts));
 
         var all = await ReadAsync(Runs.Include(run => run.Steps).IgnoringQueryFilters());
@@ -178,11 +182,14 @@ public sealed class CosmosIncludeFilterTests
             new ShapeVersion { Category = _partition, ShapePackageId = package.Id, Label = "live" },
             new ShapeVersion { Category = _partition, ShapePackageId = package.Id, Label = "deleted", DeletedAt = T0 });
         await _scope!.ServiceProvider.GetRequiredService<CosmosDefaultUnitOfWork>().CommitAsync();
-        var partition = _partition;
+        var (partition, id) = (_partition, package.Id);
+        var packages = () => new QueryOptions<ShapePackage>().Where(x => x.Category == partition && x.Id == id).Include(x => x.Versions);
 
-        var loaded = (await ReadAsync(new QueryOptions<ShapePackage>().Where(x => x.Category == partition).Include(x => x.Versions))).Single();
+        var live = (await ReadAsync(packages())).Single();
+        var all = (await ReadAsync(packages().IgnoringQueryFilters())).Single();
 
-        Assert.That(loaded.Versions!.Select(version => version.Label), Is.EqualTo(new[] { "live" }));
+        Assert.That(live.Versions!.Select(version => version.Label), Is.EqualTo(new[] { "live" }));
+        Assert.That(all.Versions!.Select(version => version.Label), Is.EquivalentTo(new[] { "live", "deleted" }));
     }
 
     [Test]
@@ -212,9 +219,11 @@ public sealed class CosmosIncludeFilterTests
         var run = new ShapeRun { Category = _partition, Name = "build" };
         await AddAsync(mine, theirs);
         await AddAsync(run);
-        await AddAsync(Step(run, "ok", 1, mine));
+        var step = Step(run, "ok", 1, mine);
+        await AddAsync(step);
         await _scope!.ServiceProvider.GetRequiredService<CosmosDefaultUnitOfWork>().CommitAsync();
-        var steps = () => new QueryOptions<ShapeStep>().Where(step => step.Category == partition).Include(nameof(ShapeStep.Runner));
+        var id = step.Id;
+        var steps = () => new QueryOptions<ShapeStep>().Where(x => x.Category == partition && x.Id == id).Include(nameof(ShapeStep.Runner));
 
         Assert.That((await ReadAsync(steps())).Single().Runner!.Name, Is.EqualTo("mine"));
         Assert.That(async () => await ReadAsync(steps().IgnoringQueryFilters()), Throws.InvalidOperationException);
