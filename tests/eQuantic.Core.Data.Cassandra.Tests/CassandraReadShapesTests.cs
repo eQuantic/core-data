@@ -21,14 +21,13 @@ public sealed class CassandraReadShapesTests : CassandraIntegrationTest
 {
     private static readonly DateTime T0 = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>The label of a version the global filter hides.</summary>
-    private const string Withdrawn = "withdrawn";
-
     private readonly ConcurrentQueue<string> _statements = new();
     private CassandraTestDatabase _db = null!;
 
     [SetUp]
-    public async Task OpenKeyspace()
+    public Task OpenKeyspace() => OpenKeyspaceAsync(_ => { });
+
+    private async Task OpenKeyspaceAsync(Action<IServiceCollection> configure)
     {
         _statements.Clear();
         _db = new CassandraTestDatabase(CassandraTestServer.Host, CassandraTestServer.Port, "ks_" + Guid.NewGuid().ToString("N"),
@@ -46,9 +45,7 @@ public sealed class CassandraReadShapesTests : CassandraIntegrationTest
                     factory.AddProvider(new StatementLog(_statements));
                     return factory;
                 });
-                // One filter for the fixture, which hides nothing the other tests write: a keyspace per filter would cost each
-                // test that wants one its schema again.
-                services.AddSingleton(new QueryFilters().For<ShapeVersion>(v => v.Label != Withdrawn));
+                configure(services);
             });
         await _db.Resolve<IMigrationRunner>().RunAsync();
         await _db.Resolve<IMigrationExecutor>().ApplyAsync(ReadShapesModel.Tables);
@@ -302,13 +299,16 @@ public sealed class CassandraReadShapesTests : CassandraIntegrationTest
     [Test]
     public async Task A_count_and_a_test_of_a_relation_leave_out_what_its_global_filter_hides()
     {
+        const string withdrawn = "withdrawn";
+        CloseKeyspace();
+        await OpenKeyspaceAsync(services => services.AddSingleton(new QueryFilters().For<ShapeVersion>(v => v.Label != withdrawn)));
         var core = new ShapePackage { Name = "core" };
         var gone = new ShapePackage { Name = "gone" };
         await Add(core, gone);
         await Add(
             new ShapeVersion { ShapePackageId = core.Id, Label = "1.0.0" },
-            new ShapeVersion { ShapePackageId = core.Id, Label = Withdrawn },
-            new ShapeVersion { ShapePackageId = gone.Id, Label = Withdrawn });
+            new ShapeVersion { ShapePackageId = core.Id, Label = withdrawn },
+            new ShapeVersion { ShapePackageId = gone.Id, Label = withdrawn });
         await Commit();
 
         async Task<(string, int, bool)[]> ReadAsync(QueryOptions<ShapePackage> options) =>
