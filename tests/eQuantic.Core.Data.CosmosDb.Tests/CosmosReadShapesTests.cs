@@ -184,9 +184,11 @@ public sealed class CosmosReadShapesTests
         using var scope = provider.CreateScope();
         var packages = scope.ServiceProvider.GetRequiredService<IAsyncRepository<ShapePackage, string>>();
 
+        // The versions share the packages' container and partition, so the packages are named by id.
+        var ids = new List<string> { core.Id, gone.Id };
         async Task<(string, int, bool, bool)[]> ReadAsync(QueryOptions<ShapePackage> options) => (await packages.GetMappedAsync(
                 x => new { x.Name, All = x.Versions!.Count(), Any = x.Versions!.Any(), Minor = x.Versions!.Any(v => v.Label == "1.1.0") },
-                options.Where(x => x.Category == _partition).OrderBy(x => x.Name)))
+                options.Where(x => x.Category == _partition && ids.Contains(x.Id)).OrderBy(x => x.Name)))
             .Select(x => (x.Name, x.All, x.Any, x.Minor)).ToArray();
 
         Assert.That(await ReadAsync(new QueryOptions<ShapePackage>()), Is.EqualTo(new[] { ("core", 1, true, false), ("gone", 0, false, false) }));
