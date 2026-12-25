@@ -34,10 +34,16 @@ internal static class NodeEvaluation
     /// <summary>
     ///     An expression in the node model, a delegate it captured (<c>order =&gt; isLate(order)</c>) as a call of the method
     ///     behind it. A delegate has no node of its own; a call has one, which no store translates and memory runs, so the
-    ///     predicate around it splits like any other.
+    ///     predicate around it splits like any other. A cast that drops a fraction (<c>(int)order.Total</c>) is a call for
+    ///     the same reason: read through, it would be the column, and <c>(int)order.Total == 10</c> would lose 10.90.
     /// </summary>
     /// <param name="expression">The expression.</param>
-    public static ExpressionNode ToNode(Expression expression) => Serializer.ToNode(new CapturedDelegates().Visit(expression));
+    /// <param name="castsRun">Whether the store runs the expression itself, each cast included, so that one may be read through.</param>
+    public static ExpressionNode ToNode(Expression expression, bool castsRun = false) => Serializer.ToNode(new ToCalls(castsRun).Visit(expression));
+
+    /// <summary>The expression of a node <see cref="ToNode" /> made, each cast a cast again.</summary>
+    /// <param name="node">The node.</param>
+    public static Expression ToExpression(ExpressionNode node) => new ToCasts().Visit(Serializer.ToExpression(node));
 
     /// <summary>Strips compiler-inserted conversions so a member/constant underneath is reached.</summary>
     public static ExpressionNode Unwrap(ExpressionNode node) => node switch
@@ -46,8 +52,17 @@ internal static class NodeEvaluation
         // `array.Contains(x)` to MemoryExtensions.Contains (its ByRefLike node stays structural after folding).
         UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Operand: { } operand } => Unwrap(operand),
         MethodCallNode { Object: null, Method.Name: "op_Implicit" or "op_Explicit", Arguments: [var argument] } => Unwrap(argument),
+        MethodCallNode { Object: null, Method: { Name: nameof(NumberCast.Kept), DeclaringType.Name: { } declaring }, Arguments: [var number] }
+            when declaring == typeof(NumberCast).FullName => Unwrap(number),
         _ => node,
     };
+
+    /// <summary>What a cast that drops a fraction is made on, or the node itself: for a caller that makes the cast on the answer.</summary>
+    public static ExpressionNode UnderCast(ExpressionNode node) =>
+        Unwrap(node) is MethodCallNode { Object: null, Method: { Name: nameof(NumberCast.Dropped), DeclaringType.Name: { } declaring }, Arguments: [var number] }
+        && declaring == typeof(NumberCast).FullName
+            ? Unwrap(number)
+            : Unwrap(node);
 
     /// <summary>Attempts to evaluate the node as a parameter-free value.</summary>
     public static bool TryValue(ExpressionNode node, out object? value)
@@ -107,8 +122,21 @@ internal static class NodeEvaluation
         }
     }
 
-    private sealed class CapturedDelegates : ExpressionVisitor
+    /// <summary>Makes calls of what the node model has no node for, or none that comes back: a captured delegate and a cast.</summary>
+    private sealed class ToCalls(bool castsRun) : ExpressionVisitor
     {
+        protected override Expression VisitUnary(UnaryExpression node)
+        {
+            // A decimal's casts are calls too: the node model names an operator without what it returns, and decimal has one
+            // to each number, so none of them would come back.
+            var drops = ValueInterpreter.DropsFraction(node);
+            return (drops || (ValueInterpreter.Converts(node) && (Nullable.GetUnderlyingType(node.Operand.Type) ?? node.Operand.Type) == typeof(decimal)))
+                   && node.Operand.ReadsParameter()
+                ? Expression.Convert(Expression.Call(drops && !castsRun ? NumberCast.DroppedMethod : NumberCast.KeptMethod,
+                    Expression.Convert(Visit(node.Operand), typeof(object))), node.Type)
+                : base.VisitUnary(node);
+        }
+
         protected override Expression VisitInvocation(InvocationExpression node) =>
             Captured(node.Expression) is { } captured ? Call(captured, Visit(node.Arguments)) : base.VisitInvocation(node);
 
@@ -144,6 +172,29 @@ internal static class NodeEvaluation
                 Expression.NewArrayInit(typeof(object), arguments.Select(argument => Expression.Convert(argument, typeof(object)))));
             return result == typeof(void) ? call : Expression.Convert(call, result);
         }
+    }
+
+    /// <summary>The casts <see cref="ToCalls" /> made calls of, back.</summary>
+    private sealed class ToCasts : ExpressionVisitor
+    {
+        protected override Expression VisitUnary(UnaryExpression node) =>
+            node.Operand is MethodCallExpression { Arguments: [UnaryExpression number] } call && call.Method.DeclaringType == typeof(NumberCast)
+                ? Expression.Convert(Visit(number.Operand), node.Type)
+                : base.VisitUnary(node);
+    }
+
+    /// <summary>A cast between numbers as the node model carries it: a call the cast is made on. <see cref="ToExpression" /> takes it out, so none runs.</summary>
+    private static class NumberCast
+    {
+        public static readonly MethodInfo KeptMethod = ((Func<object?, object?>)Kept).Method;
+
+        public static readonly MethodInfo DroppedMethod = ((Func<object?, object?>)Dropped).Method;
+
+        /// <summary>One whose result is the number, to the type's digits: a store reads through it.</summary>
+        public static object? Kept(object? value) => value;
+
+        /// <summary>One that drops the fraction: a value of its own, which no store is told to compute.</summary>
+        public static object? Dropped(object? value) => value;
     }
 
     /// <summary>A delegate as an object whose method runs it.</summary>

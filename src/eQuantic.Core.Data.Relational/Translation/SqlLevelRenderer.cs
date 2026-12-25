@@ -303,7 +303,7 @@ internal sealed class SqlLevelRenderer<TEntity>
         return orNull ? SqlNulls.OrNull(comparison, (left, leftNullable), (right, rightNullable)) : comparison;
     }
 
-    /// <summary>A scalar of a set as a subquery, whether it can be null, and the column it reads when it is one row's member.</summary>
+    /// <summary>A scalar of a set as a subquery, whether it can be null, and the column whose value it is, when it is one's.</summary>
     private (string Sql, bool Nullable, RelationalColumn? Column) Scalar(SetScalar scalar)
     {
         var set = _translator.Translate(scalar.Set);
@@ -345,7 +345,12 @@ internal sealed class SqlLevelRenderer<TEntity>
                     computed = new ColumnValue(projected, type);
                 }
 
-                var value = SqlValueRenderer.Render(_dialect, _configuration, computed, _parameters);
+                // A date's declared storage orders as the dates do, so the latest and the earliest are values of the column.
+                var dated = scalar.Kind is SetScalarKind.Max or SetScalarKind.Min && computed is ColumnValue read
+                                                                                  && _configuration.ColumnFor(read.Path) is { DateStorage: not null } date
+                    ? date
+                    : null;
+                var value = dated is not null ? Quote(dated.Name) : SqlValueRenderer.Render(_dialect, _configuration, computed, _parameters);
 
                 var aggregate = scalar.Kind switch
                 {
@@ -357,7 +362,7 @@ internal sealed class SqlLevelRenderer<TEntity>
                         ? $"AVG(CAST({value} AS {_dialect.SqlType(typeof(double))}))"
                         : $"AVG({value})",
                 };
-                return ($"({Aggregate(set, aggregate)})", scalar.Kind != SetScalarKind.Sum, null);
+                return ($"({Aggregate(set, aggregate)})", scalar.Kind != SetScalarKind.Sum, dated);
         }
     }
 
@@ -500,7 +505,7 @@ internal sealed class SqlLevelRenderer<TEntity>
     {
         try
         {
-            return (LambdaExpression)NodeEvaluation.Serializer.ToExpression(selector);
+            return (LambdaExpression)NodeEvaluation.ToExpression(selector);
         }
         catch (Exception failure) when (failure is not NotSupportedException)
         {

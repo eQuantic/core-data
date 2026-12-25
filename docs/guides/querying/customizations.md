@@ -58,6 +58,10 @@ and a set it tests is read whole. So does a customization that runs the query wh
 Two things are refused outright: `ForUpdate`, which locks the rows of a table and not of a query, and
 keyset paging over a customization that orders the read.
 
+Two members compare in the store when it holds both in one form. Members of one type with a `Converts(...)`
+each are taken to be: write both converters alike, or the filter compares what each one wrote. A member stored
+as an enum's text compares for equality only, since its text does not order as the enum does.
+
 MariaDB cannot read an enclosing row inside a derived table, so a set narrowed to the row, then paged, then
 tested (`query.Where(o => o.CustomerId == order.CustomerId).OrderByDescending(…).Take(2).Any(…)`) needs the
 opt-in there.

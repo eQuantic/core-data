@@ -297,16 +297,31 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     /// <inheritdoc />
     public async Task<TResult?> MinAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await CqlAggregateAsync(selector, options, cancellationToken,
-            column => $"MIN({column})", row => row.GetValue<TResult?>(0),
+            column => $"MIN({column})", row => Extreme<TResult>(row, selector),
             rows => Ranked(rows, selector).DefaultIfEmpty().Min(),
             values => values.Min()).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<TResult?> MaxAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await CqlAggregateAsync(selector, options, cancellationToken,
-            column => $"MAX({column})", row => row.GetValue<TResult?>(0),
+            column => $"MAX({column})", row => Extreme<TResult>(row, selector),
             rows => Ranked(rows, selector).DefaultIfEmpty().Max(),
             values => values.Max()).ConfigureAwait(false);
+
+    /// <summary>A minimum's or a maximum's answer: the column's own value, cast as the selector casts it (<c>(long)x.Units</c>).</summary>
+    private static TResult? Extreme<TResult>(Row row, LambdaExpression selector)
+    {
+        var read = selector.Body;
+        while (read is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion)
+        {
+            read = conversion.Operand;
+        }
+
+        var (from, to) = (Nullable.GetUnderlyingType(read.Type) ?? read.Type, Nullable.GetUnderlyingType(typeof(TResult)) ?? typeof(TResult));
+        return from != to && ValueInterpreter.IsNumber(from) && ValueInterpreter.IsNumber(to)
+            ? (TResult?)ChangeValue(row.GetValue<object>(0), typeof(TResult))
+            : row.GetValue<TResult?>(0);
+    }
 
     /// <summary>
     ///     The values a minimum or a maximum read in memory compares: every row's, except the member marked
@@ -578,7 +593,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                     GroupKeyBinding named => ChangeValue(
                         keyValues[KeyOrdinal(group, named.KeyName!)], targets[index]),
                     GroupAggregateBinding aggregate => ChangeValue(
-                        cellValues[CellIndex(cells, aggregate.Aggregate, aggregate.Member)], targets[index]),
+                        GroupInterpreter.Projected(cellValues[CellIndex(cells, aggregate.Aggregate, aggregate.Member)], targets[index]), targets[index]),
                     var unknown => throw new NotSupportedException($"Unknown group binding '{unknown.GetType().Name}'."),
                 };
             }
@@ -1648,7 +1663,12 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             var plan = await GatedPlanAsync(options, null, cancellationToken).ConfigureAwait(false);
             if (plan.IsOneStatement)
             {
-                var rows = (await AggregateRowsAsync(plan, $"SUM({column})", options).ConfigureAwait(false))
+                // CQL adds in the column's own type, where an int's sum overflows without a word: a wider one is asked for first.
+                var from = typeof(TEntity).GetProperty(_configuration.MemberFor(column))?.PropertyType ?? typeof(TSum);
+                from = Nullable.GetUnderlyingType(from) ?? from;
+                var to = Nullable.GetUnderlyingType(typeof(TSum)) ?? typeof(TSum);
+                var summand = from == to || !ValueInterpreter.IsNumber(from) ? column : $"CAST({column} AS {CassandraTypes.Cql(to)})";
+                var rows = (await AggregateRowsAsync(plan, $"SUM({summand})", options).ConfigureAwait(false))
                     .Where(row => !row.IsNull(0)).ToList();
                 return rows.Count switch
                 {
@@ -1683,7 +1703,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     private string? SumColumn(LambdaExpression selector)
     {
         var body = selector.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
+        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary && !ValueInterpreter.Narrows(unary))
         {
             body = unary.Operand;
         }

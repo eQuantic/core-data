@@ -308,8 +308,6 @@ internal sealed class RelationalTranslator<TEntity>
 
     private SqlOrdering Ordering(LambdaNode key, bool descending)
     {
-        RequireWhole(key);
-
         // A sort of the options that places its nulls wraps its key to say so.
         var nulls = NullsOrder.Default;
         if (NodeEvaluation.Unwrap(key.Body) is MethodCallNode { Method.Name: nameof(PlacedKey.Of), Arguments: [var placed, var where, _] } call
@@ -320,12 +318,13 @@ internal sealed class RelationalTranslator<TEntity>
             key = new LambdaNode { Parameters = key.Parameters, Body = placed };
         }
 
+        RequireWhole(key);
         if (FilterInterpreter.KeyPath(key) is { } path && _configuration.ColumnFor(path) is not null)
         {
             return new SqlOrdering(path, descending, nulls);
         }
 
-        var related = NodeEvaluation.Serializer.ToExpression(key) is LambdaExpression selector
+        var related = NodeEvaluation.ToExpression(key) is LambdaExpression selector
             ? RelatedMembers.Of(selector, Relations.Crossed)
             : null;
         return related is null
@@ -485,13 +484,24 @@ internal sealed class RelationalTranslator<TEntity>
             : throw new NotSupportedException($"'{typeof(TEntity).Name}' has no mapped member '{path}'.");
     }
 
-    /// <summary>Refuses a key that a conversion takes something from: <c>(int)order.Total</c> is not the column.</summary>
+    /// <summary>
+    ///     Refuses a key that a conversion takes something from: rows that differ in the column tie by <c>(int)order.Total</c>,
+    ///     and by a <c>float</c>, which has seven digits.
+    /// </summary>
     private static void RequireWhole(LambdaNode key)
     {
-        if (key.Body is UnaryNode && NodeEvaluation.Serializer.ToExpression(key) is LambdaExpression { Body: UnaryExpression conversion }
-                                  && ValueInterpreter.Narrows(conversion))
+        if (key.Body is not UnaryNode || NodeEvaluation.ToExpression(key) is not LambdaExpression { Body: var body })
         {
-            throw new NotSupportedException($"'{Text(key)}' is not the value the column holds.");
+            return;
+        }
+
+        for (; body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion; body = conversion.Operand)
+        {
+            if (ValueInterpreter.Narrows(conversion)
+                || (ValueInterpreter.Converts(conversion) && (Nullable.GetUnderlyingType(conversion.Type) ?? conversion.Type) == typeof(float)))
+            {
+                throw new NotSupportedException($"'{Text(key)}' is not the value the column holds.");
+            }
         }
     }
 
@@ -594,7 +604,7 @@ internal sealed class RelationalTranslator<TEntity>
     {
         try
         {
-            return NodeEvaluation.Serializer.ToExpression(node).ToString();
+            return NodeEvaluation.ToExpression(node).ToString();
         }
         catch (Exception)
         {

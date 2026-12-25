@@ -96,6 +96,28 @@ public sealed class CassandraCustomizationTests : CassandraIntegrationTest
     }
 
     [Test]
+    public async Task A_sum_is_made_in_the_type_the_selector_casts_to()
+    {
+        using var db = await NewSchemaAsync();
+        await Seed(db, At(1, 1.5), At(2, 2.5), At(3, 2.75));
+        QueryOptions<Reading> One() => new QueryOptions<Reading>().Where(x => x.SensorId == 1);
+
+        Assert.That(await ReadingRepo(db).SumAsync(x => (long)x.SensorId, One()), Is.EqualTo(3L));
+        Assert.That(await ReadingRepo(db).SumAsync(x => (decimal)x.SensorId, One()), Is.EqualTo(3m));
+        Assert.That(await ReadingRepo(db).SumAsync(x => (float)x.Value, One()), Is.EqualTo(6.75f));
+        var aggregates = (IAggregateReadRepository<Reading>)ReadingRepo(db);
+        Assert.That(await aggregates.MaxAsync(x => (long)x.SensorId, One()), Is.EqualTo(1L));
+        Assert.That(await aggregates.MinAsync(x => (decimal)x.Value, One().AllowClientEvaluation()), Is.EqualTo(1.5m));
+        Assert.That(await aggregates.MaxAsync(x => (float?)x.Value, One()), Is.EqualTo(2.75f));
+        Assert.ThrowsAsync<NotSupportedException>(() => ReadingRepo(db).SumAsync(x => (int)x.Value, One()), "C# drops the fraction of each row");
+        Assert.That(await ReadingRepo(db).SumAsync(x => (int)x.Value, One().AllowClientEvaluation()), Is.EqualTo(1 + 2 + 2));
+
+        var grouped = await ((IGroupedReadRepository<Reading>)ReadingRepo(db)).GroupByAsync(x => x.SensorId, g => new { g.Key, Sum = (int)g.Sum(x => x.Value) });
+        Assert.That(grouped.Single().Sum, Is.EqualTo(6), "6.75, cast");
+        Assert.That((await ReadingRepo(db).GetAllAsync(new QueryOptions<Reading>().Where(x => x.SensorId == 1 && (int)x.Value == 2).AllowClientEvaluation())).Count(), Is.EqualTo(2));
+    }
+
+    [Test]
     public async Task A_stream_and_a_mapped_read_take_the_customization_too()
     {
         using var db = await NewSchemaAsync();

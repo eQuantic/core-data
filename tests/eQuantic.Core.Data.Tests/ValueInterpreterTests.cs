@@ -104,6 +104,47 @@ public sealed class ValueInterpreterTests
     }
 
     [Test]
+    public void A_floating_number_holds_any_other_and_a_null_has_no_value_to_take()
+    {
+        Assert.That(((WidenedValue)Interpret(line => (double)line.Price)).Type, Is.EqualTo(typeof(double)));
+        Assert.That(((WidenedValue)Interpret(line => (float?)line.Discount)).Operand, Is.TypeOf<ColumnValue>());
+        Assert.Catch<NotSupportedException>(() => Interpret(line => (double)line.Discount!), "C# throws for a null, and a store skips it");
+    }
+
+    [Test]
+    public void A_cast_comes_back_from_the_node_model_as_it_went()
+    {
+        foreach (var selector in new LambdaExpression[]
+                 {
+                     (Expression<Func<Line, int>>)(line => (int)line.Price),
+                     (Expression<Func<Line, long>>)(line => (long)line.Price),
+                     (Expression<Func<Line, double>>)(line => (double)line.Price),
+                     (Expression<Func<Line, float>>)(line => (float)line.Price),
+                     (Expression<Func<Line, int?>>)(line => (int?)line.Discount),
+                     (Expression<Func<Line, int>>)(line => (int)line.Discount!),
+                     (Expression<Func<Line, int>>)(line => (int)line.Weight),
+                     (Expression<Func<Line, long>>)(line => (long)(int)line.Price),
+                     (Expression<Func<Line, bool>>)(line => (int)(line.Price * line.Quantity) == line.Packs),
+                 })
+        {
+            var back = (LambdaExpression)NodeEvaluation.ToExpression(NodeEvaluation.ToNode(selector));
+
+            Assert.That(back.ToString(), Is.EqualTo(selector.ToString()));
+            Assert.That(back.Compile().DynamicInvoke(new Line { Price = 10.9m, Discount = 3.7m, Weight = -2.5, Quantity = 1, Packs = 10 }),
+                Is.EqualTo(selector.Compile().DynamicInvoke(new Line { Price = 10.9m, Discount = 3.7m, Weight = -2.5, Quantity = 1, Packs = 10 })));
+        }
+    }
+
+    [Test]
+    public void A_filter_reads_through_a_cast_only_when_it_drops_nothing()
+    {
+        Assert.That(((ComparisonFilter)FilterInterpreter.Interpret<Line>(line => (double)line.Price > 10)).Member, Is.EqualTo("Price"));
+        Assert.That(((ComparisonFilter)FilterInterpreter.Interpret<Line>(line => (long)line.Quantity > 10)).Member, Is.EqualTo("Quantity"));
+        Assert.That(FilterInterpreter.Interpret<Line>(line => !((double?)line.Discount > 10)), Is.TypeOf<LogicalFilter>(), "a null passes the negation");
+        Assert.That(FilterInterpreter.Interpret<Line>(line => (int)line.Price == 10), Is.Not.TypeOf<ComparisonFilter>(), "10.90 passes it, and is not 10");
+    }
+
+    [Test]
     public void A_method_of_the_consumer_is_refused_by_name()
     {
         var failure = Assert.Catch<NotSupportedException>(() => Interpret(line => Discounted(line)));
