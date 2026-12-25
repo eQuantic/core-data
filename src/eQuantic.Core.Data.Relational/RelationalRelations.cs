@@ -9,7 +9,8 @@ namespace eQuantic.Core.Data.Relational;
 ///     What a statement needs to render a filter that crosses a relation as a correlated <c>EXISTS</c>: the model's
 ///     navigations (declared with <c>Reference(...)</c>/<c>Collection(...)</c>, or by the <c>{Nav}Id</c> /
 ///     <c>{Entity}Id</c> conventions an include follows) and the related entity's global filter, which the subquery
-///     honours as a read of that entity would. One instance serves one statement: it numbers the subqueries' aliases.
+///     honours as a read of that entity would. A sort and a projection read a related row's member the same way, as a
+///     scalar subquery. One instance serves one statement: it numbers the subqueries' aliases.
 /// </summary>
 internal sealed class RelationalRelations(RelationalModel model, Func<Type, LambdaExpression?> scope)
 {
@@ -67,9 +68,69 @@ internal sealed class RelationalRelations(RelationalModel model, Func<Type, Lamb
         if (configuration.HasCompositeKey)
         {
             throw new NotSupportedException(
-                $"A filter across '{member.Name}' relates the rows by one key, and '{configuration.EntityType.Name}' has a composite key.");
+                $"A read across '{member.Name}' relates the rows by one key, and '{configuration.EntityType.Name}' has a composite key.");
         }
     }
+
+    /// <summary>
+    ///     The navigation a sort or a projection crosses, or <c>null</c>: as <see cref="Navigation(Type, PropertyInfo)" />,
+    ///     but never for a member the entity stores in a column of its own (a JSON document of a mapped type).
+    /// </summary>
+    public RelationNavigation? Crossed(Type owner, PropertyInfo member) =>
+        Model.Configurations.TryGetValue(owner, out var configuration) && configuration.ColumnFor(member.Name) is null
+            ? Navigation(owner, member)
+            : null;
+
+    /// <summary>
+    ///     A related row's member as a scalar subquery on the key it is related by, one inside the other for a path of several
+    ///     references. The key is unique, so it holds one row at most, and a missing one reads as <c>NULL</c>. The related
+    ///     entity's global filter applies, as it does to a relation in a filter.
+    /// </summary>
+    /// <param name="dialect">The dialect.</param>
+    /// <param name="owner">The mapping of the entity read.</param>
+    /// <param name="related">The related member.</param>
+    /// <param name="parameters">The statement's bound values, appended to.</param>
+    /// <param name="shape">What the subquery selects, given the column and how the statement names it; the column when omitted.</param>
+    public string Value(SqlDialect dialect, RelationalEntityConfiguration owner, RelatedMember related, List<object?> parameters,
+        Func<RelationalColumn, string, string>? shape = null)
+    {
+        return Step(0, owner, dialect.Quote(owner.TableName));
+
+        string Step(int index, RelationalEntityConfiguration from, string reference)
+        {
+            var navigation = related.References[index];
+            var target = Model.For(navigation.Target);
+            var alias = dialect.Quote(NextAlias());
+            string value;
+            if (index < related.References.Count - 1)
+            {
+                value = Step(index + 1, target, alias);
+            }
+            else
+            {
+                var column = Column(target, related.Member, related.Text);
+                value = $"{alias}.{dialect.Quote(column.Name)}";
+                value = shape is null ? value : shape(column, value);
+            }
+
+            var where = $"{alias}.{dialect.Quote(Column(target, navigation.TargetKey, related.Text).Name)} = " +
+                        $"{reference}.{dialect.Quote(Column(from, navigation.OwnerKey, related.Text).Name)}";
+            if (Scope(navigation.Target) is { } filter)
+            {
+                var marked = RelationPredicates.Mark(PredicateNormalizer.Normalize(filter), Navigation);
+                where += " AND " + SqlFilterRenderer.Render(dialect, target, FilterInterpreter.Interpret(marked), parameters, this, alias);
+            }
+
+            return $"(SELECT {value} FROM {dialect.Quote(target.TableName)} {alias} WHERE {where})";
+        }
+    }
+
+    /// <summary>The column a related member is read from.</summary>
+    public RelationalColumn Column(RelatedMember related) => Column(Model.For(related.References[^1].Target), related.Member, related.Text);
+
+    private static RelationalColumn Column(RelationalEntityConfiguration configuration, PropertyInfo member, string path) =>
+        configuration.ColumnFor(member.Name)
+        ?? throw new NotSupportedException($"'{path}' reads '{member.Name}', which '{configuration.EntityType.Name}' does not map to a column.");
 
     /// <summary>Whether a filter crosses a relation that reads <paramref name="table" /> — directly, or through a related row's own relations.</summary>
     public bool ReadsTable(LambdaExpression? filter, Type table) => ReadsTable(filter, table, 0);

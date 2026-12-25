@@ -546,7 +546,8 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         if (RelationCountInterpreter.Interpret(map, property => CosmosInclude.IsRelation(UnitOfWork, typeof(TEntity), property)) is { } counted)
         {
             var entities = await SegmentsAsync(options, null, offset, limit, query => query, cancellationToken).ConfigureAwait(false);
-            var counts = await CosmosInclude.CountAsync(UnitOfWork, entities, counted.Counts, cancellationToken).ConfigureAwait(false);
+            var counts = await CosmosInclude.CountAsync(UnitOfWork, entities, counted.Counts, options is { IgnoreQueryFilters: true },
+                cancellationToken).ConfigureAwait(false);
             var project = counted.Projection.Compile();
             return entities.Select((entity, index) => project(entity, counts[index])).ToList();
         }

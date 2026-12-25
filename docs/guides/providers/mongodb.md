@@ -153,6 +153,11 @@ MongoDB's idiom is embedding, and the engine respects it: embedded objects and c
 serialize with the document, filter with dotted paths, and need no `Include`. `$lookup` includes
 exist for genuinely referenced designs. Choose per aggregate, not per framework limitation.
 
+A filter and a relation count tell the two apart by the element's type. A member is a relation when its
+elements hold the owner's key **and** live in a collection of their own: they are entities (`IEntity`), or
+the model or `[Entity("lines")]` names their collection. Anything else is part of the document, even with an
+`OrderId` that repeats the order's key, and `x.Lines.Any(l => l.Quantity > 5)` reads the embedded array.
+
 ## Sessions and transactions
 
 `BeginTransactionAsync` opens a session (replica set required); staged writes flush inside it and

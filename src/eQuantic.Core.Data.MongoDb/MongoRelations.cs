@@ -269,11 +269,12 @@ internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronou
             : Expression.OrElse(Expression.Equal(ownerKey, Expression.Constant(null, type)), none);
     }
 
-    private LambdaExpression? GlobalFilter(Type entityType) =>
+    /// <summary>The global filter registered for an entity in this scope, or <c>null</c>.</summary>
+    public LambdaExpression? GlobalFilter(Type entityType) =>
         (LambdaExpression?)GlobalFilterMethod.MakeGenericMethod(entityType).Invoke(unitOfWork, null);
 
     /// <summary>Both predicates over one parameter (either may be absent).</summary>
-    private static LambdaExpression? Conjunction(LambdaExpression? left, LambdaExpression? right)
+    public static LambdaExpression? Conjunction(LambdaExpression? left, LambdaExpression? right)
     {
         if (left is null || right is null)
         {

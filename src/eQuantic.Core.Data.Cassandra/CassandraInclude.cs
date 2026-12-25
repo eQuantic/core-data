@@ -180,7 +180,7 @@ internal static class CassandraInclude
     }
 
     private static async Task<Dictionary<string, long>> GroupCountAsync<TParent, TElement>(CassandraUnitOfWork unitOfWork,
-        List<object?> keys, RelationCount count, object? parentOptions, CancellationToken cancellationToken) where TElement : class
+        List<object?> keys, RelationCount count, object? parentOptions, CancellationToken cancellationToken) where TParent : class where TElement : class
     {
         var counts = new Dictionary<string, long>();
         if (keys.Count == 0)
@@ -195,7 +195,10 @@ internal static class CassandraInclude
         var column = configuration.ColumnFor(foreignKey.Name);
         // A test the filter makes across the counted rows' own relations (s.Logs.Any(), s.Runner.Name == v) resolves as in a
         // filter: the related keys read first, under the read's opt-ins, then IN over them.
-        var predicate = count.Predicate is Expression<Func<TElement, bool>> filter
+        // Counted are the rows a read of them would return: their global filter applies, unless the read ignores them.
+        var asked = (Expression<Func<TElement, bool>>?)count.Predicate;
+        var global = parentOptions is QueryOptions<TParent> { IgnoreQueryFilters: true } ? null : unitOfWork.GlobalFilter<TElement>();
+        var predicate = (asked is null || global is null ? asked ?? global : asked.AndAlso(global)) is { } filter
             ? await CassandraPredicates.ResolveAsync(filter, unitOfWork, parentOptions, cancellationToken).ConfigureAwait(false)
             : null;
         var options = Options<TElement>(parentOptions, predicate);

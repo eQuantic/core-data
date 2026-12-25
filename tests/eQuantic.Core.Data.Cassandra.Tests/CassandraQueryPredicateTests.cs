@@ -262,6 +262,22 @@ public sealed class CassandraQueryPredicateTests : CassandraIntegrationTest
         public long Next() => long.MinValue;
     }
 
+    [Test]
+    public void A_sort_or_a_projection_by_a_related_member_is_refused_by_its_path()
+    {
+        using var scope = NewScope();
+        var items = Repo<RelItem>(scope);
+        var sorted = new QueryOptions<RelItem>().Where(x => x.Space == Guid.Empty).OrderBy(x => x.Box!.Name).AllowClientEvaluation();
+
+        var sort = Assert.CatchAsync<NotSupportedException>(() => items.GetAllAsync(sorted));
+        var projection = Assert.CatchAsync<NotSupportedException>(() => items.GetMappedAsync(x => new { x.Title, x.Box!.Name }));
+        var whole = Assert.CatchAsync<NotSupportedException>(() => items.GetMappedAsync(x => new { x.Title, x.Box }));
+
+        Assert.That(sort!.Message, Does.Contain("Box.Name").And.Contain("Include"));
+        Assert.That(projection!.Message, Does.Contain("Box.Name").And.Contain("Include"));
+        Assert.That(whole!.Message, Does.Contain("'Box'").And.Contain("Include"));
+    }
+
     private IServiceScope NewScope() => _db.NewScope();
 
     private static IAsyncRepository<TEntity, Guid> Repo<TEntity>(IServiceScope scope) where TEntity : class, IEntity<Guid> =>

@@ -3,6 +3,7 @@ using eQuantic.Core.Data.MongoDb.Repository;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Core.Data.Repository.Read;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDB.Driver.Core.Events;
@@ -137,6 +138,54 @@ public sealed class MongoReadShapesTests : MongoIntegrationTest
             x => new { x.Name, Majors = x.Versions!.LongCount(v => v.Label.StartsWith(major)) },
             new QueryOptions<ShapePackage>().Where(x => x.Id == package.Id));
         Assert.That(first!.Majors, Is.EqualTo(2L), "a count's filter reads captured values, and LongCount counts as a long");
+    }
+
+    /// <summary>
+    ///     An embedded array whose elements carry their parent's key (<c>ShapeInvoiceId</c>) looks like a relation, and the
+    ///     elements are no entities: nothing but the document holds them, so the document answers.
+    /// </summary>
+    [Test]
+    public async Task An_embedded_array_whose_elements_name_their_parent_is_read_from_the_document()
+    {
+        var invoice = new ShapeInvoice { Name = "full" };
+        invoice.Lines.Add(new ShapeInvoiceLine { ShapeInvoiceId = invoice.Id, Quantity = 2 });
+        invoice.Lines.Add(new ShapeInvoiceLine { ShapeInvoiceId = invoice.Id, Quantity = 7 });
+        await Add(invoice, new ShapeInvoice { Name = "empty" });
+        await Commit();
+
+        var rows = (await Repo<ShapeInvoice>().GetMappedAsync(
+                x => new { x.Name, Any = x.Lines.Any(), Large = x.Lines.Any(line => line.Quantity > 5), Lines = x.Lines.Count() }))
+            .ToDictionary(x => x.Name);
+        Assert.That((rows["full"].Any, rows["full"].Large, rows["full"].Lines), Is.EqualTo((true, true, 2)));
+        Assert.That((rows["empty"].Any, rows["empty"].Large, rows["empty"].Lines), Is.EqualTo((false, false, 0)));
+
+        var filtered = await Repo<ShapeInvoice>().GetAllAsync(new QueryOptions<ShapeInvoice>().Where(x => x.Lines.Any(line => line.Quantity > 5)));
+        Assert.That(filtered.Select(x => x.Name), Is.EqualTo(new[] { "full" }), "a filter reads the embedded array too");
+    }
+
+    [Test]
+    public async Task A_count_and_a_test_of_a_relation_leave_out_what_its_global_filter_hides()
+    {
+        using var db = NewDatabase(services => services.AddSingleton(new QueryFilters().For<ShapeVersion>(v => v.DeletedAt == null)));
+        var packages = db.Resolve<IAsyncRepository<ShapePackage, string>>();
+        var versions = db.Resolve<IAsyncRepository<ShapeVersion, string>>();
+        var core = new ShapePackage { Name = "core" };
+        var gone = new ShapePackage { Name = "gone" };
+        await packages.AddAsync(core);
+        await packages.AddAsync(gone);
+        await versions.AddAsync(new ShapeVersion { ShapePackageId = core.Id, Label = "1.0.0" });
+        await versions.AddAsync(new ShapeVersion { ShapePackageId = core.Id, Label = "1.1.0", DeletedAt = T0 });
+        await versions.AddAsync(new ShapeVersion { ShapePackageId = gone.Id, Label = "0.1.0", DeletedAt = T0 });
+        await db.Resolve<MongoDefaultUnitOfWork>().CommitAsync();
+
+        async Task<(string, int, bool, bool)[]> ReadAsync(QueryOptions<ShapePackage> options) => (await packages.GetMappedAsync(
+                x => new { x.Name, All = x.Versions!.Count(), Any = x.Versions!.Any(), Minor = x.Versions!.Any(v => v.Label == "1.1.0") },
+                options.OrderBy(x => x.Name)))
+            .Select(x => (x.Name, x.All, x.Any, x.Minor)).ToArray();
+
+        Assert.That(await ReadAsync(new QueryOptions<ShapePackage>()), Is.EqualTo(new[] { ("core", 1, true, false), ("gone", 0, false, false) }));
+        Assert.That(await ReadAsync(new QueryOptions<ShapePackage>().IgnoringQueryFilters()),
+            Is.EqualTo(new[] { ("core", 2, true, true), ("gone", 1, true, false) }), "the read opts out for its counts too");
     }
 
     /// <summary>

@@ -128,3 +128,25 @@ public sealed class ShapeComment : IEntity<string>
 
     public void SetKey(string key) => Id = key;
 }
+
+/// <summary>An invoice that embeds its lines.</summary>
+public sealed class ShapeInvoice : IEntity<string>
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    public string Name { get; set; } = "";
+
+    public List<ShapeInvoiceLine> Lines { get; set; } = [];
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
+}
+
+/// <summary>A line embedded in its invoice, whose key it repeats (<c>ShapeInvoiceId</c>): no entity, and no collection of its own.</summary>
+public sealed class ShapeInvoiceLine
+{
+    public string ShapeInvoiceId { get; set; } = "";
+
+    public int Quantity { get; set; }
+}

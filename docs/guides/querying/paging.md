@@ -15,6 +15,9 @@ new QueryOptions<Product>()
 Sorting pushes down everywhere, with each store's truth applied:
 
 - **Relational, MongoDB, Cosmos DB** — arbitrary members sort server-side.
+- **Relational** — a member of a referenced entity sorts too, at any depth: `OrderBy(o => o.Customer.Name)`
+  or `OrderBy("customer.name")` orders by a scalar subquery on the reference's key. A row whose reference
+  names no row sorts as a null. Any other path (`o.PlacedAt.Year`) is refused by name.
 - **Cassandra** — only clustering keys can `ORDER BY` (that is the storage engine's rule, not the
   provider's); anything else throws with the reason, unless the read opts into
   `.AllowClientEvaluation()`: the fetched rows are then sorted client-side and any limit applies

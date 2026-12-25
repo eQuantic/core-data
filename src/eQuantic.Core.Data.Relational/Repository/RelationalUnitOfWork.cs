@@ -88,6 +88,12 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
     /// <summary>The model's relations for one statement: a filter across them renders as a correlated <c>EXISTS</c>.</summary>
     internal RelationalRelations Relations => new(Model, GlobalFilter);
 
+    /// <summary>
+    ///     The relations a read projects and sorts across: a read that ignores the global filters sees the related rows they
+    ///     hide too.
+    /// </summary>
+    internal RelationalRelations RelationsRead(bool ignoreQueryFilters) => ignoreQueryFilters ? new(Model, _ => null) : Relations;
+
     /// <summary>The global filter registered for <typeparamref name="TEntity" /> in this scope, or <c>null</c>.</summary>
     internal Expression<Func<TEntity, bool>>? GlobalFilter<TEntity>() where TEntity : class =>
         (Expression<Func<TEntity, bool>>?)GlobalFilter(typeof(TEntity));

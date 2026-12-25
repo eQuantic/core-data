@@ -557,7 +557,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         var plan = GatedPlan(options, null);
         var residuals = Compile(plan.Residual);
         var selected = _configuration.Columns;
-        var sql = SelectSql(selected, plan.Where, options, false, null, null);
+        var sql = SelectSql(selected, plan.Where, options, false, null, null, plan.Parameters);
 
         await using var command = await UnitOfWork.CommandAsync(sql, plan.Parameters, cancellationToken).ConfigureAwait(false);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -612,7 +612,15 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                       $"{relation.Navigation.Owner.Name}.{relation.Navigation.OwnerKey.Name}.");
         }
 
-        var sql = SelectSql(_configuration.Columns, plan.Where, options, false, null, null);
+        foreach (var sort in options?.Sortings ?? [])
+        {
+            if (RelatedMembers.Of(sort.KeySelector, UnitOfWork.Relations.Crossed) is { } key)
+            {
+                notes.Add($"The sort by '{key.Text}' reads the related row's member in a correlated subquery, by its key.");
+            }
+        }
+
+        var sql = SelectSql(_configuration.Columns, plan.Where, options, false, null, null, plan.Parameters);
 
         if (plan.Residual.Count > 0)
         {
@@ -775,13 +783,23 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         QueryOptions<TEntity>? options, int? limit, int? offset, bool orderByKeyWhenUnsorted,
         CancellationToken cancellationToken)
     {
-        if (RelationCountInterpreter.Interpret(map, IsRelation) is { } counted)
-        {
-            return await SelectCountedAsync(counted, options, limit, offset, orderByKeyWhenUnsorted, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
+        // What the map reads of other tables, the database reads: a relation's count, a member of a referenced row. A map
+        // that takes the entity whole takes it with what the includes load, and reads those from it.
         var mapColumns = EntityReads.Members(map);
+        Func<string, bool>? loaded = mapColumns is null && options is { IncludePaths.Count: > 0 }
+            ? path => options.IncludePaths.Any(include => Loads(include, path))
+            : null;
+        var counted = RelationCountInterpreter.Interpret(map, property => loaded?.Invoke(property.Name) is not true && IsRelation(property));
+        var related = RelatedMembers.Extract(counted?.Projection.Body ?? map.Body, map.Parameters[0], UnitOfWork.Relations.Crossed, loaded);
+        if (counted is not null || related is not null)
+        {
+            var counts = counted?.Projection.Parameters[1] ?? Expression.Parameter(typeof(long[]), "counts");
+            var body = related?.Body ?? counted!.Projection.Body;
+            var values = related?.Values ?? Expression.Parameter(typeof(object[]), "related");
+            var project = Expression.Lambda<Func<TEntity, long[], object?[], TResult>>(body, map.Parameters[0], counts, values).Compile();
+            var members = mapColumns is null ? null : EntityReads.Members(body, map.Parameters[0]);
+            return await SelectAcrossAsync(counted?.Counts ?? [], related?.Members ?? [], members, project, options, limit, offset, orderByKeyWhenUnsorted, cancellationToken).ConfigureAwait(false);
+        }
 
         if (mapColumns is not null && options is not { IncludePaths.Count: > 0 })
         {
@@ -827,6 +845,11 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         return entities.Select(map.Compile()).ToList();
     }
 
+    /// <summary>Whether an include loads the navigation at a path: its own, or one it goes through (<c>Customer</c> for <c>Customer.Country</c>).</summary>
+    private static bool Loads(string include, string path) =>
+        include.Trim() is var loads && loads.StartsWith(path, StringComparison.OrdinalIgnoreCase)
+                                    && (loads.Length == path.Length || loads[path.Length] == '.');
+
     /// <summary>Whether a member is a collection of entities the model maps (a navigation the database can count).</summary>
     private bool IsRelation(System.Reflection.PropertyInfo property) =>
         _configuration.ColumnFor(property.Name) is null
@@ -834,20 +857,23 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         && UnitOfWork.Model.Configurations.ContainsKey(element);
 
     /// <summary>
-    ///     A mapped read with relation counts: each count is a correlated <c>(SELECT COUNT(*) FROM related WHERE
-    ///     related.fk = parent.key AND filter)</c> after the entity columns the map reads, and the map runs over the
-    ///     row with the counts the database returned.
+    ///     A mapped read that reads other tables, in one statement: after the entity's columns the map reads, a correlated
+    ///     <c>(SELECT COUNT(*) FROM related WHERE related.fk = parent.key AND filter)</c> for each relation counted, and a
+    ///     <c>(SELECT related.member FROM related WHERE related.key = parent.fk)</c> for each member of a referenced row.
+    ///     The map runs over the row and what the database returned beside it. With no <paramref name="members" /> the map takes
+    ///     the entity whole, and the includes load what they name on it first.
     /// </summary>
-    private async Task<List<TResult>> SelectCountedAsync<TResult>(RelationCountProjection<TEntity, TResult> counted,
-        QueryOptions<TEntity>? options, int? limit, int? offset, bool orderByKeyWhenUnsorted, CancellationToken cancellationToken)
+    private async Task<List<TResult>> SelectAcrossAsync<TResult>(IReadOnlyList<RelationCount> counted, IReadOnlyList<RelatedMember> related,
+        IReadOnlyCollection<string>? members, Func<TEntity, long[], object?[], TResult> project, QueryOptions<TEntity>? options,
+        int? limit, int? offset, bool orderByKeyWhenUnsorted, CancellationToken cancellationToken)
     {
-        if (options is { IncludePaths.Count: > 0 })
+        if (options is { IncludePaths.Count: > 0 } && members is not null)
         {
             throw new NotSupportedException(
                 "Include applies to entity reads; project after including, or drop the includes from the mapped read.");
         }
 
-        if (_configuration.HasCompositeKey)
+        if (counted.Count > 0 && _configuration.HasCompositeKey)
         {
             throw new NotSupportedException(
                 $"'{typeof(TEntity).Name}' has a composite key, which a related entity's single foreign key cannot address; " +
@@ -860,14 +886,21 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             return [];
         }
 
-        var project = counted.Projection.Compile();
         return await UnitOfWork.RetryAsync(write: false, async _ =>
         {
             var plan = GatedPlan(options, null);
             var residuals = Compile(plan.Residual);
-            var selected = SelectedColumns(counted.Members, plan);
+            var selected = SelectedColumns(members, plan);
             var table = _dialect.Quote(_configuration.TableName);
-            var subqueries = counted.Counts.Select((count, index) => CountSql(count, index, table, plan.Parameters)).ToList();
+            var ignoreFilters = options is { IgnoreQueryFilters: true };
+            var relations = UnitOfWork.RelationsRead(ignoreFilters);
+            var columns = related.Select(relations.Column).ToList();
+            var subqueries = counted.Select((count, index) => CountSql(count, index, table, ignoreFilters, plan.Parameters))
+                .Concat(related.Select(member => relations.Value(_dialect, _configuration, member, plan.Parameters)))
+                // Each under a name of its own: PostgreSQL calls a subquery by the column it selects, which an ORDER BY of the
+                // entity's column of that name would then find twice.
+                .Select((subquery, index) => $"{subquery} AS {_dialect.Quote("eq_value" + index)}")
+                .ToList();
 
             var push = residuals.Count == 0;
             var sql = SelectSql(selected, plan.Where, options, orderByKeyWhenUnsorted || offset is not null,
@@ -876,7 +909,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             await using var command = await UnitOfWork.CommandAsync(sql, plan.Parameters, cancellationToken).ConfigureAwait(false);
             var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
-            var rows = new List<(TEntity Entity, long[] Counts)>();
+            var rows = new List<(TEntity Entity, long[] Counts, object?[] Related)>();
             await using (reader.ConfigureAwait(false))
             {
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -887,38 +920,61 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                         continue;
                     }
 
-                    var counts = new long[subqueries.Count];
+                    var counts = new long[counted.Count];
                     for (var index = 0; index < counts.Length; index++)
                     {
                         counts[index] = Convert.ToInt64(reader.GetValue(selected.Count + index));
                     }
 
-                    rows.Add((entity, counts));
+                    // Each value in its member's own type, which is what the map unboxes it to. A null test reads the key as
+                    // it is: a missing row has none, where its type's default would pass for one.
+                    var values = new object?[columns.Count];
+                    for (var index = 0; index < values.Length; index++)
+                    {
+                        var ordinal = selected.Count + counts.Length + index;
+                        values[index] = reader.IsDBNull(ordinal)
+                            ? null
+                            : RelationalMaterializer.Cell(columns[index], RelationalMaterializer.Read(reader, ordinal),
+                                columns[index].Property.PropertyType);
+                    }
+
+                    rows.Add((entity, counts, values));
                 }
             }
 
-            IEnumerable<(TEntity Entity, long[] Counts)> window = rows;
+            IEnumerable<(TEntity Entity, long[] Counts, object?[] Related)> window = rows;
             if (!push)
             {
                 window = offset is { } skip ? window.Skip(skip) : window;
                 window = limit is { } take ? window.Take(take) : window;
             }
 
-            return window.Select(row => project(row.Entity, row.Counts)).ToList();
+            var kept = window.ToList();
+            if (options is { IncludePaths.Count: > 0 })
+            {
+                await RelationalInclude.ApplyAsync(UnitOfWork, kept.Select(row => row.Entity).ToList(), options.IncludePaths,
+                    cancellationToken, options.IncludeShapes).ConfigureAwait(false);
+            }
+
+            return kept.Select(row => project(row.Entity, row.Counts, row.Related)).ToList();
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    private string CountSql(RelationCount count, int index, string parentTable, List<object?> parameters)
+    /// <summary>
+    ///     A relation's count: the related rows the count's filter keeps, of those a read of that entity would return (its
+    ///     global filter applies, unless the read ignores them).
+    /// </summary>
+    private string CountSql(RelationCount count, int index, string parentTable, bool ignoreFilters, List<object?> parameters)
     {
         var (element, _, foreignKey) = RelationalInclude.Collection(UnitOfWork.Model, typeof(TEntity), count.Navigation, count.ElementType);
         var alias = _dialect.Quote("eq_count" + index);
         var where = $"{alias}.{_dialect.Quote(foreignKey.Name)} = {parentTable}.{_dialect.Quote(_configuration.Key.Name)}";
-        if (count.Predicate is not null)
+        var relations = UnitOfWork.Relations;
+        if (RelationalRelations.And(count.Predicate, ignoreFilters ? null : relations.Scope(element.EntityType)) is { } condition)
         {
             // The filter reads the related rows, qualified by the subquery's alias, and a test it makes across the related
             // entity's own relations (s.Logs.Any(), s.Runner.Name == v) is a correlated EXISTS on that alias, as in a filter.
-            var relations = UnitOfWork.Relations;
-            var marked = RelationPredicates.Mark(PredicateNormalizer.Normalize(count.Predicate), relations.Navigation);
+            var marked = RelationPredicates.Mark(PredicateNormalizer.Normalize(condition), relations.Navigation);
             where += " AND " + SqlFilterRenderer.Render(_dialect, element, FilterInterpreter.Interpret(marked), parameters, relations, alias);
         }
 
@@ -1027,7 +1083,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     }
 
     private string SelectSql(IReadOnlyList<RelationalColumn> selected, string where, QueryOptions<TEntity>? options,
-        bool orderByKeyWhenUnsorted, int? limit, int? offset, List<object?>? parameters = null,
+        bool orderByKeyWhenUnsorted, int? limit, int? offset, List<object?> parameters,
         IReadOnlyList<string>? extraColumns = null)
     {
         // A locking read holds its rows until the explicit transaction ends; without one, the lock would end with the
@@ -1048,14 +1104,10 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         }
 
         // A dialect whose paging syntax demands an ORDER BY (OFFSET/FETCH) gets a deterministic key order.
-        sql += OrderBy(options, orderByKeyWhenUnsorted || ((limit is not null || offset is not null) && _dialect.RequiresOrderByForLimit));
+        sql += OrderBy(options, orderByKeyWhenUnsorted || ((limit is not null || offset is not null) && _dialect.RequiresOrderByForLimit),
+            parameters);
 
         var lockClause = locking ? _dialect.RowLockClause(options!.SkipsLockedRows) : string.Empty;
-        if (parameters is null)
-        {
-            return sql + lockClause;
-        }
-
         if (limit is not null)
         {
             parameters.Add(limit);
@@ -1079,24 +1131,36 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         return sql + lockClause;
     }
 
-    private string OrderBy(QueryOptions<TEntity>? options, bool orderByKeyWhenUnsorted)
+    private string OrderBy(QueryOptions<TEntity>? options, bool orderByKeyWhenUnsorted, List<object?> parameters)
     {
         if (options?.Sortings is { Count: > 0 } sortings)
         {
-            var parts = sortings.Select(sort =>
-            {
-                var column = _configuration.ColumnFor(sort.KeySelector.GetMemberName())
-                             ?? throw new NotSupportedException(
-                                 $"'{typeof(TEntity).Name}' has no mapped member '{sort.KeySelector.GetMemberName()}' to order by.");
-                return _dialect.OrderTerm(_dialect.SortKey(column, _dialect.Quote(column.Name)), sort.Direction == SortDirection.Descending,
-                    options.NullsOrderOf(sort));
-            });
+            var relations = UnitOfWork.RelationsRead(options.IgnoreQueryFilters);
+            var parts = sortings.Select(sort => _dialect.OrderTerm(SortKey(sort.KeySelector, relations, parameters),
+                sort.Direction == SortDirection.Descending, options.NullsOrderOf(sort)));
             return " ORDER BY " + string.Join(", ", parts);
         }
 
         return orderByKeyWhenUnsorted
             ? " ORDER BY " + string.Join(", ", _configuration.Keys.Select(key => _dialect.Quote(key.Name)))
             : string.Empty;
+    }
+
+    /// <summary>
+    ///     What a sort orders by: the entity's own column, or the member of a referenced row, read by its key. The whole path
+    ///     is resolved: its last segment alone may name a column of this entity that the sort never meant.
+    /// </summary>
+    private string SortKey(LambdaExpression selector, RelationalRelations relations, List<object?> parameters)
+    {
+        if (RelatedMembers.Of(selector, relations.Crossed) is { } related)
+        {
+            return relations.Value(_dialect, _configuration, related, parameters, _dialect.SortKey);
+        }
+
+        var path = selector.GetMemberPath();
+        var column = _configuration.ColumnFor(path)
+                     ?? throw new NotSupportedException($"'{typeof(TEntity).Name}' has no mapped member '{path}' to order by.");
+        return _dialect.SortKey(column, _dialect.Quote(column.Name));
     }
 
     private async Task<TSum> SumCoreAsync<TSum>(LambdaExpression selector, QueryOptions<TEntity>? options,
