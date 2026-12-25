@@ -18,8 +18,8 @@ internal sealed class SqlRenderContext
     /// <summary>Renders a predicate over a set of the read's own recording.</summary>
     public required Func<SetFilter, string> Set { get; init; }
 
-    /// <summary>Renders a scalar of such a set compared to a value, and whether a null on either side meets it.</summary>
-    public required Func<SetComparisonFilter, bool, string> SetComparison { get; init; }
+    /// <summary>Renders a scalar of such a set compared to a value, with what a null on either side answers.</summary>
+    public required Func<SetComparisonFilter, NullAnswer, string> SetComparison { get; init; }
 }
 
 /// <summary>
@@ -28,6 +28,9 @@ internal sealed class SqlRenderContext
 ///     so, unlike CQL, almost every filter pushes down whole. C# semantics are preserved where SQL's three-valued
 ///     logic would diverge: <c>== null</c> renders <c>IS NULL</c>, and an <c>IN</c> whose values include
 ///     <c>null</c> renders <c>(col IN (…) OR col IS NULL)</c> — exactly what <c>list.Contains(x.Col)</c> means.
+///     Under a <c>NOT</c>, a test over a column that can be null says it is false there
+///     (<c>NOT (col IN (…) AND col IS NOT NULL)</c>): SQL calls it unknown, and so its negation, where C# answers false and
+///     keeps the row the negation is true for. A column that cannot be null keeps the plain form.
 /// </summary>
 internal static class SqlFilterRenderer
 {
@@ -45,36 +48,48 @@ internal static class SqlFilterRenderer
     ///     unqualified (the statement's own table, which a correlation then names by its table name).
     /// </param>
     /// <param name="context">What a predicate that reaches an enclosing row, or a set of the read, needs of the query around it.</param>
+    /// <param name="answersNulls">
+    ///     Whether a negated test, and a function compared with <c>!=</c>, says what it answers for a null. <c>false</c>
+    ///     renders the form these had before they did, which the predicate of an index created then is written in.
+    /// </param>
     public static string Render(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
         List<object?> parameters, RelationalRelations? relations = null, string? qualifier = null,
-        SqlRenderContext? context = null)
+        SqlRenderContext? context = null, bool answersNulls = true)
     {
-        return Visit(filter);
+        return Visit(filter, NullAnswer.Unknown);
 
-        string Visit(QueryFilter node) => node switch
+        // What a null answers matters under a NOT alone, however deep: anywhere else unknown reads as false already.
+        string Visit(QueryFilter node, NullAnswer nulls) => node switch
         {
             LogicalFilter { Operator: LogicalOperator.And } and =>
-                "(" + string.Join(" AND ", and.Operands.Select(Visit)) + ")",
+                "(" + string.Join(" AND ", and.Operands.Select(operand => Visit(operand, nulls))) + ")",
+            // The negation of a text equality comes with its member's null test, which answers for the null.
+            LogicalFilter
+            {
+                Operator: LogicalOperator.Or,
+                Operands: [LogicalFilter { Operator: LogicalOperator.Not, Operands: [TextFilter text] },
+                    ComparisonFilter { Operator: ComparisonOperator.Equal, Value: null } isNull],
+            } when text.Member == isNull.Member => $"(NOT ({Text(text, NullAnswer.Unknown)}) OR {Comparison(isNull, nulls)})",
             LogicalFilter { Operator: LogicalOperator.Or } or =>
-                "(" + string.Join(" OR ", or.Operands.Select(Visit)) + ")",
+                "(" + string.Join(" OR ", or.Operands.Select(operand => Visit(operand, nulls))) + ")",
             LogicalFilter { Operator: LogicalOperator.Not, Operands: [var operand] } =>
-                "NOT (" + Visit(operand) + ")",
+                "NOT (" + Visit(operand, answersNulls ? NullAnswer.Fails : NullAnswer.Unknown) + ")",
             ConstantFilter known => known.Value ? "1 = 1" : "1 = 0",
-            ComparisonFilter comparison => Comparison(comparison, orNull: false),
-            NegatedOrderFilter { Reversed: ComparisonFilter reversed } => Comparison(reversed, orNull: true),
-            NegatedOrderFilter { Reversed: SetComparisonFilter reversed } => Within().SetComparison(reversed, true),
-            NegatedOrderFilter { Reversed: FunctionFilter reversed } => Function(reversed, orNull: true),
-            StringFilter text => Like(text),
-            TextFilter text => Text(text),
+            ComparisonFilter comparison => Comparison(comparison, nulls),
+            NegatedOrderFilter { Reversed: ComparisonFilter reversed } => Comparison(reversed, NullAnswer.Holds),
+            NegatedOrderFilter { Reversed: SetComparisonFilter reversed } => Within().SetComparison(reversed, NullAnswer.Holds),
+            NegatedOrderFilter { Reversed: FunctionFilter reversed } => Function(reversed, NullAnswer.Holds),
+            StringFilter text => Like(text, nulls),
+            TextFilter text => Text(text, nulls),
             FunctionFilter { Function: RelationPredicates.RelatedRowExistsFunction, Arguments: [RelationPredicate relation] } exists =>
                 Exists(exists.Member, relation),
-            FunctionFilter function => Function(function, orNull: false),
-            InFilter inFilter => In(inFilter),
+            FunctionFilter function => Function(function, nulls),
+            InFilter inFilter => In(inFilter, nulls),
             CollectionFilter collection => Membership(collection),
             TupleComparisonFilter tuple => dialect.TupleComparison(
                 tuple.Members.Select(Column).ToList(), tuple.Operator, tuple.Values.Select(Bind).ToList()),
             SetFilter set => Within().Set(set),
-            SetComparisonFilter setComparison => Within().SetComparison(setComparison, false),
+            SetComparisonFilter setComparison => Within().SetComparison(setComparison, nulls),
             _ => throw new NotSupportedException($"Cannot render the filter '{node.GetType().Name}' to SQL."),
         };
 
@@ -82,7 +97,17 @@ internal static class SqlFilterRenderer
         SqlRenderContext Within() =>
             context ?? throw new NotSupportedException("A predicate over the queried set renders only inside a translated read.");
 
-        string Comparison(ComparisonFilter comparison, bool orNull)
+        // A test of one column, with what it answers where the column is null.
+        string Answered(string test, string member, NullAnswer nulls) =>
+            nulls == NullAnswer.Unknown ? test : SqlNulls.Answered(test, nulls, (Column(member), SqlNulls.CanBeNull(ColumnOf(member))));
+
+        // A comparison of two sides the store reads, with what it answers where one of them is null.
+        static string Between((string Sql, bool Nullable) left, ComparisonOperator op, (string Sql, bool Nullable) right, NullAnswer nulls) =>
+            nulls == NullAnswer.Fails
+                ? SqlNulls.CompareDecided(left.Sql, left.Nullable, op, right.Sql, right.Nullable)
+                : SqlNulls.Answered(SqlNulls.Compare(left.Sql, left.Nullable, op, right.Sql, right.Nullable), nulls, left, right);
+
+        string Comparison(ComparisonFilter comparison, NullAnswer nulls)
         {
             if (comparison.Value is ParameterMember enclosing)
             {
@@ -92,10 +117,8 @@ internal static class SqlFilterRenderer
                 var own = ColumnOf(comparison.Member);
                 var other = correlated.EnclosingColumn(enclosing);
                 SqlNulls.RequireComparable(dialect, own, comparison.Operator, other);
-                var (left, leftNullable) = (Column(comparison.Member), SqlNulls.CanBeNull(own));
-                var (right, rightNullable) = (correlated.Enclosing(enclosing), SqlNulls.CanBeNull(other));
-                var compared = SqlNulls.Compare(left, leftNullable, comparison.Operator, right, rightNullable);
-                return orNull ? SqlNulls.OrNull(compared, (left, leftNullable), (right, rightNullable)) : compared;
+                return Between((Column(comparison.Member), SqlNulls.CanBeNull(own)), comparison.Operator,
+                    (correlated.Enclosing(enclosing), SqlNulls.CanBeNull(other)), nulls);
             }
 
             var column = Column(comparison.Member);
@@ -114,16 +137,16 @@ internal static class SqlFilterRenderer
             // labels whose member satisfies it, never the labels' text (or PostgreSQL's declaration order).
             if (EnumOrder.IsOrdered(comparison.Operator) && LabelEnum(comparison.Member) is { } labelEnum)
             {
-                return In(new InFilter(comparison.Member, EnumOrder.Satisfying(labelEnum, comparison.Operator, comparison.Value)));
+                return In(new InFilter(comparison.Member, EnumOrder.Satisfying(labelEnum, comparison.Operator, comparison.Value)), nulls);
             }
 
             // C# != matches NULL rows too; SQL <> filters them out — keep the C# semantics explicit.
             return comparison.Operator == ComparisonOperator.NotEqual
                 ? $"({column} <> {Bind(Stored(comparison.Member, comparison.Value))} OR {column} IS NULL)"
-                : $"{column} {Operator(comparison.Operator)} {Bind(Stored(comparison.Member, comparison.Value))}";
+                : Answered($"{column} {Operator(comparison.Operator)} {Bind(Stored(comparison.Member, comparison.Value))}", comparison.Member, nulls);
         }
 
-        string Like(StringFilter text)
+        string Like(StringFilter text, NullAnswer nulls)
         {
             var pattern = text.Operator switch
             {
@@ -131,7 +154,7 @@ internal static class SqlFilterRenderer
                 StringOperator.EndsWith => "%" + Escaped(text.Value),
                 _ => "%" + Escaped(text.Value) + "%",
             };
-            return $"{Column(text.Member)} LIKE {Bind(pattern)} ESCAPE '!'";
+            return Answered($"{Column(text.Member)} LIKE {Bind(pattern)} ESCAPE '!'", text.Member, nulls);
         }
 
         // Wildcards in the tested value are literals to C#; escape them. '!' parses identically in every dialect
@@ -150,7 +173,7 @@ internal static class SqlFilterRenderer
         // Without regard to case: equality with both sides lower-cased by the store (one folding for both), a part of
         // the text through the dialect's case-insensitive LIKE (PostgreSQL's ILIKE). Against the member's lower- or
         // upper-cased text: the value as it is, as C# compares it.
-        string Text(TextFilter text)
+        string Text(TextFilter text, NullAnswer nulls)
         {
             if (!text.CanMatch)
             {
@@ -169,13 +192,14 @@ internal static class SqlFilterRenderer
 
             if (text.Case == TextCase.Ignore)
             {
-                return text.Match == TextMatch.Equals
+                return Answered(text.Match == TextMatch.Equals
                     ? $"LOWER({Column(text.Member)}) = LOWER({Bind(value)})"
-                    : dialect.LikeIgnoringCase(Column(text.Member), Bind(value));
+                    : dialect.LikeIgnoringCase(Column(text.Member), Bind(value)), text.Member, nulls);
             }
 
             var folded = $"{fold}({Column(text.Member)})";
-            return text.Match == TextMatch.Equals ? $"{folded} = {Bind(value)}" : $"{folded} LIKE {Bind(value)} ESCAPE '!'";
+            return Answered(text.Match == TextMatch.Equals ? $"{folded} = {Bind(value)}" : $"{folded} LIKE {Bind(value)} ESCAPE '!'",
+                text.Member, nulls);
         }
 
         // A filter across a relation: a correlated EXISTS over the related table, its rows matched to this one by the
@@ -223,7 +247,7 @@ internal static class SqlFilterRenderer
             return dialect.CollectionContains(Column(test.Member), Bind(value), test.Key);
         }
 
-        string Function(FunctionFilter function, bool orNull)
+        string Function(FunctionFilter function, NullAnswer nulls)
         {
             var column = Column(function.Member);
             var markers = function.Arguments.Select(Bind).ToList();
@@ -235,29 +259,42 @@ internal static class SqlFilterRenderer
 
             if (function.Operator is not { } op)
             {
-                return fragment;
+                return nulls == NullAnswer.Fails && CanAnswerNull(function) ? SqlNulls.Decided(fragment) : fragment;
             }
 
             return function.Value switch
             {
                 null => throw new NotSupportedException($"A comparison of '{function.Function}({function.Member})' to NULL has no defined result."),
-                ParameterMember enclosing => AgainstRow(fragment, op, enclosing, orNull),
-                _ => $"{fragment} {Operator(op)} {Bind(function.Value)}",
+                ParameterMember enclosing => AgainstRow(fragment, CanAnswerNull(function), op, enclosing, nulls),
+                // Not equal holds for a null, as it does for a member.
+                _ => SqlNulls.Answered($"{fragment} {Operator(op)} {Bind(function.Value)}",
+                    !answersNulls ? NullAnswer.Unknown : op == ComparisonOperator.NotEqual ? NullAnswer.Holds : nulls,
+                    (fragment, CanAnswerNull(function))),
             };
         }
 
+        // Whether a function may answer null: the ones the engine ships answer it for a null alone, and any other may for
+        // anything (a map's value for a key it does not hold, a translation the application registered).
+        bool CanAnswerNull(FunctionFilter function) => function.Function switch
+        {
+            nameof(string.IsNullOrEmpty) => false,
+            nameof(Db.Like) or nameof(string.Trim) or nameof(string.ToLower) or nameof(string.ToUpper)
+                or nameof(Db.Year) or nameof(Db.Month) or nameof(Db.Day) =>
+                function.Arguments.Contains(null) || SqlNulls.CanBeNull(ColumnOf(function.Member)),
+            _ => true,
+        };
+
         // What a function answers, compared with a member of an enclosing row.
-        string AgainstRow(string fragment, ComparisonOperator op, ParameterMember enclosing, bool orNull)
+        string AgainstRow(string fragment, bool nullable, ComparisonOperator op, ParameterMember enclosing, NullAnswer nulls)
         {
             var correlated = Within();
             var column = correlated.EnclosingColumn(enclosing);
             SqlNulls.RequireComparable(dialect, null, op, column);
             var right = correlated.Enclosing(enclosing);
-            var compared = $"{fragment} {Operator(op)} {right}";
-            return orNull ? SqlNulls.OrNull(compared, (fragment, true), (right, SqlNulls.CanBeNull(column))) : compared;
+            return Between((fragment, nullable), op, (right, SqlNulls.CanBeNull(column)), nulls);
         }
 
-        string In(InFilter inFilter)
+        string In(InFilter inFilter, NullAnswer nulls)
         {
             var values = inFilter.Values.Where(value => value is not null).ToList();
             var hasNull = inFilter.Values.Count != values.Count;
@@ -269,7 +306,7 @@ internal static class SqlFilterRenderer
             }
 
             var list = $"{column} IN ({string.Join(", ", values.Select(value => Bind(Stored(inFilter.Member, value))))})";
-            return hasNull ? $"({list} OR {column} IS NULL)" : list;
+            return hasNull ? $"({list} OR {column} IS NULL)" : Answered(list, inFilter.Member, nulls);
         }
 
         string Column(string member) =>
@@ -335,10 +372,12 @@ internal static class SqlFilterRenderer
     /// <param name="dialect">The dialect.</param>
     /// <param name="configuration">The mapping of the entity the filter reads.</param>
     /// <param name="filter">The filter.</param>
-    public static string RenderInlined(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter)
+    /// <param name="answersNulls">Whether a negated test says what it answers for a null (see <see cref="Render" />).</param>
+    public static string RenderInlined(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
+        bool answersNulls = true)
     {
         var values = new List<object?>();
-        var fragment = Render(dialect, configuration, filter, values);
+        var fragment = Render(dialect, configuration, filter, values, answersNulls: answersNulls);
 
         // One pass over the markers: a literal whose text holds a marker is never read as one.
         return System.Text.RegularExpressions.Regex.Replace(fragment, @"@p(\d+)\b", marker =>

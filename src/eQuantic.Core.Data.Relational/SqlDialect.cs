@@ -431,6 +431,13 @@ public abstract class SqlDialect
     /// </summary>
     public virtual bool UpsertsInOneStatement => false;
 
+    /// <summary>
+    ///     Whether an upsert's conflict filter names a partial unique index by its predicate, which the store matches with the
+    ///     index's own (PostgreSQL's <c>ON CONFLICT … WHERE</c>), rather than testing the row the upsert finds. The filter
+    ///     then has to imply the predicate the index was created with, in the form it was written in at the time.
+    /// </summary>
+    public virtual bool ConflictFilterNamesIndex => false;
+
     /// <summary>How the update of an upsert (<see cref="UpsertSql" />) refers to the existing row's columns.</summary>
     /// <param name="quotedTable">The quoted table.</param>
     public virtual string UpsertExistingRow(string quotedTable) => quotedTable;

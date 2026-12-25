@@ -275,10 +275,9 @@ public static class FilterInterpreter
             // C# lifts an ordered comparison of a nullable member, and a lifted comparison is false for null: its
             // negation holds for null, which the reversed comparison alone would not say (null <= v is not true either).
             var negated = Compare(binary, Negated(op));
-            if (EnumOrder.IsOrdered(op) && negated is SetComparisonFilter or ComparisonFilter { Value: ParameterMember }
-                    or FunctionFilter { Value: ParameterMember })
+            if (EnumOrder.IsOrdered(op) && negated is SetComparisonFilter or ComparisonFilter { Value: ParameterMember } or FunctionFilter)
             {
-                // Both sides are the store's to read, and it knows which of them can be null.
+                // The store reads or computes what is compared, and it knows which side can be null.
                 return new NegatedOrderFilter(negated);
             }
 

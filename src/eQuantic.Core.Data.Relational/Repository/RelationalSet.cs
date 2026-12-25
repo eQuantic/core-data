@@ -278,14 +278,29 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         // The conflict filter names a partial unique index's predicate, which PostgreSQL matches when it plans the
         // statement: written with its values in place, it still matches once the driver has prepared the statement and the
         // store plans it once for any value — bound as parameters, it matched nothing after a few executions.
-        var filter = conflictFilter is null
-            ? null
-            : SqlFilterRenderer.RenderInlined(_dialect, _configuration, FilterInterpreter.Interpret(conflictFilter));
+        var filter = conflictFilter is null ? null : ConflictFilter(FilterInterpreter.Interpret(conflictFilter));
 
         var sql = _dialect.UpsertSql(Table, insertColumns.Select(column => _dialect.Quote(column.Name)).ToList(), insertValues,
             target.Select(column => _dialect.Quote(column.Name)).ToList(), targetValues, filter, assignments,
             _configuration.Columns.Select(column => _dialect.Quote(column.Name)).ToList());
         return SingleAsync(sql, parameters, cancellationToken);
+    }
+
+    /// <summary>
+    ///     An upsert's conflict filter. Where it names an index by its predicate, a negated one is named in both of its forms:
+    ///     the one an index is created with, and the one it had when a negation did not answer for a null, since an index
+    ///     created then is still written in it. Together they imply either, and no row is tested by them.
+    /// </summary>
+    private string ConflictFilter(QueryFilter filter)
+    {
+        var predicate = SqlFilterRenderer.RenderInlined(_dialect, _configuration, filter);
+        if (!_dialect.ConflictFilterNamesIndex)
+        {
+            return predicate;
+        }
+
+        var former = SqlFilterRenderer.RenderInlined(_dialect, _configuration, filter, answersNulls: false);
+        return former == predicate ? predicate : $"{predicate} AND {former}";
     }
 
     private async Task<TEntity> UpsertWithLockingReadAsync(TEntity entity, IReadOnlyList<RelationalColumn> target,
