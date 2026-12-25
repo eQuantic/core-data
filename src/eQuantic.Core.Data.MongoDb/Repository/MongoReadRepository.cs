@@ -392,8 +392,8 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         if (having is not null)
         {
             // A key holding an enum's labels compares by the members' values, as C# does: an $in over the labels whose
-            // member satisfies the comparison, never the labels' text.
-            grouped = grouped.Where(EnumOrder.RewriteComparisons(having, MongoModeling.IsLabelEnum));
+            // member satisfies the comparison, never the labels' text. What is left to compare by its order asks for a value.
+            grouped = grouped.Where(MongoGroupConditions.AnswerNulls(EnumOrder.RewriteComparisons(having, MongoModeling.IsLabelEnum)));
         }
 
         return await grouped.Select(resultSelector).ToListAsync(cancellationToken).ConfigureAwait(false);

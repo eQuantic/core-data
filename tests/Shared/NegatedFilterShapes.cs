@@ -98,6 +98,7 @@ public static class NegatedFilterShapes
     private static readonly string[] Listed = ["alpha", "beta"];
     private static readonly string?[] ListedOrNull = ["alpha", null];
     private static readonly List<int?> ListedWeights = [3, 5];
+    private static readonly List<int> Weights = [3, 5];
 
     /// <summary>Every combination of the members the filters read, each parcel with up to three items.</summary>
     /// <param name="category">The partition the rows are in, where the store has one.</param>
@@ -236,6 +237,71 @@ public static class NegatedFilterShapes
     ];
 
     /// <summary>
+    ///     The shapes that read a member that may be null through <c>Value</c>, <c>HasValue</c> or a default, negated or not. C#
+    ///     throws for the <c>Value</c> of a null: a test through it reads as the same test of the member.
+    /// </summary>
+    public static IEnumerable<NegatedCase> Nullables() =>
+    [
+        .. ThroughValue(),
+        Case("member.Value > v", x => x.Weight!.Value > 5, x => x.Weight > 5),
+        Case("member.Value == v", x => x.Weight!.Value == 3, x => x.Weight == 3),
+        Case("v < member.Value", x => 5 < x.Weight!.Value, x => 5 < x.Weight),
+        Case("member.Value + v > w", x => x.Weight!.Value + 1 > 5, x => x.Weight + 1 > 5),
+        Case("member.Value > other", x => x.Weight!.Value > x.Kind, x => x.Weight > x.Kind),
+        Case("list.Contains(member.Value)", x => Weights.Contains(x.Weight!.Value), x => x.Weight is 3 or 5),
+        Case("!list.Contains(member.Value)", x => !Weights.Contains(x.Weight!.Value), x => x.Weight is not (3 or 5)),
+        Case("label.Value == v", x => x.Grade!.Value == ParcelGrade.Low, x => x.Grade == ParcelGrade.Low),
+        Case("label.Value >= v", x => x.Grade!.Value >= ParcelGrade.Mid, x => x.Grade >= ParcelGrade.Mid),
+        Case("!(label.Value >= v && b)", x => !(x.Grade!.Value >= ParcelGrade.Mid && x.Kind == 1), x => !(x.Grade >= ParcelGrade.Mid && x.Kind == 1)),
+        Case("flag.Value", x => x.Fragile!.Value, x => x.Fragile == true),
+        Case("flag.Value && b", x => x.Fragile!.Value && x.Kind == 1, x => x.Fragile == true && x.Kind == 1),
+        Case("flag.Value || b", x => x.Fragile!.Value || x.Kind == 1, x => x.Fragile == true || x.Kind == 1),
+        Case("flag.Value == false", x => x.Fragile!.Value == false, x => x.Fragile == false),
+        Case("!((bool)flag && b)", x => !((bool)x.Fragile! && x.Kind == 1), x => !(x.Fragile == true && x.Kind == 1)),
+        Case("member.HasValue", x => x.Weight.HasValue),
+        Case("!member.HasValue", x => !x.Weight.HasValue),
+        Case("member.HasValue == false", x => x.Weight.HasValue == false),
+        Case("member.HasValue && b", x => x.Weight.HasValue && x.Kind == 1),
+        Case("member.HasValue && member.Value > v", x => x.Weight.HasValue && x.Weight.Value > 5),
+        Case("!(member.HasValue && member.Value > v)", x => !(x.Weight.HasValue && x.Weight.Value > 5)),
+        Case("(member.HasValue ? member.Value : v) < w", x => (x.Weight.HasValue ? x.Weight.Value : 0) < 5),
+        Case("(member ?? v) < w", x => (x.Weight ?? 0) < 3),
+        Case("(member ?? v) != w", x => (x.Weight ?? 0) != 3),
+        Case("!((member ?? v) < w)", x => !((x.Weight ?? 0) < 3)),
+        Case("!((member ?? v) < w && b)", x => !((x.Weight ?? 0) < 3 && x.Kind == 1)),
+        Case("(member ?? v) + other > w", x => (x.Weight ?? 0) + x.Kind > 4),
+        Case("(text ?? v) == w", x => (x.Name ?? "z") == "z"),
+        Case("(text ?? other ?? v) == w", x => (x.Name ?? x.Alias ?? "z") == "z"),
+        Case("(text ?? other) == v", x => (x.Name ?? x.Alias) == "beta"),
+        Case("!((text ?? other) == v)", x => !((x.Name ?? x.Alias) == "beta")),
+        Case("(text ?? v).StartsWith(w)", x => (x.Name ?? "bee").StartsWith("b")),
+        Case("!(text ?? other).StartsWith(v)", x => !(x.Name ?? x.Alias)!.StartsWith("b"), x => !((x.Name ?? x.Alias) is { } text && text.StartsWith('b'))),
+        Case("list.Contains(text ?? v)", x => Listed.Contains(x.Name ?? "alpha")),
+        Case("!list.Contains(text ?? other)", x => !Listed.Contains(x.Name ?? x.Alias)),
+        Case("flag ?? v", x => x.Fragile ?? true),
+        Case("!(flag ?? v)", x => !(x.Fragile ?? false)),
+        Case("(flag ?? v) && b", x => (x.Fragile ?? true) && x.Kind == 1),
+        Case("!((flag ?? v) && b)", x => !((x.Fragile ?? true) && x.Kind == 1)),
+        Case("(label ?? v) == w", x => (x.Grade ?? ParcelGrade.Low) == ParcelGrade.Low),
+        Case("(label ?? v) >= w", x => (x.Grade ?? ParcelGrade.High) >= ParcelGrade.Mid),
+        Case("(label >= v ? label.Value : w) >= z", x => (x.Grade >= ParcelGrade.Mid ? x.Grade.Value : ParcelGrade.Low) >= ParcelGrade.High),
+        Case("z <= (label >= v ? z : w)", x => ParcelGrade.High <= (x.Grade >= ParcelGrade.Mid ? ParcelGrade.High : ParcelGrade.Low)),
+        Case("x.Items.Any((text ?? v) == w)", x => x.Items!.Any(i => (i.Label ?? "a") == "a")),
+        Case("x.Items.All((text ?? v) == w)", x => x.Items!.All(i => (i.Label ?? "a") == "a")),
+    ];
+
+    /// <summary>
+    ///     <c>HasValue</c> as a value of its own, compared or chosen by, apart from the others: MongoDB's driver holds a member the
+    ///     document does not have unequal to null, so it answers wrong there.
+    /// </summary>
+    public static IEnumerable<NegatedCase> ComputedPresence() =>
+    [
+        Case("member.HasValue == other.HasValue", x => x.Weight.HasValue == x.Fragile.HasValue),
+        Case("(label.HasValue ? label.Value : v) >= w", x => (x.Grade.HasValue ? x.Grade.Value : ParcelGrade.High) >= ParcelGrade.Mid),
+        Case("(label.HasValue ? label.Value : v) == w", x => (x.Grade.HasValue ? x.Grade.Value : ParcelGrade.High) == ParcelGrade.High),
+    ];
+
+    /// <summary>
     ///     The functions and the order of a text, which the relational engines translate. A function answers null for a null
     ///     where C# throws: a comparison with it reads as one with a null member does.
     /// </summary>
@@ -270,6 +336,18 @@ public static class NegatedFilterShapes
         Case("listed Name or null", x => ListedOrNull.Contains(x.Name)),
         Case("Name.StartsWith(b)", x => x.Name!.StartsWith("b"), x => x.Name is { } name && name.StartsWith('b')),
         Case("Name.ToUpper() == BETA", x => x.Name!.ToUpper() == "BETA", x => x.Name == "beta"),
+    ];
+
+    /// <summary>What a drawn predicate tests beside them on the document stores.</summary>
+    public static readonly IReadOnlyList<NegatedCase> DocumentAtoms =
+    [
+        .. Atoms,
+        Case("Weight.Value > 5", x => x.Weight!.Value > 5, x => x.Weight > 5),
+        Case("Weight.HasValue", x => x.Weight.HasValue),
+        Case("(Weight ?? 0) < 3", x => (x.Weight ?? 0) < 3),
+        Case("Fragile.Value", x => x.Fragile!.Value, x => x.Fragile == true),
+        Case("Fragile ?? true", x => x.Fragile ?? true),
+        Case("(Name ?? Alias) == beta", x => (x.Name ?? x.Alias) == "beta"),
     ];
 
     /// <summary>What a drawn predicate tests beside them on the relational engines.</summary>

@@ -16,6 +16,11 @@ namespace eQuantic.Core.Data.CosmosDb;
 ///     for two that C# answers true to over a null: a folded text's inequality with a value, and the equality of two texts
 ///     that are both null.
 ///     <para>
+///         Anywhere in a query, a map and a sort included, a member read through <c>Nullable&lt;T&gt;</c> or with a default reads
+///         the member: the SDK renders <c>x.Weight.Value</c> and <c>x.Weight.HasValue</c> as paths no document has, and Cosmos
+///         DB's <c>??</c> covers a member the document does not have, leaving a null as it is.
+///     </para>
+///     <para>
 ///         A test of what a list holds is left alone (a null list meets neither it nor its negation), and so is a call of
 ///         the SDK's own functions, which answer as the store does.
 ///     </para>
@@ -65,10 +70,21 @@ internal sealed class CosmosNulls : ExpressionVisitor
     /// <summary>A predicate of its own (an embedded list's <c>Any</c>) is a subquery, whose answer is never undefined.</summary>
     protected override Expression VisitLambda<T>(Expression<T> node) => Within(negated: false, () => base.VisitLambda(node));
 
-    protected override Expression VisitUnary(UnaryExpression node) =>
-        node.NodeType == ExpressionType.Not && node.Type == typeof(bool)
-            ? Within(negated: true, () => base.VisitUnary(node))
-            : base.VisitUnary(node);
+    protected override Expression VisitUnary(UnaryExpression node)
+    {
+        if (node.NodeType == ExpressionType.Not && node.Type == typeof(bool))
+        {
+            return Within(negated: true, () => base.VisitUnary(node));
+        }
+
+        var visited = base.VisitUnary(node);
+        return visited is UnaryExpression { NodeType: ExpressionType.Convert, Operand: { } flag } && flag.Type == typeof(bool?) && visited.Type == typeof(bool)
+            ? Flag(visited)
+            : visited;
+    }
+
+    /// <summary>The value of a flag that may be null, as a test: false for a null where that has to be said.</summary>
+    private Expression Flag(Expression value) => _negated ? Fails(value, StoredMembers.Of(value)) : value;
 
     private Expression Within(bool negated, Func<Expression> visit)
     {
@@ -87,9 +103,10 @@ internal sealed class CosmosNulls : ExpressionVisitor
     // ---------------------------------------------------------------- tests
 
     protected override Expression VisitBinary(BinaryExpression node) =>
-        base.VisitBinary(node) switch
+        base.VisitBinary(OfNullables(node)) switch
         {
-            BinaryExpression { NodeType: ExpressionType.Equal or ExpressionType.NotEqual } equality => Equality(equality),
+            BinaryExpression { NodeType: ExpressionType.Coalesce, Conversion: null } defaulted => Default(defaulted),
+            BinaryExpression { NodeType: ExpressionType.Equal or ExpressionType.NotEqual } equality => Equality(OfEnums(equality)),
             BinaryExpression
             {
                 NodeType: ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual,
@@ -112,7 +129,8 @@ internal sealed class CosmosNulls : ExpressionVisitor
         if ((IsNull(equality.Right) ? equality.Left : IsNull(equality.Left) ? equality.Right : null) is { } compared)
         {
             // The member's null test: a document without the member has nothing to compare with null.
-            return Unconverted(compared) is MemberExpression tested && tested.ReadsParameter()
+            var tested = Unconverted(compared);
+            return tested is MemberExpression or ConditionalExpression && tested.ReadsParameter()
                 ? equal ? NullOrAbsent(tested) : Expression.Not(NullOrAbsent(tested))
                 : equality;
         }
@@ -136,18 +154,86 @@ internal sealed class CosmosNulls : ExpressionVisitor
     protected override Expression VisitMember(MemberExpression node)
     {
         var visited = base.VisitMember(node);
-        if (!_negated || visited is not MemberExpression { Expression: { } nullable } member || Nullable.GetUnderlyingType(nullable.Type) is null
-            || !nullable.ReadsParameter())
+        if (visited is not MemberExpression { Expression: { } nullable } member || Nullable.GetUnderlyingType(nullable.Type) is null || !nullable.ReadsParameter())
         {
             return visited;
         }
 
-        return member.Member.Name switch
+        if (member.Member.Name == nameof(Nullable<int>.HasValue))
         {
-            nameof(Nullable<int>.HasValue) => Expression.Not(NullOrAbsent(nullable)),
-            nameof(Nullable<int>.Value) when member.Type == typeof(bool) => Fails(member, StoredMembers.Of(member)),
-            _ => member,
-        };
+            // Never undefined, so it answers the same compared with a flag, in a condition and in a map.
+            return Present(nullable);
+        }
+
+        var value = Expression.Convert(nullable, member.Type);
+        return member.Type == typeof(bool) ? Flag(value) : value;
+    }
+
+    /// <summary><c>x.Weight ?? 0</c>: the default for a null as for a member the document does not have.</summary>
+    private static Expression Default(BinaryExpression defaulted)
+    {
+        Expression As(Expression side) => side.Type == defaulted.Type ? side : Expression.Convert(side, defaulted.Type);
+        return defaulted.Left.ReadsParameter()
+            ? Expression.Condition(NullOrAbsent(Unconverted(defaulted.Left)), As(defaulted.Right), As(defaulted.Left))
+            : As(IsNull(defaulted.Left) ? defaulted.Right : defaulted.Left);
+    }
+
+    /// <summary>
+    ///     <c>x.Weight.Value &gt; 5</c> as the compiler writes <c>x.Weight &gt; 5</c>, whose translation the SDK gets right (an enum
+    ///     kept as its labels included).
+    /// </summary>
+    private static BinaryExpression OfNullables(BinaryExpression node)
+    {
+        if (node.NodeType is not (ExpressionType.Equal or ExpressionType.NotEqual or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual
+            or ExpressionType.LessThan or ExpressionType.LessThanOrEqual))
+        {
+            return node;
+        }
+
+        var (left, right) = (NullableOf(node.Left), NullableOf(node.Right));
+        if (left is null && right is null)
+        {
+            return node;
+        }
+
+        (left, right) = (left ?? Lifted(node.Left), right ?? Lifted(node.Right));
+        return left.Type == right.Type ? Expression.MakeBinary(node.NodeType, left, right, liftToNull: false, node.Method) : node;
+    }
+
+    /// <summary>The nullable whose value a side reads, under the side's own conversions, or <c>null</c>.</summary>
+    private static Expression? NullableOf(Expression side) => side switch
+    {
+        MemberExpression { Member.Name: nameof(Nullable<int>.Value), Expression: { } nullable }
+            when Nullable.GetUnderlyingType(nullable.Type) is not null && nullable.ReadsParameter() => nullable,
+        UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: { } operand } =>
+            Nullable.GetUnderlyingType(operand.Type) == side.Type && operand.ReadsParameter() ? operand
+            : side.Type.IsValueType && Nullable.GetUnderlyingType(side.Type) is null && NullableOf(operand) is { } read ? Expression.Convert(read, Lifted(side.Type))
+            : null,
+        _ => null,
+    };
+
+    private static Type Lifted(Type type) => type.IsValueType && Nullable.GetUnderlyingType(type) is null ? typeof(Nullable<>).MakeGenericType(type) : type;
+
+    private static Expression Lifted(Expression side) =>
+        Lifted(side.Type) == side.Type ? side
+        : side is ConstantExpression constant ? Expression.Constant(constant.Value, Lifted(side.Type))
+        : Expression.Convert(side, Lifted(side.Type));
+
+    /// <summary>
+    ///     An enum with a default compared with a value, as enums: the compiler compares their numbers, and the SDK gives a
+    ///     number the enum's stored form (its label) only beside a member.
+    /// </summary>
+    private static BinaryExpression OfEnums(BinaryExpression equality)
+    {
+        static ConditionalExpression? Computed(Expression side) =>
+            Unconverted(side) is ConditionalExpression computed && (Nullable.GetUnderlyingType(computed.Type) ?? computed.Type).IsEnum ? computed : null;
+
+        var computed = Computed(equality.Left) ?? Computed(equality.Right);
+        var other = computed is null || Unconverted(equality.Left) == computed ? equality.Right : equality.Left;
+        return computed is null || other.ReadsParameter() || Value(other) is not { } value
+            ? equality
+            : Expression.MakeBinary(equality.NodeType, computed,
+                Expression.Constant(Enum.ToObject(Nullable.GetUnderlyingType(computed.Type) ?? computed.Type, value), computed.Type));
     }
 
     protected override Expression VisitMethodCall(MethodCallExpression node)
@@ -255,13 +341,34 @@ internal sealed class CosmosNulls : ExpressionVisitor
             return members._found;
         }
 
-        public override Expression? Visit(Expression? node) => node switch
+        public override Expression? Visit(Expression? node)
         {
-            // What these answer for a null is theirs to say.
-            LambdaExpression or ConditionalExpression or BinaryExpression { NodeType: ExpressionType.Coalesce } => node,
-            BinaryExpression or MethodCallExpression when node.Type == typeof(bool) => node,
-            _ => base.Visit(node),
-        };
+            switch (node)
+            {
+                case ConditionalExpression choice:
+                    // x.Name ?? x.Alias is null where both are: the choice is what has no value, not a member under it.
+                    if (CanBeNull(choice))
+                    {
+                        Add(choice);
+                    }
+
+                    return node;
+                case LambdaExpression:
+                case BinaryExpression or MethodCallExpression when node.Type == typeof(bool):
+                    // What these answer for a null is theirs to say.
+                    return node;
+                default:
+                    return base.Visit(node);
+            }
+        }
+
+        private void Add(Expression stored)
+        {
+            if (_found.All(found => found.ToString() != stored.ToString()))
+            {
+                _found.Add(stored);
+            }
+        }
 
         protected override Expression VisitMember(MemberExpression node)
         {
@@ -272,34 +379,53 @@ internal sealed class CosmosNulls : ExpressionVisitor
 
             // x.SentAt.Value.Year and x.Name.Length read x.SentAt and x.Name.
             Expression stored = node;
-            while (stored is MemberExpression { Member.DeclaringType.Namespace: { } space, Expression: MemberExpression owner }
+            while (stored is MemberExpression { Member.DeclaringType.Namespace: { } space, Expression: { } read } && Unconverted(read) is MemberExpression owner
                    && (space == nameof(System) || space.StartsWith("System.", StringComparison.Ordinal)))
             {
                 stored = owner;
             }
 
             var isList = stored.Type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(stored.Type);
-            if (!isList && (whole || CanBeNull(stored)) && _found.All(found => found.ToString() != stored.ToString()))
+            if (!isList && (whole || CanBeNull(stored)))
             {
-                _found.Add(stored);
+                Add(stored);
             }
 
             return node;
         }
 
-        private static bool CanBeNull(Expression? member)
+        /// <summary>Whether a member, or a choice between values, can answer null or undefined.</summary>
+        private static bool CanBeNull(Expression expression)
         {
-            while (member is MemberExpression { Expression: var owner } access)
+            var value = Unconverted(expression);
+            if (!value.ReadsParameter())
+            {
+                return IsNull(value);
+            }
+
+            if (value is ConditionalExpression choice)
+            {
+                // A default's other side is read only where it holds a value.
+                return CanBeNull(choice.IfTrue) || CanBeNull(choice.IfFalse)
+                    && choice.Test.ToString() != NullOrAbsent(Unconverted(choice.IfFalse)).ToString();
+            }
+
+            if (value is not MemberExpression)
+            {
+                return Of(value).Count > 0;
+            }
+
+            var member = value;
+            for (; member is MemberExpression { Expression: var owner } access; member = owner is null ? null : Unconverted(owner))
             {
                 if (access.Member is not PropertyInfo property || MemberNullability.CanBeNull(property))
                 {
                     return true;
                 }
-
-                member = owner;
             }
 
-            return false;
+            // (x.To ?? x.From).City has no value where both places are null.
+            return member is ConditionalExpression && CanBeNull(member);
         }
     }
 }

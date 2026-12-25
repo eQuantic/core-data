@@ -238,10 +238,36 @@ false there: `NOT (kind = 1 AND (name = 'b' AND name IS NOT NULL))` on the relat
 (IS_DEFINED(c.name) AND NOT IS_NULL(c.name) AND c.name = "b"))` on Cosmos DB, where a member the document does not
 have reads as null. A member that cannot be null (`string Name`, `int Kind`, a required column) keeps the plain form,
 which is the one an index serves. The exception is [a list member](#contains-on-lists-and-arrays) that is null.
+The condition over a group answers a null the same way: see [HAVING semantics](aggregates.md#having-semantics).
 
 A **partial index** whose predicate negates is written in the same form. On PostgreSQL, one that an earlier version
 created keeps the form it had. An upsert still finds it by its conflict filter, but a read by that filter now returns
 rows the old index does not hold, so it is served another way until the index is created again.
+
+## A member that may be null, through `Value`, `HasValue` or a default
+
+Cosmos DB and MongoDB read these in the store, negated or not:
+
+| You write | An entity whose `Weight` is null |
+|---|---|
+| `x.Weight.Value > 5` | reads as `x.Weight > 5`, which is false for it, where C# would throw |
+| `x.Weight.HasValue`, `x.Weight.HasValue == false` | false, true |
+| `(x.Weight ?? 0) < 3` | compares the default, so it comes back |
+
+On Cosmos DB, `Value` is the member itself, the form an index serves. `HasValue` is `IS_DEFINED(c.weight) AND NOT
+IS_NULL(c.weight)`. A default is computed for each document, as `(NOT IS_DEFINED(c.weight) OR IS_NULL(c.weight)) ? 0 :
+c.weight`, since Cosmos DB's own `??` leaves a null as it is. Maps and aggregates read a member the same way. A sort takes
+`x.Weight.Value`, and refuses the other two.
+
+### A document without the member, on Cosmos DB
+
+A member added to an entity is missing from the documents written before it. Cosmos DB tells that from a null, and a filter
+that negates nothing follows it: `x.Name == null`, `x.Name != v` and a list that holds null `.Contains(x.Name)` **leave those
+documents out**, and so does the soft-delete filter (`x.DeletedAt == null`). `!(x.Name != null)` finds both kinds, as every
+negated filter does, and so does `!x.Weight.HasValue`.
+
+MongoDB reads a missing member as null, but for a `HasValue` that is computed with: its driver holds a missing member unequal
+to null in `x.Weight.HasValue == x.Fragile.HasValue` and in `x.Weight.HasValue ? x.Weight.Value : 0`. Write `x.Weight ?? 0`.
 
 ## Text without regard to case
 

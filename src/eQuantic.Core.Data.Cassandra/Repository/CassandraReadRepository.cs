@@ -532,6 +532,15 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             }
         }
 
+        // CQL averages no value to zero, where C# answers null: the values counted beside the average tell the two apart.
+        foreach (var (_, averaged) in cells.Where(cell => cell.Aggregate == GroupAggregate.Average && CanBeNull(cell.Member!)).ToList())
+        {
+            if (CellIndex(cells, GroupAggregate.Count, averaged) < 0)
+            {
+                cells.Add((GroupAggregate.Count, averaged));
+            }
+        }
+
         var select = keys.Concat(cells.Select(cell => AggregateCql(cell.Item1, cell.Item2))).ToList();
         var cql = $"SELECT {string.Join(", ", select)} FROM {_configuration.TableName}"
                   + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty)
@@ -572,6 +581,15 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             for (var ordinal = 0; ordinal < cellValues.Length; ordinal++)
             {
                 cellValues[ordinal] = row.IsNull(keys.Count + ordinal) ? null : row.GetValue<object>(keys.Count + ordinal);
+            }
+
+            for (var ordinal = 0; ordinal < cellValues.Length; ordinal++)
+            {
+                if (cells[ordinal].Aggregate == GroupAggregate.Average
+                    && CellIndex(cells, GroupAggregate.Count, cells[ordinal].Member) is >= 0 and var counted && cellValues[counted] is 0L)
+                {
+                    cellValues[ordinal] = null;
+                }
             }
 
             if (predicate is not null && !EvaluateHaving(predicate, group, cells, keyValues, cellValues, member => LabelEnumOfColumn(
@@ -642,12 +660,18 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
 
     private string AggregateCql(GroupAggregate aggregate, string? member) => aggregate switch
     {
-        GroupAggregate.Count => "COUNT(*)",
+        GroupAggregate.Count when member is null => "COUNT(*)",
+        GroupAggregate.Count => $"COUNT({ColumnNamed(member, "aggregate")})",
         GroupAggregate.Sum => $"SUM({ColumnNamed(member!, "aggregate")})",
         GroupAggregate.Min => $"MIN({ColumnNamed(member!, "aggregate")})",
         GroupAggregate.Max => $"MAX({ColumnNamed(member!, "aggregate")})",
         _ => $"AVG(CAST({ColumnNamed(member!, "aggregate")} AS double))",
     };
+
+    /// <summary>Whether a member can hold null. A column that no member declares may.</summary>
+    private bool CanBeNull(string member) =>
+        _configuration.Columns.FirstOrDefault(column => CassandraEntityConfiguration.Same(column.Member, member)) is not { ClrType: { IsValueType: true } type }
+        || Nullable.GetUnderlyingType(type) is not null;
 
     private static int CellIndex(List<(GroupAggregate Aggregate, string? Member)> cells, GroupAggregate aggregate, string? member)
     {
@@ -742,7 +766,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
 
         if (value is null)
         {
-            return false;
+            return comparison.HoldsForNull;
         }
 
         var aligned = (IComparable)ChangeValue(value, comparison.Value.GetType())!;
