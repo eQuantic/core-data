@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.8.0](https://github.com/eQuantic/core-data/compare/v7.7.2...v7.8.0) (2026-12-25)
+
+### Features
+
+* **query:** customizations run in the store on the relational engines and on Cassandra ([#55](https://github.com/eQuantic/core-data/issues/55)) ([b027d3a](https://github.com/eQuantic/core-data/commit/b027d3abe8e93244a31bde4919e1b975be9a0563)), closes [#9](https://github.com/eQuantic/core-data/issues/9)
+
 ## [7.7.2](https://github.com/eQuantic/core-data/compare/v7.7.1...v7.7.2) (2026-12-25)
 
 ### Bug Fixes
