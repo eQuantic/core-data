@@ -407,7 +407,10 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var quoted = _dialect.Quote(column.Name);
             return aggregate switch
             {
-                GroupAggregate.Sum => _dialect.Sum(quoted, column.Property.PropertyType),
+                // A sum of no value is zero in C#, and null in SQL.
+                GroupAggregate.Sum => SqlNulls.CanBeNull(column)
+                    ? $"COALESCE({_dialect.Sum(quoted, column.Property.PropertyType)}, 0)"
+                    : _dialect.Sum(quoted, column.Property.PropertyType),
                 GroupAggregate.Min => $"MIN({quoted})",
                 GroupAggregate.Max => $"MAX({quoted})",
                 _ => $"AVG(CAST({quoted} AS {_dialect.SqlType(typeof(double))}))",
@@ -425,6 +428,12 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
         string ComparisonSql(GroupComparison comparison)
         {
+            // SQL cannot decide a comparison with a null, and a HAVING reads that as false. Every negation was pushed down to
+            // its comparison, so only one a null passes has to say so.
+            string Answered(string test, string operand) => comparison.HoldsForNull && CanBeNull(comparison)
+                ? SqlNulls.OrNull(test, (operand, true))
+                : test;
+
             // A key holding an enum's labels compares by the members' values, as C# does: an ordered comparison is
             // membership in the labels whose member satisfies it, and an equality binds the member, never its number.
             if (comparison is { Aggregate: null, Value: { } compared }
@@ -434,20 +443,17 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 if (EnumOrder.IsOrdered(comparison.Operator))
                 {
                     var members = EnumOrder.Satisfying(labels, comparison.Operator, compared);
-                    if (members.Count == 0)
-                    {
-                        return _dialect.FalseLiteral;
-                    }
-
-                    return $"{key} IN ({string.Join(", ", members.Select(member =>
-                    {
-                        plan.Parameters.Add(_dialect.BindValue(member));
-                        return $"@p{plan.Parameters.Count - 1}";
-                    }))})";
+                    return Answered(members.Count == 0
+                        ? _dialect.FalseLiteral
+                        : $"{key} IN ({string.Join(", ", members.Select(member =>
+                        {
+                            plan.Parameters.Add(_dialect.BindValue(member));
+                            return $"@p{plan.Parameters.Count - 1}";
+                        }))})", key);
                 }
 
                 plan.Parameters.Add(_dialect.BindValue(compared as Enum ?? (Enum)Enum.ToObject(labels, compared)));
-                return $"{key} {ComparisonToken(comparison.Operator)} @p{plan.Parameters.Count - 1}";
+                return Answered($"{key} {ComparisonToken(comparison.Operator)} @p{plan.Parameters.Count - 1}", key);
             }
 
             var fragment = comparison.Aggregate is { } aggregate
@@ -467,8 +473,13 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             }
 
             plan.Parameters.Add(_dialect.BindValue(comparison.Value));
-            return $"{fragment} {ComparisonToken(comparison.Operator)} @p{plan.Parameters.Count - 1}";
+            return Answered($"{fragment} {ComparisonToken(comparison.Operator)} @p{plan.Parameters.Count - 1}", fragment);
         }
+
+        // A group always has a row, so only a member that can be null makes a key or an aggregate of it null. A count and a
+        // sum are numbers whatever the rows hold.
+        bool CanBeNull(GroupComparison comparison) =>
+            comparison.Aggregate is not (GroupAggregate.Count or GroupAggregate.Sum) && SqlNulls.CanBeNull(_configuration.ColumnFor(comparison.Member!)!);
 
         static string ComparisonToken(ComparisonOperator op) => op switch
         {

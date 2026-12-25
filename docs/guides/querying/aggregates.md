@@ -105,6 +105,28 @@ on MongoDB, and is refused on the relational engines and Cassandra, which would 
 
 `having` receives the same `IGrouping` shape and may reference the projected aggregates or others —
 aggregates the projection didn't select are still computed server-side where the store allows.
+
+A condition keeps the groups C# keeps, on every store that groups. A minimum, a maximum or an average is null when the
+member is null in every row of the group, and so is the key of the rows that have none:
+
+| You write | A group whose `Weight` is null in every row |
+|---|---|
+| `g.Max(p => p.Weight) > 3`, `<= 3`, `== 3` | is left out: a comparison with a null is false |
+| `!(g.Max(p => p.Weight) > 3)` | comes back |
+| `g.Max(p => p.Weight) != 3` | comes back |
+| `!(g.Max(p => p.Weight) == 3 && g.Count() > 0)` | comes back |
+| `g.Max(p => p.Weight) == null` | comes back |
+| `g.Sum(p => p.Weight) == 0` | comes back: **a sum of no value is zero**, as in C#, and never null |
+
+`g.Key != "a"` and `!(g.Key == "a")` keep the group whose key is null the same way. What a group projects follows the
+same rule: its sum is zero and its average null when no row holds a value. Ask `g.Max(p => p.Weight) == null` to tell a
+group without a value from one that adds up to zero.
+
+SQL cannot decide a comparison with a null, so the relational engines are told: `(MAX(weight) <= 3 OR MAX(weight) IS NULL)`
+for `!(g.Max(p => p.Weight) > 3)`, and `COALESCE(SUM(weight), 0)` for the sum. MongoDB, which orders null below every
+value, is asked for a value before a `<`. Cassandra averages no value to zero, so `COUNT(weight)` is selected beside the
+average. A count, and an aggregate or a key over a member that cannot be null, keeps the plain form.
+
 `Sorting does not apply to a grouped read` (every provider says so consistently): order the grouped
 result in memory — it is already small.
 

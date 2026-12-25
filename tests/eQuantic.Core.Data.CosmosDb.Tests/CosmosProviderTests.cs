@@ -111,6 +111,10 @@ public sealed class CosmosProviderTests : CosmosIntegrationTest
             Throws.TypeOf<NotSupportedException>().With.Message.Contains("client-side"),
             "the honest rejection points at the client-side and native-provider paths");
 
+        // Nor with a condition over what may be null, which no other answer replaces.
+        Assert.That(async () => await grouped.GroupByAsync(x => x.Category, g => new { g.Key }, g => !(g.Max(x => (decimal?)x.Price) > 3) && g.Key != null, InPartition),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contains("client-side"));
+
         // The uniform shape contract still runs first: an unsupported projection is rejected the same way everywhere.
         Assert.That(async () => await grouped.GroupByAsync(x => x.Category, g => new { Doubled = g.Count() * 2 }),
             Throws.TypeOf<NotSupportedException>().With.Message.Contains("Supported shapes"));

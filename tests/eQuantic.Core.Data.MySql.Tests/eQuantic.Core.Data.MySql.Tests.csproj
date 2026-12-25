@@ -38,6 +38,8 @@
         <Compile Include="../Shared/NegatedFilterContract.cs" Link="Shared/NegatedFilterContract.cs" />
         <Compile Include="../Shared/NegatedFilterShapes.cs" Link="Shared/NegatedFilterShapes.cs" />
         <Compile Include="../Shared/IncludeFilterSuite.cs" Link="Shared/IncludeFilterSuite.cs" />
+        <Compile Include="../Shared/GroupConditionContract.cs" Link="Shared/GroupConditionContract.cs" />
+        <Compile Include="../Shared/GroupConditionShapes.cs" Link="Shared/GroupConditionShapes.cs" />
     </ItemGroup>
 
 </Project>
