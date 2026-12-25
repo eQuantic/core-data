@@ -33,6 +33,8 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
             ["name"] = row.Name,
             ["weight"] = row.Weight,
             ["grade"] = row.Grade?.ToString(),
+            ["fragile"] = row.Fragile,
+            ["alias"] = row.Alias,
             ["kind"] = row.Kind,
             ["code"] = row.Code,
             ["marked"] = false,
@@ -71,7 +73,7 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
     }
 
     /// <summary>Every shape Cosmos DB takes.</summary>
-    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation()];
+    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql()];
 
     [Test]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] NegatedCase negated, [Values] bool absent)
@@ -130,6 +132,22 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
         var left = await Parcels.GetFilteredAsync(x => x.Category == partition);
         Assert.That(NegatedFilterShapes.Difference($"what {negated.Text} left", left.Select(row => row.Id),
             NegatedFilterShapes.Rows(partition).Where(row => !negated.InMemory(row))), Is.Null);
+    }
+
+    /// <remarks>
+    ///     The rows without a value alone: the SDK reads <c>x.Weight.Value</c> as a path no document has, so a test through it
+    ///     decides nothing for the others, negated or not.
+    /// </remarks>
+    [Test]
+    public async Task A_member_read_through_Value_keeps_the_rows_without_one(
+        [ValueSource(typeof(NegatedFilterShapes), nameof(NegatedFilterShapes.ThroughValue))] NegatedCase negated, [Values] bool absent)
+    {
+        var partition = await ReadingAsync(absent);
+
+        var found = await Parcels.GetFilteredAsync(negated.Filter, new QueryOptions<Parcel>().Where(x => x.Category == partition));
+
+        var ids = found.Select(row => row.Id).ToHashSet();
+        Assert.That(NegatedFilterShapes.Rows(partition).Where(row => row.Weight is null && row.Fragile is null && !ids.Contains(row.Id)), Is.Empty);
     }
 
     [Test]

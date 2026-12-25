@@ -32,7 +32,8 @@ public sealed class MongoNegatedFilterTests : MongoIntegrationTest
         await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
         if (absent)
         {
-            await RemoveNullsAsync(database.Database.GetCollection<BsonDocument>(nameof(Parcel)), nameof(Parcel.Name), nameof(Parcel.Weight), nameof(Parcel.Grade));
+            await RemoveNullsAsync(database.Database.GetCollection<BsonDocument>(nameof(Parcel)), nameof(Parcel.Name), nameof(Parcel.Weight), nameof(Parcel.Grade),
+                nameof(Parcel.Fragile), nameof(Parcel.Alias));
             await RemoveNullsAsync(database.Database.GetCollection<BsonDocument>(nameof(ParcelItem)), nameof(ParcelItem.Label));
         }
 
@@ -56,7 +57,7 @@ public sealed class MongoNegatedFilterTests : MongoIntegrationTest
         scope.ServiceProvider.GetRequiredService<IAsyncRepository<Parcel, string>>();
 
     /// <summary>Every shape MongoDB takes.</summary>
-    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation()];
+    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql(), .. NegatedFilterShapes.ThroughValue()];
 
     [Test]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] NegatedCase negated, [Values] bool absent)

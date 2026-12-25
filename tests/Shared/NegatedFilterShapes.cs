@@ -21,6 +21,12 @@ public sealed class Parcel : IEntity<string>
 
     public ParcelGrade? Grade { get; set; }
 
+    public bool? Fragile { get; set; }
+
+    /// <summary>A second text, for a comparison between two members that may be null.</summary>
+    [Modeling.Facet(Length = 40)]
+    public string? Alias { get; set; }
+
     /// <summary>Never null.</summary>
     public int Kind { get; set; }
 
@@ -105,6 +111,8 @@ public static class NegatedFilterShapes
             row.Id = $"{category}p{index:D3}";
             row.Category = category;
             row.Code = index % 3 == 0 ? "x-1" : "y-2";
+            row.Fragile = (index % 5) switch { 0 or 1 => null, 2 or 3 => true, _ => false };
+            row.Alias = (index % 4) switch { 0 => null, 1 => row.Name, 2 => "beta", _ => "BRAVO" };
             row.Items = Enumerable.Range(0, index % 4).Select(item => new ParcelItem
             {
                 Id = $"{category}i{index:D3}-{item}",
@@ -175,6 +183,8 @@ public static class NegatedFilterShapes
         Case("!(member > v || b)", x => !(x.Weight > 5 || x.Kind == 1)),
         Case("!(member of labels >= v)", x => !(x.Grade >= ParcelGrade.Mid)),
         Case("!(member of labels >= v && b)", x => !(x.Grade >= ParcelGrade.Mid && x.Kind == 1)),
+        Case("!(member == true)", x => !(x.Fragile == true)),
+        Case("!(member == true && b)", x => !(x.Fragile == true && x.Kind == 1)),
         Case("over members that are never null", x => !(x.Kind == 1 && x.Code == "x-1") && !x.Code.StartsWith("z")),
     ];
 
@@ -185,6 +195,24 @@ public static class NegatedFilterShapes
         Case("!x.Items.All(a && b)", x => !x.Items!.All(i => i.Count == 1 && i.Label == "a")),
         Case("x.Items.Any(!(a && b))", x => x.Items!.Any(i => !(i.Count == 1 && i.Label == "a"))),
         Case("x.Items.Any(!list.Contains(member))", x => x.Items!.Any(i => !Listed.Contains(i.Label))),
+    ];
+
+    /// <summary>The shapes the relational engines refuse without the client-side opt-in: two members of a row, and <c>HasValue</c>.</summary>
+    public static IEnumerable<NegatedCase> OutsideSql() =>
+    [
+        Case("!(member.HasValue && b)", x => !(x.Weight.HasValue && x.Kind == 1)),
+        Case("!(a == other)", x => !(x.Name == x.Alias)),
+        Case("!(a == other && b)", x => !(x.Name == x.Alias && x.Kind == 1)),
+        Case("!(a != other && b)", x => !(x.Name != x.Alias && x.Kind == 1)),
+        Case("!(a == other, never null, && b)", x => !(x.Name == x.Code && x.Kind == 1)),
+        Case("!(a equals other ignoring case && b)", x => !(string.Equals(x.Name, x.Alias, StringComparison.OrdinalIgnoreCase) && x.Kind == 1)),
+    ];
+
+    /// <summary>The shapes that read a member through <c>Value</c>, where C# throws for a null and a document store fails the test.</summary>
+    public static IEnumerable<NegatedCase> ThroughValue() =>
+    [
+        Case("!(member.Value > v && b)", x => !(x.Weight!.Value > 5 && x.Kind == 1), x => !(x.Weight > 5 && x.Kind == 1)),
+        Case("!(flag.Value && b)", x => !(x.Fragile!.Value && x.Kind == 1), x => !(x.Fragile == true && x.Kind == 1)),
     ];
 
     /// <summary>
