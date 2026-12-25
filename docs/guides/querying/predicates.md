@@ -209,7 +209,10 @@ c.weight`, since Cosmos DB's own `??` leaves a null as it is. Maps and aggregate
 A member added to an entity is missing from the documents written before it. Cosmos DB tells that from a null, and a filter
 that negates nothing follows it: `x.Name == null`, `x.Name != v` and a list that holds null `.Contains(x.Name)` **leave those
 documents out**, and so does the soft-delete filter (`x.DeletedAt == null`). `!(x.Name != null)` finds both kinds, as every
-negated filter does, and so does `!x.Weight.HasValue`. MongoDB reads a missing member as null.
+negated filter does, and so does `!x.Weight.HasValue`.
+
+MongoDB reads a missing member as null, but for a `HasValue` that is computed with: its driver holds a missing member unequal
+to null in `x.Weight.HasValue == x.Fragile.HasValue` and in `x.Weight.HasValue ? x.Weight.Value : 0`. Write `x.Weight ?? 0`.
 
 ## Text without regard to case
 
