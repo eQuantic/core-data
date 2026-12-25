@@ -93,6 +93,20 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
     }
 
     [Test]
+    public async Task A_filtered_include_that_computes_loads_the_related_rows_CSharp_answers([Values] bool absent)
+    {
+        using var scope = await ReadingAsync(absent);
+        Expression<Func<Leg, bool>> far = leg => leg.Distance * 2 > 3 || !(leg.CarrierId!.Length + leg.Distance > 1);
+
+        var rows = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(x => x.Legs, legs => legs.Where(far)));
+
+        // C# throws over a leg without a carrier, whose computed length is a null: neither above one nor below it.
+        var expected = ComputedFilterShapes.Legs().Where(leg => leg.Distance * 2 > 3 || !(leg.CarrierId?.Length + leg.Distance > 1)).Select(leg => leg.Id).ToList();
+        Assert.That(expected, Is.Not.Empty.And.Count.LessThan(ComputedFilterShapes.Legs().Count), "a condition that no leg, or every leg, meets proves nothing");
+        Assert.That(rows.SelectMany(row => row.Legs ?? []).Select(leg => leg.Id), Is.EquivalentTo(expected));
+    }
+
+    [Test]
     public async Task A_related_document_beside_the_entity_s_own_members_is_refused()
     {
         using var scope = await ReadingAsync(absent: false);

@@ -1,7 +1,7 @@
 # Relations and text in filters
 
-A filter can test what an entity is related to, and match text without regard to case — with the
-same C# expression on every store, each through its own mechanism.
+A filter can compute with the row, test what an entity is related to, and match text without regard to
+case — with the same C# expression on every store, each through its own mechanism.
 
 ```csharp
 // The items that mention a user, the mention not deleted:
@@ -49,12 +49,60 @@ await items.DeleteManyAsync(x => title == null || x.Title == title);
 Check the value before a set-based write whose filter is optional. Cassandra alone refuses such a write,
 since its filter has to name a partition.
 
-## Casts between numbers
+## Filters that compute
 
-A cast that drops a fraction is not the member: `x => (int)x.Total == 10` accepts 10.90. No relational engine nor
-Cassandra is told to make it, so the filter needs `.AllowClientEvaluation()`, and the rest of the predicate still runs
-in the store. Say the bounds instead and all of it does: `x => x.Total >= 10 && x.Total < 11`. A cast that drops
-nothing (`(double)x.Total > 10`, `(long)x.Quantity > 10`) reads the column.
+A filter may compute with the row, on either side of a comparison and anywhere under `&&`, `||` and `!`. The database
+computes it, and answers the rows C# would:
+
+```csharp
+x => x.ShippedAt > x.PlacedAt                       // two members
+x => x.Total * x.Quantity > 100                     // arithmetic
+x => (x.Discount ?? 0) > 5                          // a default
+x => x.ShippedAt.HasValue && x.Name.Length > 3      // what a value holds
+x => x.PlacedAt.Year == 2026                        // a part of a date
+x => (int)x.Total == 10                             // a cast that drops the fraction: 10.90 passes
+x => x.Legs.Any(leg => leg.Distance > x.Quantity)   // a related row beside the row's own members
+```
+
+| | What a filter may compute |
+|---|---|
+| Members and numbers | one member against another; `+ - * / %` between members and values (`/` between whole numbers drops the fraction, as in C#); a cast; `Math.Abs`, `Round` (to digits, and `AwayFromZero`), `Floor`, `Ceiling`, `Truncate`, `Min`, `Max`, `Sign`, `Sqrt`, `Pow` |
+| Nulls and choices | `??`, `GetValueOrDefault()`, `HasValue`, `Value`, `condition ? a : b` |
+| Texts | `Length`, `+` with a text or a whole number, `Substring`, `Replace`, `Trim`, `TrimStart`, `TrimEnd`, `ToLower`, `ToUpper`, `string.IsNullOrEmpty`, `string.IsNullOrWhiteSpace`; `Contains`, `StartsWith` and `EndsWith` of another member or of a computed text |
+| Dates | `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `DayOfYear`, `DayOfWeek`, `Date`; `AddYears`, `AddMonths`, `AddDays`, `AddHours`, `AddMinutes`, `AddSeconds` by a value or by a member; `Db.Year`, `Db.Month`, `Db.Day` |
+
+| Store | Where it runs |
+|---|---|
+| PostgreSQL, SQL Server, MySQL, MariaDB | in the statement's `WHERE`: reads, counts, aggregates, set-based writes, global filters, filtered includes |
+| MongoDB | in the `$match`, as an `$expr`: the same operations. A related document is tested against values only |
+| Cosmos DB | what the SDK translates. It has no form for the parts of a date, for moving one, or for `Math.Min` and `Math.Max`, and it does not always answer as C# over a null |
+| Cassandra | CQL computes nothing in a `WHERE`: behind `.AllowClientEvaluation()`, with the same answers. A write by such a filter is refused before it writes. A date against a value is the exception (below) |
+
+**A null** computes to a null, and a comparison answers for it what C# answers for a nullable operand: `x.Discount * 2 > 5`
+is false for a null `Discount`, and its negation true. Where C# would throw over a null (`x.Name.Length`,
+`x.ShippedAt.Value.Year`), the value is null too. Text added to a null is the text.
+
+**The same answer on every store.** A database's own function often means something else, so each is written for C#'s
+meaning: a half rounds to the even neighbour, `Trim()` takes off every white space C# knows and not spaces alone, a
+trailing space counts in `Length`, a day added is 24 hours across a change to summer time. The parts of a date are read
+in **UTC**, whatever the session's time zone.
+
+**Two texts** compare under the comparison their columns declare. When two columns declare different ones, the stricter
+is used.
+
+**What an index serves.** A computed value has no index of its own, so the store computes it for every row the rest of
+the filter leaves: keep a selective clause beside it. A date against a value is written as a range of the member itself,
+which its index serves, and which Cassandra runs too:
+
+| You write | The store receives |
+|---|---|
+| `x.PlacedAt.Year == 2026` | `placed_at >= '2026-01-01' AND placed_at < '2027-01-01'` |
+| `x.PlacedAt.Date == day` | `placed_at >= day AND placed_at < day + 1` |
+| `x.PlacedAt.AddDays(10) > since` | `placed_at > since - 10 days`, computed beforehand |
+
+**What no store computes** is refused by name, and runs behind `.AllowClientEvaluation()`: a method of your own that the
+dialect has no `Functions.Map(…)` for, `Normalize()`, a decimal or a date turned into a text, whose form depends on the
+culture. PostgreSQL and SQL Server have no remainder of a `double`, and refuse it too.
 
 ## Filters across relations
 
@@ -153,9 +201,11 @@ explain runs nothing).
   before the write; the `UPDATE`/`DELETE` then runs by those keys, the filter's other conjuncts still
   applied. PostgreSQL and SQL Server keep the single statement.
 
-A relation test compares the related rows with **values**: one that also reads the entity's own
-members (`x.Items.Any(i => i.OwnerId == x.Id)`) is refused with the reason, and so is a collection
-navigation used otherwise than through `Any`/`All` (`x.Items.Count > 0`).
+A relation test may read the entity's own members beside the related row's
+(`x.Items.Any(i => i.OwnerId == x.CreatedBy)`) on the **relational** engines, where both rows are in the
+statement. The other stores read the related rows first, before any row of the entity is known, so they
+compare them with **values** and refuse that test with the reason. A collection navigation used otherwise
+than through `Any`/`All` (`x.Items.Count > 0`) is refused on every store.
 
 The condition is **written inline**: `x.Items.Any(i => i.Done)`. A condition held in a delegate — a
 `Func<Item, bool>` variable, a compiled expression (`expr.Compile()`), a method group — has no body the

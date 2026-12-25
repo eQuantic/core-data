@@ -24,15 +24,15 @@ public static class Db
         value is not null && Regex.IsMatch(value,
             "^" + Regex.Escape(pattern).Replace("%", ".*").Replace("_", ".") + "$", RegexOptions.Singleline);
 
-    /// <summary>The year component of the value.</summary>
+    /// <summary>The year component of the value, which a store reads in UTC whatever its session's time zone.</summary>
     /// <param name="value">The member value.</param>
     public static int Year(DateTime value) => value.Year;
 
-    /// <summary>The month component of the value.</summary>
+    /// <summary>The month component of the value, which a store reads in UTC whatever its session's time zone.</summary>
     /// <param name="value">The member value.</param>
     public static int Month(DateTime value) => value.Month;
 
-    /// <summary>The day component of the value.</summary>
+    /// <summary>The day component of the value, which a store reads in UTC whatever its session's time zone.</summary>
     /// <param name="value">The member value.</param>
     public static int Day(DateTime value) => value.Day;
 }

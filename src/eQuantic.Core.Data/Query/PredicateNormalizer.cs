@@ -43,11 +43,12 @@ public static class PredicateNormalizer
         expression is MethodCallExpression call && call.Method.DeclaringType?.Assembly == driver.Assembly;
 
     /// <summary>
-    ///     Compiles a residual conjunct (one the store could not express) for client-side evaluation, with the member texts it
-    ///     tests read as the stores read them: a member that is null fails a text test (<c>x.Name.Equals(v, comparison)</c>,
-    ///     <c>StartsWith</c>, <c>EndsWith</c>, <c>Contains</c>) and stays null when folded (<c>x.Name.ToLower()</c>), instead of
-    ///     throwing. So <c>x.Name.ToLower() != v</c> keeps the rows whose member is null on a store that evaluates it in memory,
-    ///     as <c>x.Name != v</c> does and as the stores that push it down do. An ordered comparison of an enum with a member
+    ///     Compiles a residual conjunct (one the store could not express) for client-side evaluation, with the nulls it meets
+    ///     read as the stores read them: a member that is null fails a text test (<c>x.Name.Equals(v, comparison)</c>,
+    ///     <c>StartsWith</c>, <c>EndsWith</c>, <c>Contains</c>), and what is computed from it is null (<c>x.Name.ToLower()</c>,
+    ///     <c>x.Name.Length</c>, <c>x.ShippedAt.Value.Year</c>), instead of throwing. So <c>x.Name.ToLower() != v</c> keeps the
+    ///     rows whose member is null on a store that evaluates it in memory, as <c>x.Name != v</c> does and as the stores that
+    ///     push it down do. An ordered comparison of an enum with a member
     ///     marked <c>[UnknownLabel]</c> compares by the members that satisfy it (<see cref="EnumOrder.RewriteComparisons" />):
     ///     that member stands for a label this version does not declare, which has no rank, so no ordered comparison matches it
     ///     in memory either, and a comparison with it is refused.
@@ -58,49 +59,14 @@ public static class PredicateNormalizer
         ((Expression<Func<T, bool>>)NullSafe(predicate)).Compile();
 
     /// <summary>
-    ///     The expression with what <see cref="CompileResidual{T}" /> says of the texts and the enums it tests, for a predicate
+    ///     The expression with what <see cref="CompileResidual{T}" /> says of the nulls and the enums it tests, for a predicate
     ///     that runs inside a query over rows in memory.
     /// </summary>
     /// <param name="expression">An expression to run in memory.</param>
     internal static Expression NullSafe(Expression expression) =>
-        new NullSafeText().Visit(EnumOrder.RewriteComparisons(expression, HasUnknownLabel));
+        NullPropagation.Apply(EnumOrder.RewriteComparisons(expression, HasUnknownLabel));
 
     private static bool HasUnknownLabel(Type enumType) => Modeling.EnumLabels.Unknown(enumType) is not null;
-
-    private sealed class NullSafeText : ExpressionVisitor
-    {
-        protected override Expression VisitMethodCall(MethodCallExpression node)
-        {
-            var visited = (MethodCallExpression)base.VisitMethodCall(node);
-            if (visited.Method.DeclaringType != typeof(string) || visited.Object is not { } receiver || !ReadsMember(receiver))
-            {
-                return visited;
-            }
-
-            var isNull = Expression.Equal(receiver, Expression.Constant(null, typeof(string)));
-            return visited.Method.Name switch
-            {
-                nameof(string.ToLower) or nameof(string.ToLowerInvariant) or nameof(string.ToUpper) or nameof(string.ToUpperInvariant)
-                    when visited.Type == typeof(string) => Expression.Condition(isNull, Expression.Constant(null, typeof(string)), visited),
-                nameof(string.Equals) or nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
-                    when visited.Type == typeof(bool) => Expression.AndAlso(Expression.Not(isNull), visited),
-                _ => visited,
-            };
-        }
-
-        /// <summary>Whether the receiver is a member read off a parameter (or a text folded from one), which a row may hold null.</summary>
-        private static bool ReadsMember(Expression receiver) =>
-            receiver is MemberExpression { Expression: not null } member && Rooted(member.Expression)
-            || receiver is ConditionalExpression { IfFalse: MethodCallExpression folded } && folded.Object is { } inner && ReadsMember(inner);
-
-        private static bool Rooted(Expression expression) => expression switch
-        {
-            ParameterExpression => true,
-            MemberExpression { Expression: { } inner } => Rooted(inner),
-            UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } conversion => Rooted(conversion.Operand),
-            _ => false,
-        };
-    }
 
     /// <summary>Settles each predicate of an expression (a lambda that answers a <c>bool</c>); the rest stays as it is.</summary>
     private sealed class Predicates(Func<Expression, bool>? keep) : ExpressionVisitor

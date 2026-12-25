@@ -120,6 +120,20 @@ public abstract class ComputedFilterContract
     }
 
     [Test]
+    public async Task A_filtered_include_that_computes_loads_the_related_rows_CSharp_answers()
+    {
+        using var scope = await ReadingAsync();
+        Expression<Func<Leg, bool>> far = leg => leg.Distance * 2 > 3 || !(leg.CarrierId!.Length + leg.Distance > 1);
+
+        var rows = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(x => x.Legs, legs => legs.Where(far)));
+
+        // C# throws over a leg without a carrier, whose computed length is a null: neither above one nor below it.
+        var expected = ComputedFilterShapes.Legs().Where(leg => leg.Distance * 2 > 3 || !(leg.CarrierId?.Length + leg.Distance > 1)).Select(leg => leg.Id).ToList();
+        Assert.That(expected, Is.Not.Empty.And.Count.LessThan(ComputedFilterShapes.Legs().Count), "a condition that no leg, or every leg, meets proves nothing");
+        Assert.That(rows.SelectMany(row => row.Legs ?? []).Select(leg => leg.Id), Is.EquivalentTo(expected));
+    }
+
+    [Test]
     public async Task What_no_store_computes_is_refused_by_name_and_runs_behind_the_opt_in()
     {
         using var scope = await ReadingAsync();
@@ -131,6 +145,13 @@ public abstract class ComputedFilterContract
 
         var found = await Shipments(scope).GetFilteredAsync(filter, new QueryOptions<Shipment>().AllowClientEvaluation());
         Assert.That(ComputedFilterShapes.Difference("the opt-in", found.Select(row => row.Id), InMemory().Where(filter.Compile())), Is.Null);
+
+        var overNulls = await Shipments(scope).GetFilteredAsync(x => x.Name!.Normalize().Length != 2, new QueryOptions<Shipment>().AllowClientEvaluation());
+        Assert.That(ComputedFilterShapes.Difference("the opt-in over nulls", overNulls.Select(row => row.Id), InMemory().Where(x => x.Name?.Normalize().Length != 2)), Is.Null);
+
+        var across = Assert.CatchAsync<NotSupportedException>(() => Shipments(scope).GetFilteredAsync(x => x.Carrier!.Name!.Normalize() == "o1",
+            new QueryOptions<Shipment>().AllowClientEvaluation()), "a relation is not in memory to be tested there");
+        Assert.That(across!.Message, Does.Contain("Normalize"));
     }
 
     // ---------------------------------------------------------------- aggregates

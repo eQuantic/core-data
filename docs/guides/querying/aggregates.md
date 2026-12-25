@@ -20,13 +20,12 @@ double mean   = await aggregates.AverageAsync(p => p.Quantity, inCategory);
   to fetching the matching rows and aggregating client-side — behind the same
   [gates](pushdown.md) as any read, never silently.
 
-A computed selector (`p => p.Price * p.Quantity`) is computed by the database on the relational engines
-when it is arithmetic (`+`, `-`, `*`, and `/` where C# does not truncate) over mapped numbers and
-constants, in the type C# computes it in: `(long)p.Quantity` sums past what an `int` holds, and
-`(decimal)p.Quantity / p.Packs` keeps its fraction. A cast to a number that holds the member (`(double)p.Price`)
-runs there too. A selector SQL cannot compute (a method of your own, or a
-cast that drops something, like `(int)p.Price`), and any computed selector on Cassandra, needs every row, so
-it throws unless the read says `.AllowClientEvaluation()`. MongoDB and Cosmos DB compute it over a narrowed
+A computed selector (`p => p.Price * p.Quantity`) is computed by the database on the relational engines, with
+[everything a filter may compute](predicates.md#filters-that-compute): arithmetic, `??` and `?:`, `Math`, the parts of
+a date, a cast that drops the fraction (`(int)p.Price`). It is computed in the type C# computes it in:
+`(long)p.Quantity` sums past what an `int` holds, `p.Quantity / p.Packs` drops its fraction and
+`(decimal)p.Quantity / p.Packs` keeps it. A selector SQL cannot compute (a method of your own), and any computed
+selector on Cassandra, needs every row, so it throws unless the read says `.AllowClientEvaluation()`. MongoDB and Cosmos DB compute it over a narrowed
 fetch. A selector computed in memory reads no relation unless the read includes it.
 
 A null has nothing to add: the database skips it, `(long)p.Bonus!` included, where C# would throw. Floats are added

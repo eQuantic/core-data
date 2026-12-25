@@ -54,7 +54,9 @@ public sealed class PostgreSqlTestServer
     }
 
     /// <summary>Creates a fresh, isolated database with the test model registered.</summary>
-    public static async Task<PostgreSqlTestDatabase> NewDatabaseAsync(Action<IServiceCollection>? configure = null)
+    /// <param name="configure">Registers what the test adds.</param>
+    /// <param name="timeZone">The time zone of its sessions, or the server's.</param>
+    public static async Task<PostgreSqlTestDatabase> NewDatabaseAsync(Action<IServiceCollection>? configure = null, string? timeZone = null)
     {
         var name = "db_" + Guid.NewGuid().ToString("N");
         await using (var connection = new NpgsqlConnection(AdminConnectionString))
@@ -66,6 +68,11 @@ public sealed class PostgreSqlTestServer
         }
 
         var builder = new NpgsqlConnectionStringBuilder(AdminConnectionString) { Database = name };
+        if (timeZone is not null)
+        {
+            builder.Timezone = timeZone;
+        }
+
         return new PostgreSqlTestDatabase(builder.ConnectionString, configure);
     }
 }
