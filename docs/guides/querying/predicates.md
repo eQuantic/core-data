@@ -201,7 +201,8 @@ Cosmos DB and MongoDB read these in the store, negated or not:
 
 On Cosmos DB, `Value` is the member itself, the form an index serves. `HasValue` is `IS_DEFINED(c.weight) AND NOT
 IS_NULL(c.weight)`. A default is computed for each document, as `(NOT IS_DEFINED(c.weight) OR IS_NULL(c.weight)) ? 0 :
-c.weight`, since Cosmos DB's own `??` leaves a null as it is. Maps, sorts and aggregates read a member the same way.
+c.weight`, since Cosmos DB's own `??` leaves a null as it is. Maps and aggregates read a member the same way. A sort takes
+`x.Weight.Value`, and refuses the other two.
 
 ### A document without the member, on Cosmos DB
 

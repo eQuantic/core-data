@@ -415,7 +415,8 @@ internal sealed class CosmosNulls : ExpressionVisitor
                 return Of(value).Count > 0;
             }
 
-            for (var member = value; member is MemberExpression { Expression: var owner } access; member = owner is null ? null : Unconverted(owner))
+            var member = value;
+            for (; member is MemberExpression { Expression: var owner } access; member = owner is null ? null : Unconverted(owner))
             {
                 if (access.Member is not PropertyInfo property || MemberNullability.CanBeNull(property))
                 {
@@ -423,7 +424,8 @@ internal sealed class CosmosNulls : ExpressionVisitor
                 }
             }
 
-            return false;
+            // (x.To ?? x.From).City has no value where both places are null.
+            return member is ConditionalExpression && CanBeNull(member);
         }
     }
 }

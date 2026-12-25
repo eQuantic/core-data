@@ -184,6 +184,16 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
         Assert.That(labels.Select(x => x.Grade), Is.EqualTo(rows.OrderBy(x => x.Grade).Select(x => x.Grade)));
     }
 
+    /// <remarks>Cosmos DB orders by property paths alone, so what is computed is refused, not ordered some other way.</remarks>
+    [Test]
+    public void A_sort_by_HasValue_or_a_default_is_refused()
+    {
+        QueryOptions<Parcel> All() => new QueryOptions<Parcel>().Where(x => x.Category == Partition);
+
+        Assert.CatchAsync(() => Parcels.GetAllAsync(All().OrderBy(x => x.Weight.HasValue)));
+        Assert.CatchAsync(async () => await Parcels.GetAllAsync(All().OrderBy(x => x.Weight ?? 0)));
+    }
+
     [Test]
     public async Task An_aggregate_reads_a_member_through_Value_and_a_default([Values] bool absent)
     {
@@ -221,6 +231,31 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
         Assert.That(await Ids(x => (x.DeletedAt ?? late) > early), Is.EquivalentTo(new[] { "m0", "m2" }));
     }
 
+    /// <remarks>The city is never null, and the choice of the place it is read from can be.</remarks>
+    [Test]
+    public async Task A_member_of_an_object_with_a_default_is_negated_as_LINQ_to_Objects_does([Values] bool absent)
+    {
+        Place? In(string? city) => city is null ? null : new Place { City = city };
+        var rows = (from to in new[] { null, "Lisbon", "Porto" } from @from in new[] { null, "Lisbon", "Porto" } select (To: In(to), From: In(@from)))
+            .Select((places, index) => new Delivery { Id = $"d{index}", Category = Partition, To = places.To, From = places.From }).ToList();
+        await WriteAsync("rel_mentions", Partition, absent, rows.Select(row => new Dictionary<string, object?>
+        {
+            ["id"] = row.Id, ["category"] = row.Category, ["to"] = Written(row.To), ["from"] = Written(row.From),
+        }));
+        static object? Written(Place? place) => place is null ? null : new Dictionary<string, object?> { ["city"] = place.City };
+        async Task Same(Expression<Func<Delivery, bool>> filter, Func<Delivery, bool> inMemory) => Assert.That(
+            (await Resolve<IAsyncRepository<Delivery, string>>().GetFilteredAsync(filter, new QueryOptions<Delivery>().Where(x => x.Category == Partition))).Select(x => x.Id),
+            Is.EquivalentTo(rows.Where(inMemory).Select(x => x.Id)), filter.ToString());
+
+        await Assert.MultipleAsync(async () =>
+        {
+            await Same(x => (x.To ?? x.From)!.City == "Lisbon", x => (x.To ?? x.From)?.City == "Lisbon");
+            await Same(x => !((x.To ?? x.From)!.City == "Lisbon"), x => (x.To ?? x.From)?.City != "Lisbon");
+            await Same(x => !((x.To ?? x.From)!.City.StartsWith("L")), x => (x.To ?? x.From)?.City.StartsWith('L') != true);
+            await Same(x => !(x.To!.City == "Lisbon"), x => x.To?.City != "Lisbon");
+        });
+    }
+
     /// <remarks>What the guide gives for a document without the member, which <c>x.Name == null</c> leaves out.</remarks>
     [Test]
     public async Task The_negation_of_a_test_for_a_value_finds_the_documents_without_the_member([Values] bool absent)
@@ -245,4 +280,27 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
         Assert.That(Statement(x => x.Weight!.Value > 5), Does.EndWith("(root[\"weight\"] > 5))"), "a value is the member itself");
         Assert.That(Statement(x => !(x.Kind == 1 && x.Name == "beta")), Does.Contain("IS_DEFINED").And.Contain("IS_NULL"));
     }
+}
+
+/// <summary>A delivery, whose places are objects in its own document.</summary>
+public sealed class Delivery : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    public string Category { get; set; } = "";
+
+    public Place? To { get; set; }
+
+    public Place? From { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
+}
+
+/// <summary>Where a delivery goes, or comes from.</summary>
+public sealed class Place
+{
+    /// <summary>Never null.</summary>
+    public string City { get; set; } = "";
 }

@@ -168,6 +168,7 @@ public sealed class CosmosTestServer
         .Entity<WideRecord>(entity => entity.Container(ContainerName).PartitionKey(x => x.Category).ConcurrencyToken(x => x.ETag))
         .Entity<RelItem>(entity => entity.Container("rel_items").PartitionKey(x => x.Category))
         .Entity<RelMention>(entity => entity.Container("rel_mentions").PartitionKey(x => x.Category))
+        .Entity<Delivery>(entity => entity.Container("rel_mentions").PartitionKey(x => x.Category))
         .Entity<RelRun>(entity => entity.Container("rel_runs").PartitionKey(x => x.Category))
         .Entity<RelBox>(entity => entity.Container("rel_boxes").PartitionKey(x => x.Category))
         .Entity<RelArtifact>(entity => entity.Container("rel_artifacts").PartitionKey(x => x.Category))

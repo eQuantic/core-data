@@ -160,8 +160,9 @@ it ([Querying](../querying/includes.md) has the full tables):
   Give each related entity its own container (or a filter telling its documents apart): the key read
   takes every document the container returns. See [Relations and text in filters](../querying/predicates.md).
 - **A member that may be null** reads as itself through `x.Weight.Value`, `x.Weight.HasValue` and `x.Weight ?? 0`, in filters,
-  maps, sorts and aggregates, whether the document holds it as null or does not have it. A plain `x.Name == null` finds the
-  nulls alone: see [A document without the member](../querying/predicates.md#a-document-without-the-member-on-cosmos-db).
+  maps and aggregates, whether the document holds it as null or does not have it. A sort takes `x.Weight.Value` alone, since
+  Cosmos DB orders by property paths. A plain `x.Name == null` finds the nulls alone: see
+  [A document without the member](../querying/predicates.md#a-document-without-the-member-on-cosmos-db).
 - **Text ignoring case** is `STRINGEQUALS`/`CONTAINS`/`STARTSWITH`/`ENDSWITH` with the case-insensitive
   flag; `string.Equals(a, b, comparison)` is rewritten to the instance form the SDK reads, and an
   array's `Contains` (which C# 14 binds to a span the SDK cannot evaluate) to `Enumerable.Contains`.
