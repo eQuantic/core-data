@@ -213,6 +213,9 @@ public static class NegatedFilterShapes
     [
         Case("!(member.Value > v && b)", x => !(x.Weight!.Value > 5 && x.Kind == 1), x => !(x.Weight > 5 && x.Kind == 1)),
         Case("!(flag.Value && b)", x => !(x.Fragile!.Value && x.Kind == 1), x => !(x.Fragile == true && x.Kind == 1)),
+        Case("!flag.Value", x => !x.Fragile!.Value, x => x.Fragile != true),
+        Case("!(flag.Value || b)", x => !(x.Fragile!.Value || x.Kind == 1), x => !(x.Fragile == true || x.Kind == 1)),
+        Case("!(flag.Value == false && b)", x => !(x.Fragile!.Value == false && x.Kind == 1), x => !(x.Fragile == false && x.Kind == 1)),
     ];
 
     /// <summary>

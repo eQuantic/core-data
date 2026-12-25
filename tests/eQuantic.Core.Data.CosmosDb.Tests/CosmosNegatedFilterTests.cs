@@ -147,7 +147,7 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
         var found = await Parcels.GetFilteredAsync(negated.Filter, new QueryOptions<Parcel>().Where(x => x.Category == partition));
 
         var ids = found.Select(row => row.Id).ToHashSet();
-        Assert.That(NegatedFilterShapes.Rows(partition).Where(row => row.Weight is null && row.Fragile is null && !ids.Contains(row.Id)), Is.Empty);
+        Assert.That(NegatedFilterShapes.Rows(partition).Where(row => row.Weight is null && row.Fragile is null && negated.InMemory(row) && !ids.Contains(row.Id)), Is.Empty);
     }
 
     [Test]
