@@ -23,6 +23,9 @@ public sealed class Parcel : IEntity<string>
 
     public bool? Fragile { get; set; }
 
+    /// <summary>A number with a fraction, which a cast to an integer drops.</summary>
+    public double? Volume { get; set; }
+
     /// <summary>A second text, for a comparison between two members that may be null.</summary>
     [Modeling.Facet(Length = 40)]
     public string? Alias { get; set; }
@@ -112,6 +115,7 @@ public static class NegatedFilterShapes
             row.Category = category;
             row.Code = index % 3 == 0 ? "x-1" : "y-2";
             row.Fragile = (index % 5) switch { 0 or 1 => null, 2 or 3 => true, _ => false };
+            row.Volume = (index % 5) switch { 0 => null, 1 => 2d, 2 => 2.9d, 3 => 3.1d, _ => 4d };
             row.Alias = (index % 4) switch { 0 => null, 1 => row.Name, 2 => "beta", _ => "BRAVO" };
             row.Items = Enumerable.Range(0, index % 4).Select(item => new ParcelItem
             {
@@ -206,6 +210,19 @@ public static class NegatedFilterShapes
         Case("!(a != other && b)", x => !(x.Name != x.Alias && x.Kind == 1)),
         Case("!(a == other, never null, && b)", x => !(x.Name == x.Code && x.Kind == 1)),
         Case("!(a equals other ignoring case && b)", x => !(string.Equals(x.Name, x.Alias, StringComparison.OrdinalIgnoreCase) && x.Kind == 1)),
+    ];
+
+    /// <summary>
+    ///     The shapes over a cast that drops a fraction, which no store makes as C# does: a comparison of the column in its
+    ///     place would answer for 2.9 as if it were not 2.
+    /// </summary>
+    public static IEnumerable<NegatedCase> OverALossyCast() =>
+    [
+        Case("!((int)member == v)", x => !((int?)x.Volume == 2)),
+        Case("!((int)member != v)", x => !((int?)x.Volume != 2)),
+        Case("!((int)member > v)", x => !((int?)x.Volume > 2)),
+        Case("!((int)member > v && b)", x => !((int?)x.Volume > 2 && x.Kind == 1)),
+        Case("!((int)member == v || b)", x => !((int?)x.Volume == 2 || x.Kind == 1)),
     ];
 
     /// <summary>The shapes that read a member through <c>Value</c>, where C# throws for a null and a document store fails the test.</summary>

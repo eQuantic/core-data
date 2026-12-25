@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Relational;
 using eQuantic.Core.Data.Relational.Extensions;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
@@ -122,6 +123,20 @@ public abstract class NegatedFilterContract
 
         var expected = customized.Customization(NegatedFilterShapes.Rows().AsQueryable()).ToList();
         Assert.That(NegatedFilterShapes.Difference(customized.Text, rows.Select(row => row.Id), expected), Is.Null);
+    }
+
+    [Test]
+    public async Task A_negated_test_of_a_lossy_cast_is_refused_and_runs_behind_the_opt_in(
+        [ValueSource(typeof(NegatedFilterShapes), nameof(NegatedFilterShapes.OverALossyCast))] NegatedCase negated)
+    {
+        using var scope = await ReadingAsync();
+        var expected = NegatedFilterShapes.Rows().Where(negated.InMemory).ToList();
+
+        Assert.ThrowsAsync<NotSupportedException>(() => Parcels(scope).GetFilteredAsync(negated.Filter));
+        Assert.ThrowsAsync<NotSupportedException>(() => Parcels(scope).DeleteManyAsync(negated.Filter), "a write has no opt-in");
+
+        var rows = await Parcels(scope).GetFilteredAsync(negated.Filter, new QueryOptions<Parcel>().AllowClientEvaluation());
+        Assert.That(NegatedFilterShapes.Difference(negated.Text, rows.Select(row => row.Id), expected), Is.Null);
     }
 
     [Test]

@@ -57,7 +57,8 @@ public sealed class CassandraNegatedFilterTests : CassandraIntegrationTest
         new QueryOptions<Parcel>().Where(NegatedFilterShapes.Within(Partition, filter)).AllowFiltering().AllowClientEvaluation();
 
     /// <summary>Every shape Cassandra takes.</summary>
-    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql()];
+    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql(),
+        .. NegatedFilterShapes.OverALossyCast()];
 
     [TestCaseSource(nameof(Shapes))]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does(NegatedCase negated)
