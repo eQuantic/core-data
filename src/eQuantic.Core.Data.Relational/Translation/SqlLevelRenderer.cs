@@ -263,7 +263,7 @@ internal sealed class SqlLevelRenderer<TEntity>
         }
     }
 
-    private string SetComparison(SetComparisonFilter filter, bool orNull)
+    private string SetComparison(SetComparisonFilter filter, NullAnswer nulls)
     {
         var (left, leftNullable, column) = Scalar(filter.Scalar);
         string right;
@@ -293,14 +293,20 @@ internal sealed class SqlLevelRenderer<TEntity>
                 var satisfying = EnumOrder.Satisfying(labels, filter.Operator, value)
                     .Select(label => Bind(SqlFilterRenderer.Stored(_dialect, _configuration, column, label))).ToList();
                 var among = satisfying.Count > 0 ? $"{left} IN ({string.Join(", ", satisfying)})" : _dialect.FalseLiteral;
-                return orNull ? SqlNulls.OrNull(among, (left, leftNullable)) : among;
+                return Answered(among, (left, leftNullable));
             default:
                 right = Bind(column is null ? filter.Value : SqlFilterRenderer.Stored(_dialect, _configuration, column, filter.Value));
                 break;
         }
 
         var comparison = SqlNulls.Compare(left, leftNullable, filter.Operator, right, rightNullable);
-        return orNull ? SqlNulls.OrNull(comparison, (left, leftNullable), (right, rightNullable)) : comparison;
+        return Answered(comparison, (left, leftNullable), (right, rightNullable));
+
+        // A side is a subquery: where a null makes the test false, one CASE says so without running it again.
+        string Answered(string test, params (string Sql, bool Nullable)[] sides) =>
+            nulls != NullAnswer.Fails ? SqlNulls.Answered(test, nulls, sides)
+            : sides.Any(side => side.Nullable) ? SqlNulls.Decided(test)
+            : test;
     }
 
     /// <summary>A scalar of a set as a subquery, whether it can be null, and the column it reads when it is one row's member.</summary>

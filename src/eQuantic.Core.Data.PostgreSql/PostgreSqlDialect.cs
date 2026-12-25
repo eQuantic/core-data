@@ -125,6 +125,9 @@ public sealed class PostgreSqlDialect : SqlDialect
     public override bool UpsertsInOneStatement => true;
 
     /// <inheritdoc />
+    public override bool ConflictFilterNamesIndex => true;
+
+    /// <inheritdoc />
     public override string UpsertSql(string quotedTable, IReadOnlyList<string> insertColumns, IReadOnlyList<string> insertValues,
         IReadOnlyList<string> targetColumns, IReadOnlyList<string> targetValues, string? conflictFilter,
         IReadOnlyList<string> assignments, IReadOnlyList<string> returning) =>

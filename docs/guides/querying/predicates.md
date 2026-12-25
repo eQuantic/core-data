@@ -156,6 +156,32 @@ store could run, and dropping it would answer another question (whether any row 
 `Any`, `All` and a relation count (`x.Items.Count(f)`) refuse it with a `NotSupportedException` naming
 the navigation (`'Items.Any'`) and saying to write the lambda inline.
 
+## What a negation keeps
+
+A comparison with a null is false in C#, so its negation is true. Every store answers that, whatever the
+negation covers and however deep it sits:
+
+| You write | A row whose `Name` is null |
+|---|---|
+| `!(x.Kind == 1 && x.Name == "b")`, `!(x.Kind == 1 \|\| x.Name == "b")` | `Name == "b"` is false for it: it comes back, unless `Kind` decides otherwise |
+| `!names.Contains(x.Name)` | comes back, unless `names` holds a null |
+| `!x.Name.StartsWith("b")` (and `Contains`, `EndsWith`) | comes back: a null has no text to match, where C# would throw |
+| `!(x.Weight > 3 && x.Kind == 1)`, with a null `Weight` | comes back |
+| `x.Items.All(i => i.Count == 1 && i.Label == "a")`, with an item whose `Label` is null | that item fails the condition, so the entity does not |
+
+`UpdateManyAsync`, `DeleteManyAsync`, `CountAsync` and a global filter read a filter the same way: **a delete by a
+negated filter deletes the rows without a value too**. Add `x.Name != null &&` to leave them alone.
+
+SQL and Cosmos DB cannot decide a test over a null, nor its negation, so each test under a `NOT` says that it is
+false there: `NOT (kind = 1 AND (name = 'b' AND name IS NOT NULL))` on the relational engines, `NOT (c.kind = 1 AND
+(IS_DEFINED(c.name) AND NOT IS_NULL(c.name) AND c.name = "b"))` on Cosmos DB, where a member the document does not
+have reads as null. A member that cannot be null (`string Name`, `int Kind`, a required column) keeps the plain form,
+which is the one an index serves. The exception is [a list member](#contains-on-lists-and-arrays) that is null.
+
+A **partial index** whose predicate negates is written in the same form. On PostgreSQL, one that an earlier version
+created keeps the form it had. An upsert still finds it by its conflict filter, but a read by that filter now returns
+rows the old index does not hold, so it is served another way until the index is created again.
+
 ## Text without regard to case
 
 | You write | It matches |
@@ -167,8 +193,8 @@ the navigation (`'Items.Any'`) and saying to write the lambda inline.
 A **negated equality** keeps the rows whose member is null, on every store, as C# does:
 `!string.Equals(x.Name, v, StringComparison.OrdinalIgnoreCase)` is true for a null `Name`, and
 `!x.Name.Equals(v, …IgnoreCase)`, `!v.Equals(x.Name, …IgnoreCase)`, `x.Name.ToLower() != v` and
-`!(x.Name.ToUpper() == V)` read the same way, as `x.Name != v` does (`(NOT … OR col IS NULL)` on the
-relational engines, `IS_NULL`/`IS_DEFINED` on Cosmos DB, the residual on Cassandra, where a null member's
+`!(x.Name.ToUpper() == V)` read the same way, as `x.Name != v` does (see
+[What a negation keeps](#what-a-negation-keeps); the residual on Cassandra, where a null member's
 text fails a text test and stays null when folded instead of throwing).
 
 A **null value**: `string.Equals(x.Name, null, …IgnoreCase)` (either argument) and
