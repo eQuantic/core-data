@@ -284,6 +284,8 @@ public static class NegatedFilterShapes
         Case("!((flag ?? v) && b)", x => !((x.Fragile ?? true) && x.Kind == 1)),
         Case("(label ?? v) == w", x => (x.Grade ?? ParcelGrade.Low) == ParcelGrade.Low),
         Case("(label ?? v) >= w", x => (x.Grade ?? ParcelGrade.High) >= ParcelGrade.Mid),
+        Case("(label >= v ? label.Value : w) >= z", x => (x.Grade >= ParcelGrade.Mid ? x.Grade.Value : ParcelGrade.Low) >= ParcelGrade.High),
+        Case("z <= (label >= v ? z : w)", x => ParcelGrade.High <= (x.Grade >= ParcelGrade.Mid ? ParcelGrade.High : ParcelGrade.Low)),
         Case("x.Items.Any((text ?? v) == w)", x => x.Items!.Any(i => (i.Label ?? "a") == "a")),
         Case("x.Items.All((text ?? v) == w)", x => x.Items!.All(i => (i.Label ?? "a") == "a")),
     ];

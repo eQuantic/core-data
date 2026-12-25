@@ -214,14 +214,15 @@ public static class EnumOrder
                 return base.VisitBinary(node);
             }
 
+            // A choice makes comparisons of its own: (x.Priority >= Priority.Medium ? x.Priority : Priority.Low) >= Priority.High.
             if (Member(node.Left) is { } left && Value(node.Right, out var right))
             {
-                return Membership(left, op, right);
+                return Membership(Visit(left), op, right);
             }
 
             if (Member(node.Right) is { } member && Value(node.Left, out var value))
             {
-                return Membership(member, Flip(op), value);
+                return Membership(Visit(member), Flip(op), value);
             }
 
             return base.VisitBinary(node);
