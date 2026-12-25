@@ -110,6 +110,22 @@ public sealed class EnumOrderTests
     }
 
     [Test]
+    public void An_ordered_comparison_of_a_member_with_a_default_becomes_membership([Values] bool chosen)
+    {
+        Expression<Func<Ticket, bool>> predicate = chosen
+            ? x => (x.Escalation.HasValue ? x.Escalation.Value : Priority.Urgent) >= Priority.High
+            : x => (x.Escalation ?? Priority.Urgent) >= Priority.High;
+
+        var rewritten = EnumOrder.RewriteComparisons(predicate, type => type == typeof(Priority));
+
+        Assert.That(((MethodCallExpression)rewritten.Body).Method.Name, Is.EqualTo(nameof(Enumerable.Contains)));
+        var answers = rewritten.Compile();
+        Assert.That(answers(new Ticket()), Is.True);
+        Assert.That(answers(new Ticket { Escalation = Priority.Low }), Is.False);
+        Assert.That(answers(new Ticket { Escalation = Priority.High }), Is.True);
+    }
+
+    [Test]
     public void A_member_whose_enum_is_stored_as_its_number_is_left_alone()
     {
         Expression<Func<Ticket, bool>> predicate = x => x.Priority >= Priority.Medium;
@@ -125,6 +141,10 @@ public sealed class EnumOrderTests
             Is.EqualTo(typeof(Priority)));
         Assert.That(EnumOrder.LabelEnumOf((Expression<Func<Ticket, Priority?>>)(x => x.Escalation), type => type == typeof(Priority)),
             Is.EqualTo(typeof(Priority)));
+        Assert.That(EnumOrder.LabelEnumOf((Expression<Func<Ticket, int>>)(x => (int)(x.Escalation ?? Priority.Low)), type => type == typeof(Priority)),
+            Is.EqualTo(typeof(Priority)));
+        Assert.That(EnumOrder.LabelEnumOf((Expression<Func<Ticket, Priority>>)(x => x.Escalation.HasValue ? x.Escalation.Value : x.Priority),
+            type => type == typeof(Priority)), Is.EqualTo(typeof(Priority)));
         Assert.That(EnumOrder.LabelEnumOf((Expression<Func<Ticket, Priority>>)(x => x.Priority), _ => false), Is.Null);
     }
 

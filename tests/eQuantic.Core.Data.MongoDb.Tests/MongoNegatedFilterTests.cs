@@ -2,6 +2,7 @@ using eQuantic.Core.Data.NegatedFilters.Contract;
 using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Read;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -57,7 +58,7 @@ public sealed class MongoNegatedFilterTests : MongoIntegrationTest
         scope.ServiceProvider.GetRequiredService<IAsyncRepository<Parcel, string>>();
 
     /// <summary>Every shape MongoDB takes.</summary>
-    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql(), .. NegatedFilterShapes.ThroughValue()];
+    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql(), .. NegatedFilterShapes.Nullables()];
 
     [Test]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] NegatedCase negated, [Values] bool absent)
@@ -71,13 +72,44 @@ public sealed class MongoNegatedFilterTests : MongoIntegrationTest
         Assert.That(await Parcels(scope).CountAsync(new QueryOptions<Parcel>().Where(negated.Filter)), Is.EqualTo(expected.Count));
     }
 
+    /// <remarks>Over a null alone: the driver holds a member the document does not have unequal to null.</remarks>
+    [Test]
+    public async Task A_filter_computed_from_HasValue_answers_over_a_null([ValueSource(typeof(NegatedFilterShapes), nameof(NegatedFilterShapes.ComputedPresence))] NegatedCase computed)
+    {
+        using var scope = await ReadingAsync(absent: false);
+
+        var rows = await Parcels(scope).GetFilteredAsync(computed.Filter);
+
+        Assert.That(NegatedFilterShapes.Difference(computed.Text, rows.Select(row => row.Id), NegatedFilterShapes.Rows().Where(computed.InMemory)), Is.Null);
+    }
+
+    /// <remarks>The labels' text orders High, Low, Mid, and has no arithmetic: a default does not turn it into the enum's value.</remarks>
+    [Test]
+    public async Task An_aggregate_of_an_enum_with_a_default_compares_its_values([Values] bool absent)
+    {
+        using var scope = await ReadingAsync(absent);
+        var aggregates = (IAggregateReadRepository<Parcel>)Parcels(scope);
+
+        Assert.That(await aggregates.MinAsync(x => x.Grade ?? ParcelGrade.High), Is.EqualTo(ParcelGrade.Low));
+        Assert.That(await aggregates.MaxAsync(x => x.Grade ?? ParcelGrade.Mid), Is.EqualTo(ParcelGrade.High));
+        Assert.That(await aggregates.MaxAsync(x => (int)(x.Grade ?? ParcelGrade.Mid)), Is.EqualTo((int)ParcelGrade.High));
+        if (!absent)
+        {
+            // The driver holds a member the document does not have unequal to null, and reads its value.
+            Assert.That(await aggregates.MinAsync(x => x.Grade.HasValue ? x.Grade.Value : ParcelGrade.High), Is.EqualTo(ParcelGrade.Low));
+        }
+
+        Assert.ThrowsAsync<NotSupportedException>(() => Parcels(scope).SumAsync(x => (int)(x.Grade ?? ParcelGrade.Low)));
+        Assert.ThrowsAsync<NotSupportedException>(() => aggregates.AverageAsync(x => (int)(x.Grade ?? ParcelGrade.Low)));
+    }
+
     [Test]
     public async Task Any_negation_of_any_filter_answers_as_LINQ_to_Objects_does([Values] bool absent)
     {
         using var scope = await ReadingAsync(absent);
         var rows = NegatedFilterShapes.Rows();
         var wrong = new List<string>();
-        foreach (var negated in NegatedFilterShapes.Drawn(NegatedFilterShapes.Atoms, 300))
+        foreach (var negated in NegatedFilterShapes.Drawn(NegatedFilterShapes.DocumentAtoms, 300))
         {
             var found = await Parcels(scope).GetFilteredAsync(negated.Filter);
             if (NegatedFilterShapes.Difference(negated.Text, found.Select(row => row.Id), rows.Where(negated.InMemory)) is { } difference)
