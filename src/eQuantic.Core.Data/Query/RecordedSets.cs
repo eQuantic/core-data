@@ -34,9 +34,19 @@ internal static class RecordedSets
         IReadOnlyDictionary<object, object> sets) =>
         new Binder(stop, replacement, sets).Visit(expression)!;
 
-    /// <summary>Evaluates a member chain that ends on a constant or a static member: a captured local, read once.</summary>
+    /// <summary>
+    ///     Evaluates a member chain that ends on a constant or a static member, when what it reads may be a query: a captured
+    ///     local, read once. Every other captured value stays unread. A chain that runs into a null holds no query, and is
+    ///     what the filter around it may guard against.
+    /// </summary>
     private static bool TryEvaluate(MemberExpression member, out object? value)
     {
+        value = null;
+        if (!member.Type.IsInterface && member.Type != typeof(object))
+        {
+            return false;
+        }
+
         var chain = new Stack<MemberInfo>();
         Expression? current = member;
         while (current is MemberExpression access)
@@ -47,14 +57,19 @@ internal static class RecordedSets
 
         if (current is not (null or ConstantExpression))
         {
-            value = null;
             return false;
         }
 
         var target = (current as ConstantExpression)?.Value;
         while (chain.Count > 0)
         {
-            target = chain.Pop() switch
+            var step = chain.Pop();
+            if (target is null && step is FieldInfo { IsStatic: false } or PropertyInfo { GetMethod.IsStatic: false })
+            {
+                return false;
+            }
+
+            target = step switch
             {
                 FieldInfo field => field.GetValue(target),
                 PropertyInfo property => property.GetValue(target),

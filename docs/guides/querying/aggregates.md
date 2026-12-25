@@ -22,9 +22,11 @@ double mean   = await aggregates.AverageAsync(p => p.Quantity, inCategory);
 
 A computed selector (`p => p.Price * p.Quantity`) is computed by the database on the relational engines
 when it is arithmetic (`+`, `-`, `*`, and `/` where C# does not truncate) over mapped numbers and
-constants. A selector SQL cannot compute (a method of your own), and any computed selector on Cassandra,
-needs every row, so it throws unless the read says `.AllowClientEvaluation()`. MongoDB and Cosmos DB compute
-it over a narrowed fetch.
+constants, in the type C# computes it in: `(long)p.Quantity` sums past what an `int` holds, and
+`(decimal)p.Quantity / p.Packs` keeps its fraction. A selector SQL cannot compute (a method of your own, or a
+cast that drops something, like `(int)p.Price`), and any computed selector on Cassandra, needs every row, so
+it throws unless the read says `.AllowClientEvaluation()`. MongoDB and Cosmos DB compute it over a narrowed
+fetch. A selector computed in memory reads no relation unless the read includes it.
 
 `AllAsync` asks a relational database for one row the predicate does not accept. Cassandra has no `NOT`, and
 its comparisons skip a row whose column is unset, so only a bound on a clustering key (`r => r.At >= from`)

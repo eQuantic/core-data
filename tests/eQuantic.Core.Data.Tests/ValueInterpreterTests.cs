@@ -38,8 +38,30 @@ public sealed class ValueInterpreterTests
 
         Assert.That(value.Operator, Is.EqualTo(ArithmeticOperator.Multiply));
         Assert.That(((ColumnValue)value.Left).Path, Is.EqualTo("Price"));
-        Assert.That(((ColumnValue)value.Right).Path, Is.EqualTo("Quantity"),
-            "the int-to-decimal widening C# inserts changes no value, so it is read through");
+        Assert.That(((ColumnValue)((WidenedValue)value.Right).Operand).Path, Is.EqualTo("Quantity"),
+            "the int-to-decimal widening C# inserts is kept, for the store to divide and multiply in the type C# does");
+    }
+
+    [Test]
+    public void A_widened_column_keeps_the_type_it_is_computed_in()
+    {
+        var quotient = (ArithmeticValue)Interpret(line => (decimal)line.Quantity / line.Packs);
+
+        Assert.That(quotient.Type, Is.EqualTo(typeof(decimal)));
+        Assert.That(quotient.Left, Is.TypeOf<WidenedValue>());
+        Assert.That(quotient.Right, Is.TypeOf<WidenedValue>());
+        Assert.That(((WidenedValue)quotient.Left).Operand.Type, Is.EqualTo(typeof(int)));
+        Assert.That(((ArithmeticValue)Interpret(line => (long)line.Quantity * line.Packs)).Type, Is.EqualTo(typeof(long)));
+    }
+
+    [Test]
+    public void A_constant_is_evaluated_with_its_conversion()
+    {
+        var units = 3;
+
+        var value = (ArithmeticValue)Interpret(line => line.Price * units);
+
+        Assert.That(((ConstantValue)value.Right).Value, Is.EqualTo(3m).And.TypeOf<decimal>());
     }
 
     [Test]

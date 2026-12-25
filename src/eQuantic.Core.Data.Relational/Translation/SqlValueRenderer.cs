@@ -35,18 +35,34 @@ internal static class SqlValueRenderer
                     return "@p" + (parameters.Count - 1);
                 case NegatedValue negated:
                     return $"(-{Visit(negated.Operand)})";
+                case WidenedValue widened:
+                    return dialect.Widened(Visit(widened.Operand), widened.Operand.Type, widened.Type);
+                case ArithmeticValue { Operator: ArithmeticOperator.Divide } quotient:
+                    // The dividend has the quotient's type before it is divided, so the divisor needs a cast only beside one
+                    // the store may still hold as something narrower: a constant, or what was computed from one.
+                    var whole = quotient.Left is WidenedValue narrow ? narrow.Operand : quotient.Left;
+                    var dividend = dialect.Dividend(Visit(whole), whole.Type, quotient.Type);
+                    var divisor = quotient.Left is ColumnValue ? Native(quotient.Right) : Visit(quotient.Right);
+                    return $"({dividend} / {divisor})";
                 case ArithmeticValue arithmetic:
                     var sign = arithmetic.Operator switch
                     {
                         ArithmeticOperator.Add => "+",
                         ArithmeticOperator.Subtract => "-",
-                        ArithmeticOperator.Multiply => "*",
-                        _ => "/",
+                        _ => "*",
                     };
-                    return $"({Visit(arithmetic.Left)} {sign} {Visit(arithmetic.Right)})";
+
+                    // Beside a value that already has the wider type the store widens the other by itself; two that both have
+                    // to be widened it would compute with as they are.
+                    return arithmetic is { Left: WidenedValue, Right: WidenedValue }
+                        ? $"({Visit(arithmetic.Left)} {sign} {Visit(arithmetic.Right)})"
+                        : $"({Native(arithmetic.Left)} {sign} {Native(arithmetic.Right)})";
                 default:
                     throw new NotSupportedException($"Cannot render the value '{node.GetType().Name}' to SQL");
             }
         }
+
+        // The value in the type the store has it in.
+        string Native(QueryValue operand) => Visit(operand is WidenedValue widened ? widened.Operand : operand);
     }
 }

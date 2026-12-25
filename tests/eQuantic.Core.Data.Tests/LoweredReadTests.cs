@@ -7,7 +7,12 @@ namespace eQuantic.Core.Data.Tests;
 [TestFixture]
 public sealed class LoweredReadTests
 {
-    private static LoweredRead<Sample> Lower(QueryOptions<Sample> options) => LoweredRead<Sample>.Of(options, null)!;
+    private static readonly StoreRules Rules = new(typeof(Sample), [typeof(Sample).GetProperty(nameof(Sample.Name))!], (_, _) => null);
+
+    private static readonly StoreRules NullsLargest =
+        new(typeof(Sample), [typeof(Sample).GetProperty(nameof(Sample.Name))!], (_, _) => null, nullsLargest: true);
+
+    private static LoweredRead<Sample> Lower(QueryOptions<Sample> options) => LoweredRead<Sample>.Of(options, null, Rules)!;
 
     private static QueryOptions<Sample> After(Func<IQueryable<Sample>, IQueryable<Sample>> customization) =>
         new QueryOptions<Sample>().WithAfterCustomization(customization);
@@ -18,8 +23,8 @@ public sealed class LoweredReadTests
     [Test]
     public void Options_without_a_customization_are_left_alone()
     {
-        Assert.That(LoweredRead<Sample>.Of(new QueryOptions<Sample>().Where(x => x.IsActive), null), Is.Null);
-        Assert.That(LoweredRead<Sample>.Of(null, null), Is.Null);
+        Assert.That(LoweredRead<Sample>.Of(new QueryOptions<Sample>().Where(x => x.IsActive), null, Rules), Is.Null);
+        Assert.That(LoweredRead<Sample>.Of(null, null, Rules), Is.Null);
     }
 
     [Test]
@@ -73,5 +78,57 @@ public sealed class LoweredReadTests
     public void The_global_filters_opt_out_carries_over()
     {
         Assert.That(Lower(After(rows => rows.Take(1)).IgnoringQueryFilters()).Options.IgnoreQueryFilters, Is.True);
+    }
+
+    [Test]
+    public async Task Rows_are_compared_by_their_key_whichever_read_each_came_from()
+    {
+        var lowered = Lower(After(rows => rows.Take(4).Except(rows.Where(x => x.IsActive))));
+
+        var finished = await lowered.FinishAsync(Rows().Take(4).ToList(), _ => Task.FromResult(Rows().Where(row => row.IsActive).ToList()));
+
+        Assert.That(finished.Select(row => row.Total), Is.EqualTo(new[] { 1m, 2m }));
+    }
+
+    [Test]
+    public async Task Text_is_ordered_by_code_point_and_nulls_where_the_store_puts_them()
+    {
+        var rows = new[] { "b", null, "B", "a", "é" }.Select(name => new Sample { Name = name! }).ToList();
+        var ascending = After(set => set.Take(5).OrderBy(x => x.Name));
+        var descending = After(set => set.Take(5).OrderByDescending(x => x.Name));
+        async Task<IEnumerable<string?>> Names(QueryOptions<Sample> options, StoreRules rules) =>
+            (await LoweredRead<Sample>.Of(options, null, rules)!.FinishAsync(rows, _ => throw new InvalidOperationException())).Select(row => row.Name);
+
+        Assert.That(await Names(ascending, Rules), Is.EqualTo(new[] { null, "B", "a", "b", "é" }));
+        Assert.That(await Names(descending, Rules), Is.EqualTo(new[] { "é", "b", "a", "B", null }));
+        Assert.That(await Names(ascending, NullsLargest), Is.EqualTo(new[] { "B", "a", "b", "é", null }));
+        Assert.That(await Names(descending, NullsLargest), Is.EqualTo(new[] { null, "é", "b", "a", "B" }));
+    }
+
+    [Test]
+    public async Task A_customization_that_cannot_be_recorded_keeps_to_the_same_rules()
+    {
+        var lowered = Lower(new QueryOptions<Sample>().Where(x => x.Name.Contains('n')).OrderBy(x => x.Name)
+            .WithBeforeCustomization(rows => rows.Take(rows.Count() - 1)));
+
+        var finished = await lowered.FinishAsync([new Sample { Name = "nb" }, new Sample { Name = null! }, new Sample { Name = "na" }, new Sample { Name = "nc" }],
+            _ => throw new InvalidOperationException());
+
+        Assert.That(finished.Select(row => row.Name), Is.EqualTo(new[] { "na", "nb" }));
+    }
+
+    [Test]
+    public void A_step_in_memory_that_reads_a_relation_is_refused_before_anything_is_read()
+    {
+        // Any member may play the relation: what one is, the model says.
+        var relation = typeof(Sample).GetProperty(nameof(Sample.Name))!;
+        var rules = new StoreRules(typeof(Sample), [relation], (owner, member) =>
+            member == relation ? new RelationNavigation(owner, member, owner, false, relation, relation) : null);
+
+        var failure = Assert.Throws<NotSupportedException>(() =>
+            LoweredRead<Sample>.Of(After(rows => rows.Take(3).Where(x => x.Name == "n1")), null, rules));
+
+        Assert.That(failure!.Message, Does.Contain("Sample.Name").And.Contain("relation"));
+        Assert.DoesNotThrow(() => LoweredRead<Sample>.Of(After(rows => rows.Take(3).Where(x => x.IsActive)), null, rules));
     }
 }

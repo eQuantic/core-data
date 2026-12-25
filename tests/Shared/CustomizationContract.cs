@@ -29,12 +29,36 @@ public sealed class CustomerOrder : IEntity<Guid>
 
     public DateTime? ShippedAt { get; set; }
 
+    public int Units { get; set; }
+
+    public OrderStage Stage { get; set; } = OrderStage.Draft;
+
+    /// <summary>Stored as its text (<c>NO-0007</c>), which the database never compares with a number.</summary>
+    public OrderNumber Number { get; set; } = new(0);
+
+    [Modeling.Facet(Length = 40)]
+    public string? Note { get; set; }
+
     public CustomerCard? Customer { get; set; }
+
+    public List<PricedLine> Lines { get; set; } = [];
 
     public Guid GetKey() => Id;
 
     public void SetKey(Guid key) => Id = key;
 }
+
+/// <summary>Kept as its labels, whose text orders otherwise than the values do (approved, draft, packed).</summary>
+[Modeling.EnumType]
+public enum OrderStage
+{
+    Approved = 3,
+    Draft = 1,
+    Packed = 2,
+}
+
+/// <summary>A number of the consumer's own type, which a converter stores.</summary>
+public sealed record OrderNumber(int Value);
 
 /// <summary>Whose an order is: another table, for what a customization reads across a reference.</summary>
 public sealed class CustomerCard : IEntity<Guid>
@@ -54,9 +78,13 @@ public sealed class PricedLine : IEntity<Guid>
 {
     public Guid Id { get; set; }
 
+    public Guid CustomerOrderId { get; set; }
+
     public decimal Price { get; set; }
 
     public int Quantity { get; set; }
+
+    public int Packs { get; set; } = 1;
 
     public Guid GetKey() => Id;
 
@@ -109,7 +137,8 @@ public abstract class CustomizationContract
         var newScope = await NewDatabaseAsync(services =>
         {
             services.AddRelationalModel(model => model
-                .Entity<CustomerOrder>(order => order.Table("customer_orders"))
+                .Entity<CustomerOrder>(order => order.Table("customer_orders")
+                    .Converts(x => x.Number, number => $"NO-{number.Value:D4}", text => new OrderNumber(int.Parse(text[3..]))))
                 .Entity<CustomerCard>(card => card.Table("customer_cards"))
                 .Entity<PricedLine>(line => line.Table("priced_order_lines")));
             configure?.Invoke(services);
@@ -149,6 +178,10 @@ public abstract class CustomizationContract
         Status = index % 3 == 0 ? "closed" : "open",
         Paid = true,
         ShippedAt = index % 4 == 0 ? null : Start.AddDays(30 - index),
+        Units = index % 7,
+        Stage = (OrderStage)(1 + (index % 3)),
+        Number = new OrderNumber(index),
+        Note = index % 5 == 0 ? null : index % 2 == 0 ? "a gift" : "for the office",
     }).ToList();
 
     private static async Task<List<CustomerOrder>> SeedAsync(ContractDatabase db, List<CustomerOrder>? orders = null)
@@ -208,8 +241,10 @@ public abstract class CustomizationContract
     ///     Chains drawn from a fixed seed, each run through the store and through LINQ to Objects: what the operators do
     ///     together, which a test per operator does not say. A chain that differs is named by its steps.
     /// </summary>
-    [Test]
-    public async Task Chains_of_any_steps_answer_as_LINQ_to_Objects_does()
+    /// <param name="inMemory">Whether some of the steps are code only the application can run, so the chain ends in memory.</param>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Chains_of_any_steps_answer_as_LINQ_to_Objects_does(bool inMemory)
     {
         using var db = await OpenAsync();
         var seeded = await SeedAsync(db);
@@ -217,12 +252,13 @@ public abstract class CustomizationContract
         var wrong = new List<string>();
         for (var number = 0; number < 80; number++)
         {
-            var (chain, steps, ordered) = RandomChain(random);
+            var (chain, steps, ordered) = RandomChain(random, inMemory);
             var expected = chain(seeded.AsQueryable()).ToList();
+            QueryOptions<CustomerOrder> Options() => inMemory ? After(chain).AllowClientEvaluation() : After(chain);
             try
             {
-                var rows = (await db.Orders.GetAllAsync(After(chain))).Select(order => order.Id).ToList();
-                var count = await db.Orders.CountAsync(After(chain));
+                var rows = (await db.Orders.GetAllAsync(Options())).Select(order => order.Id).ToList();
+                var count = await db.Orders.CountAsync(Options());
                 var same = ordered
                     ? rows.SequenceEqual(expected.Select(order => order.Id))
                     : rows.OrderBy(id => id).SequenceEqual(expected.Select(order => order.Id).OrderBy(id => id));
@@ -233,7 +269,7 @@ public abstract class CustomizationContract
 
                 if (ordered)
                 {
-                    var page = await db.Orders.GetPagedAsync(new PageRequest(2, 3), After(chain));
+                    var page = await db.Orders.GetPagedAsync(new PageRequest(2, 3), Options());
                     if (!page.Items.Select(order => order.Id).SequenceEqual(expected.Skip(3).Take(3).Select(order => order.Id)) || page.TotalCount != expected.Count)
                     {
                         wrong.Add($"{steps}: page 2 of 3");
@@ -253,7 +289,7 @@ public abstract class CustomizationContract
     ///     Up to six steps, their constants drawn beforehand so both runs see the same ones. A sort always ends in a member no
     ///     two orders share, and a concatenation is sorted at once: the rest is what SQL leaves open.
     /// </summary>
-    private static (Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> Chain, string Steps, bool Ordered) RandomChain(Random random)
+    private static (Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> Chain, string Steps, bool Ordered) RandomChain(Random random, bool inMemory)
     {
         var steps = new List<Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>>>();
         var names = new List<string>();
@@ -277,8 +313,29 @@ public abstract class CustomizationContract
             }
         }
 
+        // The store takes the read up to a step like these; what comes after it runs over its rows.
+        void Code()
+        {
+            switch (random.Next(3))
+            {
+                case 0: Add("Where(IsPriority)", q => q.Where(o => IsPriority(o))); break;
+                case 1: Add("Where(every other)", q => q.Where((_, index) => index % 2 == 0)); break;
+                default: Add("SkipWhile(IsPriority)", q => q.SkipWhile(o => IsPriority(o))); break;
+            }
+        }
+
+        if (inMemory && random.Next(2) == 0)
+        {
+            Code();
+        }
+
         for (var length = random.Next(2, 7); steps.Count < length;)
         {
+            if (inMemory && random.Next(3) == 0)
+            {
+                Code();
+            }
+
             var total = Totals[random.Next(Totals.Length)];
             var few = random.Next(0, 6);
             var many = random.Next(4, 16);
@@ -733,8 +790,14 @@ public abstract class CustomizationContract
 
     // ---------------------------------------------------------------- with the rest of what a read takes
 
-    private static async Task SeedCardsAsync(ContractDatabase db)
+    /// <summary>A card per customer; <paramref name="seeded" /> gets them in memory, for LINQ to Objects to read.</summary>
+    private static async Task SeedCardsAsync(ContractDatabase db, List<CustomerOrder>? seeded = null)
     {
+        foreach (var order in seeded ?? [])
+        {
+            order.Customer = new CustomerCard { Id = order.CustomerId, Name = "card-" + (char)('e' - Array.IndexOf(Customers, order.CustomerId)) };
+        }
+
         var cards = db.Resolve<IAsyncRepository<CustomerCard, Guid>>();
         for (var index = 0; index < Customers.Length; index++)
         {
@@ -849,6 +912,326 @@ public abstract class CustomizationContract
         var plan = Explain(db, new QueryOptions<CustomerOrder>().Where(order => order.Total > 1).OrderBy(order => order.PlacedAt));
 
         Assert.That(plan.Statement.Split("SELECT"), Has.Length.EqualTo(2), "one SELECT, over the table");
+    }
+
+    // ---------------------------------------------------------------- what runs in memory answers as the store would
+
+    [Test]
+    public async Task A_relation_after_a_step_that_runs_client_side_is_refused()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        await SeedCardsAsync(db, seeded);
+        void Refused(QueryOptions<CustomerOrder> options, string relation)
+        {
+            var failure = Assert.CatchAsync(() => db.Orders.GetAllAsync(options.AllowClientEvaluation()));
+            Assert.That(failure, Is.TypeOf<NotSupportedException>(), "nothing loads the relation, so answering would be guessing");
+            Assert.That(failure!.Message, Does.Contain(relation));
+        }
+
+        Refused(new QueryOptions<CustomerOrder>().Where(order => order.Lines.Any())
+            .WithBeforeCustomization(orders => orders.Take(orders.Count() / 2)), "Lines");
+        Refused(After(orders => orders.Where(order => IsPriority(order)).Take(5).Where(order => !order.Lines.Any())), "Lines");
+        Refused(After(orders => orders.Where(order => IsPriority(order)).Take(5).Where(order => order.Customer!.Name == "card-a")), "Customer");
+        Refused(After(orders => orders.Where(order => IsPriority(order)).Take(5).OrderBy(order => order.Customer!.Name)), "Customer");
+
+        // Before that step the store still runs it.
+        Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> before = orders => orders
+            .Where(order => order.Customer!.Name != "card-c").OrderBy(order => order.PlacedAt).Where(order => IsPriority(order)).Take(4);
+        AssertSame(await db.Orders.GetAllAsync(After(before).AllowClientEvaluation()), before(seeded.AsQueryable()), ordered: true);
+    }
+
+    [Test]
+    public async Task An_indexed_filter_runs_client_side_with_the_opt_in()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> everyOther =
+            orders => orders.OrderBy(order => order.PlacedAt).Where((_, index) => index % 2 == 0);
+
+        var refused = Assert.CatchAsync(() => db.Orders.GetAllAsync(After(everyOther)));
+
+        Assert.That(refused, Is.TypeOf<NotSupportedException>());
+        Assert.That(refused!.Message, Does.Contain("Where(").And.Contain("AllowClientEvaluation()"));
+        AssertSame(await db.Orders.GetAllAsync(After(everyOther).AllowClientEvaluation()), everyOther(seeded.AsQueryable()), ordered: true);
+    }
+
+    [Test]
+    public async Task A_captured_delegate_runs_client_side_with_the_opt_in()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        Func<CustomerOrder, bool> large = order => order.Total > 200;
+        var compiled = ((System.Linq.Expressions.Expression<Func<CustomerOrder, bool>>)(order => order.Total > 200)).Compile();
+        var expected = seeded.Where(order => order.Status == "open" && order.Total > 200).ToList();
+        foreach (var filtered in new Func<QueryOptions<CustomerOrder>>[]
+                 {
+                     () => After(orders => orders.Where(order => order.Status == "open").Where(order => large(order))),
+                     () => After(orders => orders.Where(order => order.Status == "open" && compiled(order))),
+                     () => new QueryOptions<CustomerOrder>().Where(order => order.Status == "open" && large(order)),
+                 })
+        {
+            var refused = Assert.CatchAsync(() => db.Orders.GetAllAsync(filtered()));
+            var plan = Explain(db, filtered().AllowClientEvaluation());
+
+            Assert.That(refused, Is.TypeOf<NotSupportedException>());
+            Assert.That(refused!.Message, Does.Contain("AllowClientEvaluation()"));
+            Assert.That(plan.Parameters, Does.Contain("open"), "the store still runs what is beside it");
+            AssertSame(await db.Orders.GetAllAsync(filtered().AllowClientEvaluation()), expected, ordered: false);
+        }
+    }
+
+    [Test]
+    public async Task A_filter_that_runs_client_side_may_guard_a_captured_null()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        CustomerOrder? like = null;
+        decimal? floor = null;
+
+        var rows = await db.Orders.GetAllAsync(After(orders => orders.Where(order => IsPriority(order)).OrderBy(order => order.PlacedAt).Take(5)
+            .Where(order => (like == null || order.Status == like.Status) && (!floor.HasValue || order.Total > floor.Value))).AllowClientEvaluation());
+
+        AssertSame(rows, seeded.Where(IsPriority).OrderBy(order => order.PlacedAt).Take(5), ordered: true);
+    }
+
+    [Test]
+    public async Task A_text_test_that_runs_client_side_does_not_match_a_missing_text()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        QueryOptions<CustomerOrder> Gifts() => new QueryOptions<CustomerOrder>().Where(order => order.Note!.Contains("gift"));
+        var gifts = seeded.Where(order => order.Note is { } note && note.Contains("gift")).ToList();
+
+        AssertSame(await db.Orders.GetAllAsync(Gifts()), gifts, ordered: false);
+        AssertSame(await db.Orders.GetAllAsync(Gifts().AllowClientEvaluation()
+            .WithBeforeCustomization(orders => orders.Take(orders.Count()))), gifts, ordered: false);
+        AssertSame(await db.Orders.GetAllAsync(After(orders => orders.SkipWhile((_, index) => index < 0)
+            .Where(order => order.Note!.Contains("gift"))).AllowClientEvaluation()), gifts, ordered: false);
+    }
+
+    [Test]
+    public async Task An_order_that_runs_client_side_places_the_missing_values_where_the_store_does()
+    {
+        using var db = await OpenAsync();
+        await SeedAsync(db);
+        Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> shipped =
+            orders => orders.OrderBy(order => order.ShippedAt).ThenBy(order => order.Total);
+        Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> latest =
+            orders => orders.OrderByDescending(order => order.ShippedAt).ThenByDescending(order => order.Stage).ThenBy(order => order.Total);
+
+        foreach (var order in new[] { shipped, latest })
+        {
+            var store = await db.Orders.GetAllAsync(After(order));
+            var memory = await db.Orders.GetAllAsync(After(orders => order(orders.SkipWhile((_, index) => index < 0))).AllowClientEvaluation());
+
+            AssertSame(memory, store, ordered: true);
+        }
+    }
+
+    [Test]
+    public async Task What_an_aggregate_computes_in_memory_reads_no_relation_the_rows_do_not_carry()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), CustomerOrderId = seeded[0].Id, Quantity = 1, Price = 1 });
+        await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), CustomerOrderId = seeded[0].Id, Quantity = 1, Price = 1 });
+        await db.CommitAsync();
+        var aggregates = (IAggregateReadRepository<CustomerOrder>)db.Orders;
+        QueryOptions<CustomerOrder> Opted() => new QueryOptions<CustomerOrder>().AllowClientEvaluation();
+
+        Assert.CatchAsync<NotSupportedException>(() => db.Orders.SumAsync(order => order.Lines.Count, Opted()));
+        Assert.CatchAsync<NotSupportedException>(() => aggregates.MaxAsync(order => order.Lines.Count, Opted()));
+        Assert.CatchAsync<NotSupportedException>(() => db.Orders.AllAsync(order => order.Lines.Count == 0 && IsPriority(order), Opted()));
+        Assert.That(await db.Orders.SumAsync(order => order.Lines.Count, Opted().Include(order => order.Lines)), Is.EqualTo(2),
+            "an include loads them");
+        Assert.That(await db.Orders.AllAsync(order => order.Note!.Contains("gift") || !IsPriority(order), Opted()), Is.False,
+            "a row without a note does not hold the text, and does not stop the read");
+    }
+
+    [Test]
+    public async Task A_row_lock_is_refused_over_a_customization_that_ends_in_memory()
+    {
+        using var db = await OpenAsync();
+        await SeedAsync(db);
+        var uow = (Data.Relational.Repository.RelationalUnitOfWork)db.Resolve<IUnitOfWork>();
+        await uow.BeginTransactionAsync();
+
+        var failure = Assert.CatchAsync(() => db.Orders.GetAllAsync(
+            After(orders => orders.Where(order => IsPriority(order)).Take(5)).ForUpdate().AllowClientEvaluation()));
+
+        Assert.That(failure, Is.TypeOf<NotSupportedException>(), "rows read without a lock are not claimed");
+        Assert.That(failure!.Message, Does.Contain("ForUpdate"));
+        await uow.RollbackTransactionAsync();
+    }
+
+    // ---------------------------------------------------------------- what the store computes means what C# does
+
+    [Test]
+    public Task The_values_of_a_projected_set_are_counted_once() =>
+        AssertTranslatesAsync(orders =>
+        {
+            var customers = orders.Select(order => order.CustomerId);
+            return orders.Where(order => order.Units < customers.Distinct().Count());
+        }, ordered: false);
+
+    [Test]
+    public async Task Sets_of_values_are_compared_by_the_value()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        var wrong = new List<string>();
+        foreach (var (name, sets) in new (string, Func<IQueryable<CustomerOrder>, IQueryable<Guid>>)[]
+                 {
+                     ("Union", q => q.Select(o => o.CustomerId).Union(q.Where(o => o.Total > 400).Select(o => o.CustomerId))),
+                     ("Concat", q => q.Select(o => o.CustomerId).Concat(q.Where(o => o.Total > 400).Select(o => o.CustomerId))),
+                     ("Intersect", q => q.Select(o => o.CustomerId).Intersect(q.Where(o => o.Total > 400).Select(o => o.CustomerId))),
+                     ("Except", q => q.Select(o => o.CustomerId).Except(q.Where(o => o.Total > 400).Select(o => o.CustomerId))),
+                     ("Distinct", q => q.Where(o => o.Total > 400).Select(o => o.CustomerId).Distinct()),
+                 })
+        {
+            var size = sets(seeded.AsQueryable()).Count();
+            var sized = await db.Orders.CountAsync(After(orders =>
+            {
+                var set = sets(orders);
+                return orders.Where(_ => set.Count() == size);
+            }));
+            var member = After(orders =>
+            {
+                var set = sets(orders);
+                return orders.Where(order => set.Contains(order.CustomerId));
+            });
+            var held = (await db.Orders.GetAllAsync(member)).Select(order => order.Id).ToHashSet();
+            var expected = sets(seeded.AsQueryable()).ToHashSet();
+            if (sized != seeded.Count || !held.SetEquals(seeded.Where(order => expected.Contains(order.CustomerId)).Select(order => order.Id)))
+            {
+                wrong.Add($"{name}: {sized} rows when the set has {size} values, {held.Count} rows in it");
+            }
+        }
+
+        var dates = seeded.Select(order => order.ShippedAt).Distinct().Count();
+        Assert.That(wrong, Is.Empty, string.Join("\n", wrong));
+        Assert.That(await db.Orders.CountAsync(After(orders =>
+        {
+            var shipped = orders.Select(order => order.ShippedAt);
+            return orders.Where(_ => shipped.Distinct().Count() == dates);
+        })), Is.EqualTo(seeded.Count), "the rows without a value hold one value between them, as in C#");
+    }
+
+    [Test]
+    public async Task The_newest_rows_label_and_converted_member_are_compared_as_what_they_stand_for()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        var number = seeded[17].Number;
+        foreach (var customization in new Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>>[]
+                 {
+                     orders => orders.Where(order => orders.Where(n => n.CustomerId == order.CustomerId).OrderByDescending(n => n.PlacedAt).First().Stage == OrderStage.Packed),
+                     orders => orders.Where(order => orders.Where(n => n.CustomerId == order.CustomerId).OrderByDescending(n => n.PlacedAt).First().Stage != OrderStage.Packed),
+                     orders => orders.Where(order => orders.Where(n => n.CustomerId == order.CustomerId).OrderByDescending(n => n.PlacedAt).First().Stage >= OrderStage.Packed),
+                     orders => orders.Where(order => orders.Where(n => n.CustomerId == order.CustomerId).OrderByDescending(n => n.PlacedAt).First().Stage == order.Stage),
+                     orders => orders.Where(order => orders.Where(n => n.CustomerId == order.CustomerId).OrderByDescending(n => n.PlacedAt).First().Number == number),
+                 })
+        {
+            var expected = customization(seeded.AsQueryable()).ToList();
+            Assert.That(expected, Is.Not.Empty.And.Count.LessThan(seeded.Count), "the comparison tells rows apart");
+            AssertSame(await db.Orders.GetAllAsync(After(customization)), expected, ordered: false);
+        }
+    }
+
+    [Test]
+    public async Task TakeWhile_and_SkipWhile_may_test_a_relation_or_the_set()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        await SeedCardsAsync(db, seeded);
+        foreach (var customization in new Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>>[]
+                 {
+                     orders => orders.OrderBy(order => order.PlacedAt).TakeWhile(order => order.Customer!.Name != "card-b"),
+                     orders => orders.OrderBy(order => order.Customer!.Name).ThenBy(order => order.PlacedAt).SkipWhile(order => order.Customer!.Name != "card-b"),
+                     orders => orders.OrderBy(order => order.PlacedAt).SkipWhile(order => !orders.Any(n => n.CustomerId == order.CustomerId && n.PlacedAt < order.PlacedAt)),
+                     orders => orders.OrderBy(order => order.PlacedAt).TakeWhile(order => orders.Count(n => n.CustomerId == order.CustomerId && n.PlacedAt < order.PlacedAt) < 2).Take(9),
+                 })
+        {
+            var options = After(customization);
+            AssertSame(await db.Orders.GetAllAsync(options), customization(seeded.AsQueryable()), ordered: true);
+            Assert.That(Explain(db, options).ClientEvaluation, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task A_negated_comparison_keeps_the_rows_without_a_value()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        var cutoff = Start.AddDays(20);
+        foreach (var customization in new Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>>[]
+                 {
+                     orders => orders.Where(order => orders.Any(n => n.CustomerId == order.CustomerId && n.Id != order.Id && !(n.ShippedAt > order.ShippedAt))),
+                     orders => orders.Where(order => !orders.Any(n => n.CustomerId == order.CustomerId && !(n.ShippedAt <= order.ShippedAt))),
+                     orders => orders.Where(order => !(orders.Where(n => n.Id == order.Id).Max(n => n.ShippedAt) > cutoff)),
+                     orders => orders.Where(order => !(orders.Where(n => n.Id == order.Id).Max(n => n.Total) > order.Total)),
+                 })
+        {
+            AssertSame(await db.Orders.GetAllAsync(After(customization)), customization(seeded.AsQueryable()), ordered: false);
+        }
+    }
+
+    [Test]
+    public async Task Rows_that_tie_are_kept_by_their_key()
+    {
+        using var db = await OpenAsync();
+        var rows = Twenty();
+        // Stored in an order of their own, so what the engine happens to read first says nothing.
+        await SeedAsync(db, rows.OrderBy(order => (order.Id.GetHashCode(), order.Total)).ToList());
+        var wrong = new List<string>();
+        foreach (var (name, customization) in new (string, Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>>)[]
+                 {
+                     ("Take", q => q.OrderBy(o => o.Status).Take(4)),
+                     ("Skip", q => q.OrderByDescending(o => o.Status).Skip(3).Take(4)),
+                     ("TakeLast", q => q.OrderBy(o => o.Status).TakeLast(5)),
+                     ("SkipLast", q => q.OrderBy(o => o.Status).SkipLast(5)),
+                     ("Reverse", q => q.OrderBy(o => o.Status).Reverse().Take(5)),
+                     ("code", q => q.OrderBy(o => o.Status).SkipWhile((_, index) => index < 0).Take(4)),
+                 })
+        {
+            var kept = (await db.Orders.GetAllAsync(After(customization).AllowClientEvaluation())).Select(order => order.Id).ToHashSet();
+            if (!kept.SetEquals(customization(rows.AsQueryable()).Select(order => order.Id)))
+            {
+                wrong.Add(name);
+            }
+        }
+
+        Assert.That(wrong, Is.Empty, "a page is cut the same way on every read");
+    }
+
+    [Test]
+    public async Task A_computation_is_made_in_the_type_CSharp_makes_it_in()
+    {
+        using var db = await OpenAsync();
+        var seeded = await SeedAsync(db);
+        foreach (var (quantity, packs) in new[] { (1, 2), (3, 4), (100_000, 100_000) })
+        {
+            await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), Quantity = quantity, Packs = packs, Price = 1m });
+        }
+
+        await db.CommitAsync();
+        var aggregates = (IAggregateReadRepository<PricedLine>)db.Lines;
+
+        Assert.That(await db.Lines.SumAsync(line => (decimal)line.Quantity / line.Packs), Is.EqualTo(2.25m));
+        Assert.That(await db.Lines.SumAsync(line => 1m / line.Packs), Is.EqualTo(0.75001m), "a constant is divided to its last digit");
+        Assert.That(await db.Lines.SumAsync(line => (double)line.Quantity / line.Packs), Is.EqualTo(2.25d).Within(1e-9));
+        Assert.That(await db.Lines.SumAsync(line => (long)line.Quantity * line.Packs), Is.EqualTo(10_000_000_014L));
+        Assert.That(await aggregates.MaxAsync(line => (long)line.Quantity * line.Packs), Is.EqualTo(10_000_000_000L));
+        await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), Quantity = 2_000_000_000, Price = 2.5m });
+        await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), Quantity = 2_000_000_000, Price = 2.5m });
+        await db.CommitAsync();
+        Assert.That(await db.Lines.SumAsync(line => (long)line.Quantity), Is.EqualTo(4_000_100_004L), "no int holds the sum");
+        Assert.CatchAsync<NotSupportedException>(() => db.Lines.SumAsync(line => (int)line.Price), "C# drops the cents of each row");
+        Assert.That(await db.Lines.SumAsync(line => (int)line.Price, new QueryOptions<PricedLine>().AllowClientEvaluation()), Is.EqualTo(7));
+        Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> busy =
+            orders => orders.Where(order => order.Units >= orders.Average(n => (double)n.Units));
+        AssertSame(await db.Orders.GetAllAsync(After(busy)), busy(seeded.AsQueryable()), ordered: false);
     }
 
     // ---------------------------------------------------------------- aggregate reads

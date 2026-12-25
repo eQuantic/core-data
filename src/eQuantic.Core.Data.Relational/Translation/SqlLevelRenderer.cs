@@ -41,7 +41,7 @@ internal sealed class SqlLevelRenderer<TEntity>
         _context = new SqlRenderContext
         {
             Enclosing = Enclosing,
-            EnclosingNullable = member => SqlNulls.CanBeNull(ColumnOf(member.Path)),
+            EnclosingColumn = member => ColumnOf(member.Path),
             Set = Set,
             SetComparison = SetComparison,
         };
@@ -60,8 +60,12 @@ internal sealed class SqlLevelRenderer<TEntity>
     public string Rows(SqlLevel level) => Derived(() => Statement(level, AllColumns()));
 
     /// <summary>The level's ordering, for a statement that calls its rows <paramref name="reference" />; empty without one.</summary>
-    public string OrderTerms(SqlLevel level, string reference) =>
-        string.Join(", ", level.Orderings.Select(ordering => Term(ordering, reference, qualified: false)));
+    /// <param name="level">The level.</param>
+    /// <param name="reference">What the statement calls the level's rows.</param>
+    /// <param name="tieBroken">Whether to order the rows that tie too, by their key: steps in memory go by their position.</param>
+    public string OrderTerms(SqlLevel level, string reference, bool tieBroken) =>
+        string.Join(", ", (tieBroken ? _translator.TieBroken(level.Orderings) : level.Orderings)
+            .Select(ordering => Term(ordering, reference, qualified: false)));
 
     /// <summary>Renders a predicate over the level being read — the test <c>AllAsync</c> negates, for one.</summary>
     public string Predicate(QueryFilter filter, int? row, string qualifier)
@@ -155,13 +159,11 @@ internal sealed class SqlLevelRenderer<TEntity>
         string.Join(" AND ", level.Conditions.Select(condition => Condition(condition, qualifier)));
 
     /// <summary>
-    ///     The order a page is cut in: the level's own, or the key when it has none. The rows a limit keeps decide what the
-    ///     levels above see, so they must be the same on every run.
+    ///     The order a page is cut in: the level's own, then the key. The rows a limit keeps decide what the levels above see,
+    ///     so they must be the same on every run, the ones that tie included.
     /// </summary>
     private string OrderBy(SqlLevel level, string qualifier) =>
-        " ORDER BY " + (level.Orderings.Count > 0
-            ? string.Join(", ", level.Orderings.Select(ordering => Term(ordering, qualifier)))
-            : string.Join(", ", _configuration.Keys.Select(key => $"{qualifier}.{Quote(key.Name)}")));
+        " ORDER BY " + string.Join(", ", _translator.TieBroken(level.Orderings).Select(ordering => Term(ordering, qualifier)));
 
     /// <summary>One term of an ordering: a column, or a referenced row's member, by its value and with its nulls placed.</summary>
     private string Term(SqlOrdering ordering, string qualifier, bool qualified = true)
@@ -219,11 +221,23 @@ internal sealed class SqlLevelRenderer<TEntity>
 
     private string KeyIn(SqlKeyIn keyIn, string qualifier)
     {
+        string Exists(IReadOnlyList<string> columns, Func<string, string> match)
+        {
+            var inner = Derived(() => Statement(keyIn.Other, columns));
+            var alias = Alias();
+            return $"{(keyIn.Negated ? "NOT " : string.Empty)}EXISTS (SELECT 1 FROM ({inner}) AS {alias} WHERE {match(alias)})";
+        }
+
+        if (keyIn.Member is { } member)
+        {
+            var (own, other) = (ColumnOf(member), ColumnOf(keyIn.Other.Projection!));
+            SqlNulls.RequireComparable(_dialect, other, ComparisonOperator.Equal, own);
+            return Exists([Quote(other.Name)], alias => SqlNulls.Compare($"{alias}.{Quote(other.Name)}", SqlNulls.CanBeNull(other),
+                ComparisonOperator.Equal, $"{qualifier}.{Quote(own.Name)}", SqlNulls.CanBeNull(own)));
+        }
+
         var keys = _configuration.Keys.Select(key => Quote(key.Name)).ToList();
-        var inner = Derived(() => Statement(keyIn.Other, keys));
-        var alias = Alias();
-        var match = string.Join(" AND ", keys.Select(key => $"{alias}.{key} = {qualifier}.{key}"));
-        return $"{(keyIn.Negated ? "NOT " : string.Empty)}EXISTS (SELECT 1 FROM ({inner}) AS {alias} WHERE {match})";
+        return Exists(keys, alias => string.Join(" AND ", keys.Select(key => $"{alias}.{key} = {qualifier}.{key}")));
     }
 
     // ---------------------------------------------------------------- sets a predicate tests
@@ -249,23 +263,23 @@ internal sealed class SqlLevelRenderer<TEntity>
         }
     }
 
-    private string SetComparison(SetComparisonFilter filter)
+    private string SetComparison(SetComparisonFilter filter, bool orNull)
     {
-        var (left, leftNullable) = Scalar(filter.Scalar);
+        var (left, leftNullable, column) = Scalar(filter.Scalar);
         string right;
-        bool rightNullable;
+        var rightNullable = false;
+        RelationalColumn? compared = null;
         switch (filter.Value)
         {
             case SetScalar scalar:
-                (right, rightNullable) = Scalar(scalar);
+                (right, rightNullable, compared) = Scalar(scalar);
+                SqlNulls.RequireComparable(_dialect, column, filter.Operator, compared);
                 break;
-            case RowMember member:
-                right = $"{_current}.{Quote(ColumnOf(member.Path).Name)}";
-                rightNullable = SqlNulls.CanBeNull(ColumnOf(member.Path));
-                break;
-            case ParameterMember enclosing:
-                right = Enclosing(enclosing);
-                rightNullable = SqlNulls.CanBeNull(ColumnOf(enclosing.Path));
+            case RowMember or ParameterMember:
+                compared = ColumnOf(filter.Value is RowMember own ? own.Path : ((ParameterMember)filter.Value).Path);
+                SqlNulls.RequireComparable(_dialect, column, filter.Operator, compared);
+                right = filter.Value is ParameterMember enclosing ? Enclosing(enclosing) : $"{_current}.{Quote(compared.Name)}";
+                rightNullable = SqlNulls.CanBeNull(compared);
                 break;
             case null:
                 return filter.Operator switch
@@ -274,44 +288,50 @@ internal sealed class SqlLevelRenderer<TEntity>
                     ComparisonOperator.NotEqual => $"{left} IS NOT NULL",
                     _ => throw new NotSupportedException("An ordered comparison to null has no defined result."),
                 };
+            case var value when EnumOrder.IsOrdered(filter.Operator) && column is not null && SqlNulls.Labels(_dialect, column) is { } labels:
+                // The labels whose member satisfies the comparison: their text does not order as the members do.
+                var satisfying = EnumOrder.Satisfying(labels, filter.Operator, value)
+                    .Select(label => Bind(SqlFilterRenderer.Stored(_dialect, _configuration, column, label))).ToList();
+                var among = satisfying.Count > 0 ? $"{left} IN ({string.Join(", ", satisfying)})" : _dialect.FalseLiteral;
+                return orNull ? SqlNulls.OrNull(among, (left, leftNullable)) : among;
             default:
-                right = Bind(filter.Value);
-                rightNullable = false;
+                right = Bind(column is null ? filter.Value : SqlFilterRenderer.Stored(_dialect, _configuration, column, filter.Value));
                 break;
         }
 
-        return SqlNulls.Compare(left, leftNullable, filter.Operator, right, rightNullable);
+        var comparison = SqlNulls.Compare(left, leftNullable, filter.Operator, right, rightNullable);
+        return orNull ? SqlNulls.OrNull(comparison, (left, leftNullable), (right, rightNullable)) : comparison;
     }
 
-    private (string Sql, bool Nullable) Scalar(SetScalar scalar)
+    /// <summary>A scalar of a set as a subquery, whether it can be null, and the column it reads when it is one row's member.</summary>
+    private (string Sql, bool Nullable, RelationalColumn? Column) Scalar(SetScalar scalar)
     {
         var set = _translator.Translate(scalar.Set);
         switch (scalar.Kind)
         {
             case SetScalarKind.Count or SetScalarKind.LongCount:
                 var counted = scalar.Argument is { } predicate ? Filtered(set, predicate, negated: false) : set;
-                return ($"({Aggregate(counted, "COUNT(*)")})", false);
+                return ($"({Aggregate(counted, "COUNT(*)")})", false, null);
 
             case SetScalarKind.First or SetScalarKind.Last:
+                RequireRows(set, scalar.Kind.ToString());
                 var source = scalar.Argument is { } narrowing ? Filtered(set, narrowing, negated: false) : set;
                 var picked = source.Open();
                 if (scalar.Kind == SetScalarKind.Last)
                 {
-                    picked.Orderings = (picked.Orderings.Count > 0
-                            ? picked.Orderings
-                            : _configuration.Keys.Select(key => new SqlOrdering(key.Property.Name, false)).ToList())
-                        .Select(ordering => ordering.Inverted()).ToList();
+                    picked.Orderings = _translator.TieBroken(picked.Orderings).Select(ordering => ordering.Inverted()).ToList();
                 }
 
                 picked.Limit = 1;
-                var column = Quote(ColumnOf(scalar.Member!).Name);
-                return ($"({Statement(picked, [column])})", true);
+                var column = ColumnOf(scalar.Member!);
+                return ($"({Statement(picked, [Quote(column.Name)])})", true, column);
 
             default:
                 QueryValue computed;
                 Type type;
                 if (scalar.Argument is { } selector)
                 {
+                    RequireRows(set, scalar.Kind.ToString());
                     var lambda = Lambda(selector);
                     computed = ValueInterpreter.Interpret(lambda);
                     type = lambda.ReturnType;
@@ -321,8 +341,8 @@ internal sealed class SqlLevelRenderer<TEntity>
                     var projected = set.Projection
                                     ?? throw new NotSupportedException(
                                         $"{scalar.Kind} over the queried set needs a selector, or the set projected to one member.");
-                    computed = new ColumnValue(projected);
                     type = ColumnOf(projected).Property.PropertyType;
+                    computed = new ColumnValue(projected, type);
                 }
 
                 var value = SqlValueRenderer.Render(_dialect, _configuration, computed, _parameters);
@@ -337,13 +357,23 @@ internal sealed class SqlLevelRenderer<TEntity>
                         ? $"AVG(CAST({value} AS {_dialect.SqlType(typeof(double))}))"
                         : $"AVG({value})",
                 };
-                return ($"({Aggregate(set, aggregate)})", scalar.Kind != SetScalarKind.Sum);
+                return ($"({Aggregate(set, aggregate)})", scalar.Kind != SetScalarKind.Sum, null);
+        }
+    }
+
+    /// <summary>Refuses to read a member off a set whose rows stand for one member's values.</summary>
+    private static void RequireRows(SqlLevel set, string operation)
+    {
+        if (set.Projection is { } member)
+        {
+            throw new NotSupportedException($"{operation} reads a value's own member off a set projected to '{member}'.");
         }
     }
 
     /// <summary>A set narrowed by a predicate interpreted in its own scope — its references to enclosing rows kept.</summary>
     private static SqlLevel Filtered(SqlLevel set, LambdaNode predicate, bool negated)
     {
+        RequireRows(set, "A predicate");
         var filter = FilterInterpreter.Interpret(predicate);
         var row = predicate.Parameters is [var parameter, ..] ? parameter.Id : (int?)null;
         var target = set.Open();

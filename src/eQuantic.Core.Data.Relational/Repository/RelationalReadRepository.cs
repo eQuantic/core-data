@@ -161,11 +161,16 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 var sql = SelectSql([_configuration.Key], failing, null, false, 1, null);
                 return !await ScalarAsync(sql, plan.Parameters, _ => true, cancellationToken).ConfigureAwait(false);
             }
+        }
 
+        RefuseUnloaded(options, predicate);
+        if (plan.IsNative)
+        {
             RequireClientEvaluation(options, $"The predicate '{predicate.Body}' cannot be expressed in SQL");
         }
 
-        return (await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false)).All(predicate.Compile());
+        return (await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false))
+            .All(PredicateNormalizer.CompileResidual<TEntity>(predicate));
     }
 
     /// <inheritdoc />
@@ -1177,11 +1182,25 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     }
 
     /// <summary>The read composed whole when its options carry a customization, or null: a plain read goes straight to its statement.</summary>
-    private ComposedRead<TEntity>? Composed(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter) =>
-        ComposedRead<TEntity>.Applies(options)
-            ? ComposedRead<TEntity>.Compose(_dialect, _configuration, options!, GlobalFilter(options), callFilter,
-                UnitOfWork.RelationsRead(options!.IgnoreQueryFilters))
-            : null;
+    private ComposedRead<TEntity>? Composed(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter)
+    {
+        if (!ComposedRead<TEntity>.Applies(options))
+        {
+            return null;
+        }
+
+        if (options!.LocksRows)
+        {
+            // Over a derived table PostgreSQL would refuse some shapes and MySQL would lock nothing, without a word; and the
+            // rows of a read that ends in memory are chosen after the statement that could lock them.
+            throw new NotSupportedException(
+                "ForUpdate locks the rows of the table a read names, and a customization reads them through a query of its own; " +
+                "put the customization's filter and order in the options, or claim the rows by key.");
+        }
+
+        return ComposedRead<TEntity>.Compose(_dialect, _configuration, options, GlobalFilter(options), callFilter,
+            UnitOfWork.RelationsRead(options.IgnoreQueryFilters));
+    }
 
     /// <summary>What a plan's statement reads from: the table, or the customized read that stands for it under its name.</summary>
     private string From(RelationalSqlPlan plan) => plan.From ?? _dialect.Quote(_configuration.TableName);
@@ -1218,14 +1237,6 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         {
             throw new InvalidOperationException(
                 "A read with ForUpdate locks its rows until the transaction ends: begin one with BeginTransactionAsync first.");
-        }
-
-        if (locking && plan.From is not null)
-        {
-            // Over a derived table PostgreSQL would refuse some shapes and MySQL would lock nothing, without a word.
-            throw new NotSupportedException(
-                "ForUpdate locks the rows of the table a read names, and a customization reads them through a query of its own; " +
-                "put the customization's filter and order in the options, or claim the rows by key.");
         }
 
         var sql = $"SELECT {string.Join(", ", selected.Select(column => _dialect.Quote(column.Name)).Concat(extraColumns ?? []))}"
@@ -1307,7 +1318,9 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     {
         ReadShapes.RefuseRowWindow(options, "SumAsync");
         ReadShapes.RefuseRowLocks(options, "SumAsync");
-        var column = SumColumn(selector);
+
+        // A sum of a column adds in the column's type, and one of the column converted, in the wider type it asked for.
+        var column = SumColumn(selector, widened: false);
         if (LabelEnumOf(column) is { } labels)
         {
             throw EnumOrder.ArithmeticRefusal(labels, "SumAsync");
@@ -1332,6 +1345,11 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         return clientSum(await SelectAsync(options, null, null, false, cancellationToken).ConfigureAwait(false));
     }
 
+    /// <summary>Refuses to compute in memory with a relation the read does not include.</summary>
+    private void RefuseUnloaded(QueryOptions<TEntity>? options, LambdaExpression computed) =>
+        StoreRules.RefuseUnloaded(computed, UnitOfWork.Relations.Crossed,
+            member => options?.IncludePaths.Any(path => path.Split('.').Contains(member, StringComparer.OrdinalIgnoreCase)) == true);
+
     private static TSum Summed<TSum>(object result) =>
         (TSum)Convert.ChangeType(result, Nullable.GetUnderlyingType(typeof(TSum)) ?? typeof(TSum));
 
@@ -1343,6 +1361,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     private async Task<(bool Answered, TResult Value)> ComputedAsync<TResult>(LambdaExpression selector, QueryOptions<TEntity>? options,
         Func<string, string> aggregate, Func<object, TResult> convert, CancellationToken cancellationToken)
     {
+        RefuseUnloaded(options, selector);
         var plan = GatedPlan(options, null);
         if (!plan.IsNative)
         {
@@ -1397,10 +1416,14 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         }
     }
 
-    private RelationalColumn? SumColumn(LambdaExpression selector)
+    /// <summary>The column a selector reads as it is, or null when it computes something.</summary>
+    /// <param name="selector">The selector.</param>
+    /// <param name="widened">Whether a column converted to a wider number still counts as the column.</param>
+    private RelationalColumn? SumColumn(LambdaExpression selector, bool widened = true)
     {
         var body = selector.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
+        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary
+               && (widened ? !ValueInterpreter.Narrows(unary) : !ValueInterpreter.Converts(unary)))
         {
             body = unary.Operand;
         }

@@ -5,11 +5,17 @@ using System.Linq.Expressions;
 namespace eQuantic.Core.Data.Query;
 
 /// <summary>A value a store computes per row: a column, a constant, or arithmetic between them.</summary>
-internal abstract class QueryValue;
+/// <param name="type">The type C# computes it in.</param>
+internal abstract class QueryValue(Type type)
+{
+    /// <summary>The type C# computes it in, without its nullability.</summary>
+    public Type Type { get; } = Nullable.GetUnderlyingType(type) ?? type;
+}
 
 /// <summary>A mapped member of the row.</summary>
 /// <param name="path">The member path.</param>
-internal sealed class ColumnValue(string path) : QueryValue
+/// <param name="type">The member's type.</param>
+internal sealed class ColumnValue(string path, Type type) : QueryValue(type)
 {
     /// <summary>The member path.</summary>
     public string Path { get; } = path;
@@ -17,7 +23,8 @@ internal sealed class ColumnValue(string path) : QueryValue
 
 /// <summary>A constant.</summary>
 /// <param name="value">The value.</param>
-internal sealed class ConstantValue(object? value) : QueryValue
+/// <param name="type">The type it is used in.</param>
+internal sealed class ConstantValue(object? value, Type type) : QueryValue(type)
 {
     /// <summary>The value.</summary>
     public object? Value { get; } = value;
@@ -40,7 +47,11 @@ internal enum ArithmeticOperator
 }
 
 /// <summary>Two values combined by an operator.</summary>
-internal sealed class ArithmeticValue(ArithmeticOperator op, QueryValue left, QueryValue right) : QueryValue
+/// <param name="op">The operator.</param>
+/// <param name="left">The left operand.</param>
+/// <param name="right">The right operand.</param>
+/// <param name="type">The type C# computes it in.</param>
+internal sealed class ArithmeticValue(ArithmeticOperator op, QueryValue left, QueryValue right, Type type) : QueryValue(type)
 {
     /// <summary>The operator.</summary>
     public ArithmeticOperator Operator { get; } = op;
@@ -54,9 +65,21 @@ internal sealed class ArithmeticValue(ArithmeticOperator op, QueryValue left, Qu
 
 /// <summary>A value negated.</summary>
 /// <param name="operand">The operand.</param>
-internal sealed class NegatedValue(QueryValue operand) : QueryValue
+internal sealed class NegatedValue(QueryValue operand) : QueryValue(operand.Type)
 {
     /// <summary>The operand.</summary>
+    public QueryValue Operand { get; } = operand;
+}
+
+/// <summary>
+///     A value widened before it is computed with: <c>(decimal)line.Quantity / line.Packs</c>. It is the same number, but
+///     what is computed from it is not: two whole columns divided are truncated, and multiplied overflow, in the columns' type.
+/// </summary>
+/// <param name="operand">The value.</param>
+/// <param name="type">The wider type.</param>
+internal sealed class WidenedValue(QueryValue operand, Type type) : QueryValue(type)
+{
+    /// <summary>The value.</summary>
     public QueryValue Operand { get; } = operand;
 }
 
@@ -74,25 +97,28 @@ internal static class ValueInterpreter
 
     private static QueryValue Visit(Expression node, ParameterExpression row)
     {
+        if (!References(node, row))
+        {
+            // Parameter-free: a captured local, a literal, a computed constant — evaluated once, sent as a value.
+            return new ConstantValue(Expression.Lambda(node).Compile(preferInterpretation: true).DynamicInvoke(), node.Type);
+        }
+
         switch (node)
         {
             case UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion
                 when Widens(conversion.Operand.Type, conversion.Type):
-                return Visit(conversion.Operand, row);
+                var operand = Visit(conversion.Operand, row);
+                return operand.Type == (Nullable.GetUnderlyingType(conversion.Type) ?? conversion.Type)
+                    ? operand
+                    : new WidenedValue(operand, conversion.Type);
             case UnaryExpression { NodeType: ExpressionType.UnaryPlus } plus:
                 return Visit(plus.Operand, row);
             case UnaryExpression { NodeType: ExpressionType.Negate or ExpressionType.NegateChecked } negation:
                 return new NegatedValue(Visit(negation.Operand, row));
             case BinaryExpression binary when Arithmetic(binary) is { } op:
-                return new ArithmeticValue(op, Visit(binary.Left, row), Visit(binary.Right, row));
+                return new ArithmeticValue(op, Visit(binary.Left, row), Visit(binary.Right, row), binary.Type);
             case MemberExpression member when Path(member, row) is { } path:
-                return new ColumnValue(path);
-        }
-
-        if (!References(node, row))
-        {
-            // Parameter-free: a captured local, a literal, a computed constant — evaluated once, sent as a value.
-            return new ConstantValue(Expression.Lambda(node).Compile(preferInterpretation: true).DynamicInvoke());
+                return new ColumnValue(path, member.Type);
         }
 
         throw new NotSupportedException($"'{node}' is not arithmetic over mapped members and constants");
@@ -148,6 +174,21 @@ internal static class ValueInterpreter
         type = Nullable.GetUnderlyingType(type) ?? type;
         return type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte)
                || type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort) || type == typeof(sbyte);
+    }
+
+    /// <summary>Whether a conversion takes a number to another type that may not hold it: <c>(int)line.Price</c>.</summary>
+    internal static bool Narrows(UnaryExpression conversion) =>
+        conversion.NodeType is ExpressionType.Convert or ExpressionType.ConvertChecked
+        && Converts(conversion) && !Widens(conversion.Operand.Type, conversion.Type);
+
+    /// <summary>Whether a conversion takes a number to another numeric type, the nullable of its own apart.</summary>
+    internal static bool Converts(UnaryExpression conversion)
+    {
+        var source = Nullable.GetUnderlyingType(conversion.Operand.Type) ?? conversion.Operand.Type;
+        var target = Nullable.GetUnderlyingType(conversion.Type) ?? conversion.Type;
+        return source != target && Numeric(source) && Numeric(target);
+
+        static bool Numeric(Type type) => type == typeof(decimal) || type == typeof(double) || type == typeof(float) || Integral(type);
     }
 
     /// <summary>Whether the conversion is one C# makes implicitly between numbers — it never changes a value's meaning.</summary>

@@ -20,15 +20,17 @@ internal sealed class LoweredRead<TEntity>
 {
     private readonly RecordedRead<TEntity> _read;
     private readonly IQueryable<TEntity> _query;
+    private readonly StoreRules _rules;
     private readonly bool _unrecorded;
     private readonly bool _ignoresFilters;
     private readonly int _lowered;
     private readonly List<MethodCallExpression> _steps;
 
-    private LoweredRead(RecordedRead<TEntity> read, IQueryable<TEntity> query, bool unrecorded, bool ignoresFilters)
+    private LoweredRead(RecordedRead<TEntity> read, IQueryable<TEntity> query, StoreRules rules, bool unrecorded, bool ignoresFilters)
     {
         _read = read;
         _query = query;
+        _rules = rules;
         _unrecorded = unrecorded;
         _ignoresFilters = ignoresFilters;
         _steps = Steps(query.Expression);
@@ -49,6 +51,12 @@ internal sealed class LoweredRead<TEntity>
             }
 
             _lowered++;
+        }
+
+        // Said before anything is read: no opt-in would let these steps run.
+        foreach (var argument in _steps.Skip(_lowered).SelectMany(step => step.Arguments.Skip(1)))
+        {
+            rules.RefuseRelations(argument);
         }
 
         if (filter is not null)
@@ -99,20 +107,21 @@ internal sealed class LoweredRead<TEntity>
     /// <summary>Lowers the read, or answers null when its options carry no customization.</summary>
     /// <param name="options">The options.</param>
     /// <param name="callFilter">The call's own filter, which applies before the after-customization.</param>
-    public static LoweredRead<TEntity>? Of(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter) =>
+    /// <param name="rules">What the steps left to run in memory keep to.</param>
+    public static LoweredRead<TEntity>? Of(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter, StoreRules rules) =>
         options is { BeforeCustomization: not null } or { AfterCustomization: not null }
-            ? Lower(RecordedRead<TEntity>.Record(options, globalFilter: null, callFilter), options)
+            ? Lower(RecordedRead<TEntity>.Record(options, globalFilter: null, callFilter), options, rules)
             : null;
 
-    private static LoweredRead<TEntity> Lower(RecordedRead<TEntity> read, QueryOptions<TEntity> options) =>
-        new(read, read.Query, read.UnrecordedStage is not null, options.IgnoreQueryFilters);
+    private static LoweredRead<TEntity> Lower(RecordedRead<TEntity> read, QueryOptions<TEntity> options, StoreRules rules) =>
+        new(read, read.Query, rules, read.UnrecordedStage is not null, options.IgnoreQueryFilters);
 
     /// <summary>Runs what is left over the rows of the lowered part, each set a step tests read whole.</summary>
     public async Task<List<TEntity>> FinishAsync(List<TEntity> rows, Func<LoweredRead<TEntity>, Task<List<TEntity>>> readAsync)
     {
         if (_unrecorded)
         {
-            return _read.Remainder!(rows.AsQueryable()).ToList();
+            return _read.Remainder!(_rules.Over(rows)).ToList();
         }
 
         if (_lowered == _steps.Count)
@@ -137,12 +146,12 @@ internal sealed class LoweredRead<TEntity>
             }
 
             sets[set] = set is IQueryable<TEntity> query
-                ? (await readAsync(new LoweredRead<TEntity>(_read, query, unrecorded: false, _ignoresFilters)).ConfigureAwait(false)).AsQueryable()
+                ? (await readAsync(new LoweredRead<TEntity>(_read, query, _rules, unrecorded: false, _ignoresFilters)).ConfigureAwait(false)).AsQueryable()
                 : throw new NotSupportedException("A step that runs client-side tests a projection of the queried set; test the set itself.");
         }
 
         var rebound = RecordedSets.Rebind(_query.Expression, source, Expression.Constant(handed), sets);
-        return handed.Provider.CreateQuery<TEntity>(rebound).ToList();
+        return _rules.Run<TEntity>(rebound);
     }
 
     private bool TryLower(MethodCallExpression step, ref Expression<Func<TEntity, bool>>? filter,

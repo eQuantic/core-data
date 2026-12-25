@@ -37,6 +37,7 @@ table would, so everything else the engine does (paging, counting, grouping, rel
 | `query.Any(…)`, `query.All(…)` inside a `Where` | `EXISTS`, `NOT EXISTS`, correlated |
 | `query.Count(…)`, `Max`, `Min`, `Sum`, `Average`, `First().Member`, compared to a value | a correlated scalar subquery |
 | `query.Select(x => x.Member).Contains(value)` | a correlated `EXISTS` |
+| the same set after `Distinct`, `Union`, `Intersect`, `Except`, `Skip`, `Take` | the operator over the member's values, not over the rows |
 | `Distinct`, `Concat`, `Union`, `Intersect`, `Except` | `UNION ALL` and tests on the key |
 | `DistinctBy`, `TakeWhile`, `SkipWhile`, `SkipLast` | `ROW_NUMBER()` and running counts |
 | `TakeLast`, `Reverse` | the order inverted |
@@ -47,10 +48,12 @@ order is its customer's newest when the newer one is closed.
 
 Correlated subqueries want an index on what correlates them: for the example, `(CustomerId, PlacedAt)`.
 
-What is left is code the database cannot run, such as a method of your own. It needs
-`.AllowClientEvaluation()`, runs over the rows the database selected, and a set it tests is read whole. So
-does a customization that runs the query while building it (`query.Take(query.Count() / 2)`). Without the
-opt-in the read throws and names the step.
+Rows that tie on an order are taken by their key, so a `Take` keeps the same ones on every run.
+
+What is left is code the database cannot run: a method of your own, a delegate you captured, an indexed
+`Where((order, index) => …)`. It needs `.AllowClientEvaluation()`, runs over the rows the database selected,
+and a set it tests is read whole. So does a customization that runs the query while building it
+(`query.Take(query.Count() / 2)`). Without the opt-in the read throws and names the step.
 
 Two things are refused outright: `ForUpdate`, which locks the rows of a table and not of a query, and
 keyset paging over a customization that orders the read.
@@ -65,6 +68,19 @@ CQL has no subquery, offset or set operator. A customization's filters join the 
 same `.AllowFiltering()` rule; an order along the clustering key joins its order, and `Take` is the
 statement's `LIMIT`. Any other step, and an aggregate over a `Take`, runs client-side behind
 `.AllowClientEvaluation()`.
+
+### The steps that run in memory
+
+On the relational stores and on Cassandra, a step behind the opt-in keeps to the store's rules, so where it
+runs does not change what it answers:
+
+- A null is placed where the store places it: last in an ascending order on PostgreSQL, first on the others.
+- A test on the text of a member that is null fails, and does not throw.
+- A row is its key: `Distinct`, `Union`, `Except` and `Contains` match rows of two reads.
+- Text is ordered by code point, whatever the machine's culture. A relational database orders it by the
+  column's collation, so sort text before the step that has to run in memory if that order matters.
+- A relation cannot be read there, because the rows carry none: `query.Take(10).Where(o => MyRule(o)).Where(o => o.Lines.Any())`
+  throws before anything is read, with the opt-in too. Test the relation first.
 
 ### MongoDB, Cosmos DB, Entity Framework
 

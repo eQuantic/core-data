@@ -24,7 +24,7 @@ public static class FilterInterpreter
 {
     /// <summary>
     ///     The parameter whose members are the columns of the row being tested, while a lambda is interpreted in
-    ///     scope (<see cref="Interpret(LambdaNode)" />): members read from any other parameter belong to an
+    ///     scope (<see cref="Interpret(LambdaNode, ExpressionNode)" />): members read from any other parameter belong to an
     ///     enclosing row and become <see cref="ParameterMember" /> values. Unset, every parameter-rooted member is a
     ///     column — a top-level predicate has only one parameter. Interpretation never awaits, so the scope cannot
     ///     leak across threads.
@@ -53,7 +53,7 @@ public static class FilterInterpreter
     ///     <see cref="Interpret(ExpressionNode)" />.
     /// </summary>
     /// <param name="predicate">The predicate lambda.</param>
-    public static LambdaNode ToNode(LambdaExpression predicate) => (LambdaNode)NodeEvaluation.Serializer.ToNode(predicate);
+    public static LambdaNode ToNode(LambdaExpression predicate) => (LambdaNode)NodeEvaluation.ToNode(predicate);
 
     /// <summary>Interprets a node-model predicate body (or one of its conjuncts/branches) into the filter model.</summary>
     /// <param name="body">The predicate body node.</param>
@@ -275,6 +275,13 @@ public static class FilterInterpreter
             // C# lifts an ordered comparison of a nullable member, and a lifted comparison is false for null: its
             // negation holds for null, which the reversed comparison alone would not say (null <= v is not true either).
             var negated = Compare(binary, Negated(op));
+            if (EnumOrder.IsOrdered(op) && negated is SetComparisonFilter or ComparisonFilter { Value: ParameterMember }
+                    or FunctionFilter { Value: ParameterMember })
+            {
+                // Both sides are the store's to read, and it knows which of them can be null.
+                return new NegatedOrderFilter(negated);
+            }
+
             return op is not (ComparisonOperator.Equal or ComparisonOperator.NotEqual) && Lifted(binary)
                                                                                      && negated is ComparisonFilter { Value: not null } comparison
                 ? new LogicalFilter(LogicalOperator.Or, [negated, new ComparisonFilter(comparison.Member, ComparisonOperator.Equal, null)])

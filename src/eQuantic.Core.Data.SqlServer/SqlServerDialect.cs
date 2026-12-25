@@ -332,6 +332,15 @@ public class SqlServerDialect : SqlDialect
         return normalized is "datetime2" or "datetimeoffset" or "time" ? normalized + "(7)" : normalized;
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    ///     Decimal arithmetic has 38 digits to share, and what the operands claim before the point the quotient loses after
+    ///     it: a whole number becomes a decimal with room for its twenty digits and no more.
+    /// </remarks>
+    internal override string Widened(string value, Type from, Type to) =>
+        to == typeof(decimal) ? $"CAST({value} AS decimal(20, 0))" : base.Widened(value, from, to);
+
+    /// <inheritdoc />
     public override string SqlType(Type type)
     {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;

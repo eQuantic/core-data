@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq.Expressions;
 using eQuantic.Core.Data.Repository.Options;
 
@@ -36,15 +35,7 @@ internal sealed class PlacedKey : IComparable<PlacedKey>, IComparable
                 selector.Parameters);
 
     /// <inheritdoc />
-    public int CompareTo(PlacedKey? other)
-    {
-        if (_key is null || other?._key is null)
-        {
-            return _key is null && other?._key is null ? 0 : (_key is null) == _missingFirst ? -1 : 1;
-        }
-
-        return Comparer<object>.Default.Compare(_key, other._key);
-    }
+    public int CompareTo(PlacedKey? other) => ReadShapes.CompareKeys(_key, other?._key, _missingFirst);
 
     int IComparable.CompareTo(object? obj) => CompareTo(obj as PlacedKey);
 }

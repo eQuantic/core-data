@@ -16,14 +16,26 @@ internal sealed class ComposedRead<TEntity>
     where TEntity : class
 {
     private readonly RelationalTranslator<TEntity> _translator;
+    private readonly StoreRules _rules;
 
-    private ComposedRead(RecordedRead<TEntity> read, IQueryable<TEntity> query, RelationalTranslator<TEntity> translator, bool unrecorded)
+    private ComposedRead(RecordedRead<TEntity> read, IQueryable<TEntity> query, RelationalTranslator<TEntity> translator, StoreRules rules,
+        bool unrecorded)
     {
         Read = read;
         Query = query;
         Unrecorded = unrecorded;
         _translator = translator;
+        _rules = rules;
         Translation = translator.TranslateRead(translator.Read(query.Expression));
+
+        // Said before anything is read: no opt-in would let these steps run.
+        for (var depth = Translation.SplitDepth ?? int.MaxValue; depth <= Translation.Steps.Count; depth++)
+        {
+            foreach (var argument in ((MethodCallExpression)Spine(query.Expression, depth)).Arguments.Skip(1))
+            {
+                rules.RefuseRelations(argument, Translation.SplitReason);
+            }
+        }
     }
 
     /// <summary>The recorded read.</summary>
@@ -54,11 +66,12 @@ internal sealed class ComposedRead<TEntity>
     {
         var read = RecordedRead<TEntity>.Record(options, globalFilter, callFilter);
         var translator = new RelationalTranslator<TEntity>(dialect, configuration, read.Recorder, relations);
-        return new ComposedRead<TEntity>(read, read.Query, translator, read.UnrecordedStage is not null);
+        var rules = new StoreRules(typeof(TEntity), configuration.Keys.Select(key => key.Property).ToList(), relations.Crossed, dialect.SortsNullsLast);
+        return new ComposedRead<TEntity>(read, read.Query, translator, rules, read.UnrecordedStage is not null);
     }
 
     /// <summary>A set a client-side step tests, as a read of its own: whole, whatever page the read itself is cut to.</summary>
-    public ComposedRead<TEntity> Of(IQueryable<TEntity> set) => new(Read, set, _translator, unrecorded: false);
+    public ComposedRead<TEntity> Of(IQueryable<TEntity> set) => new(Read, set, _translator, _rules, unrecorded: false);
 
     /// <summary>The set an unrecorded customization has to be run on, as a read of its own.</summary>
     public ComposedRead<TEntity> Handed() => Of(Query);
@@ -72,20 +85,21 @@ internal sealed class ComposedRead<TEntity>
         return new RelationalSqlPlan(string.Empty, parameters, Translation.Residual)
         {
             From = $"({renderer.Rows(Translation.Level)}) AS {table}",
-            Order = renderer.OrderTerms(Translation.Level, table),
+            Order = renderer.OrderTerms(Translation.Level, table, tieBroken: HasClientSteps),
             ClientSteps = HasClientSteps ? this : null,
         };
     }
 
     /// <summary>
-    ///     Runs the rest of the read over the rows the store returned: LINQ to Objects from the first step the store could
-    ///     not take, every set a step tests read whole through <paramref name="readAsync" />.
+    ///     Runs the rest of the read over the rows the store returned: LINQ to Objects, kept to the store's rules
+    ///     (<see cref="StoreRules" />), from the first step the store could not take, every set a step tests read whole through
+    ///     <paramref name="readAsync" />.
     /// </summary>
     public async Task<List<TEntity>> FinishAsync(List<TEntity> rows, Func<ComposedRead<TEntity>, Task<List<TEntity>>> readAsync)
     {
         if (Unrecorded)
         {
-            return Read.Remainder!(rows.AsQueryable()).ToList();
+            return Read.Remainder!(_rules.Over(rows)).ToList();
         }
 
         if (Translation.SplitDepth is not { } depth)
@@ -117,7 +131,7 @@ internal sealed class ComposedRead<TEntity>
         }
 
         var rebound = RecordedSets.Rebind(Query.Expression, source, Expression.Constant(handed), sets);
-        return handed.Provider.CreateQuery<TEntity>(rebound).ToList();
+        return _rules.Run<TEntity>(rebound);
     }
 
     /// <summary>The node <paramref name="depth" /> calls up the read's spine: 0 is the recording's root.</summary>

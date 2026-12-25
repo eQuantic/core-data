@@ -9,6 +9,44 @@ internal static class SqlNulls
 {
     private static readonly ConcurrentDictionary<PropertyInfo, bool> Nullability = new();
 
+    /// <summary>
+    ///     A comparison that also holds when a side that can be null is: the negation of an ordered one, which C# answers
+    ///     false to for a null.
+    /// </summary>
+    public static string OrNull(string comparison, params (string Sql, bool Nullable)[] sides)
+    {
+        var nulls = sides.Where(side => side.Nullable).Select(side => $"{side.Sql} IS NULL").ToList();
+        return nulls.Count == 0 ? comparison : $"({comparison} OR {string.Join(" OR ", nulls)})";
+    }
+
+    /// <summary>The enum a column holds the labels of, or <c>null</c>.</summary>
+    public static Type? Labels(SqlDialect dialect, RelationalColumn column) =>
+        column.Converter is null && dialect.NativeEnumOf(column.StoredType) is { } native ? native.EnumType : null;
+
+    /// <summary>
+    ///     Refuses to compare what is not stored in one form: a converter's scalar, an enum's label or a list's JSON with
+    ///     anything but another of the same, and any of the labels by their order, which is not their members'.
+    /// </summary>
+    /// <param name="dialect">The dialect.</param>
+    /// <param name="left">The column on the left, or <c>null</c> for a value the store computes.</param>
+    /// <param name="op">The comparison.</param>
+    /// <param name="right">The column on the right, or <c>null</c> for a value the store computes.</param>
+    public static void RequireComparable(SqlDialect dialect, RelationalColumn? left, ComparisonOperator op, RelationalColumn? right)
+    {
+        var labels = left is null ? null : Labels(dialect, left);
+        if (left is not { IsJsonList: true } && right is not { IsJsonList: true }
+            && Equals(left?.Converter, right?.Converter)
+            && labels == (right is null ? null : Labels(dialect, right))
+            && (labels is null || !EnumOrder.IsOrdered(op)))
+        {
+            return;
+        }
+
+        throw new NotSupportedException(
+            $"{string.Join(" and ", new[] { left, right }.OfType<RelationalColumn>().Select(column => $"'{column.Property.Name}'").Distinct())} " +
+            "is not stored in a form the store can compare as the member's value.");
+    }
+
     /// <summary>Compares two operands with C#'s null semantics: <c>null == null</c> holds, <c>null != x</c> holds.</summary>
     public static string Compare(string left, bool leftNullable, ComparisonOperator op, string right, bool rightNullable) => op switch
     {

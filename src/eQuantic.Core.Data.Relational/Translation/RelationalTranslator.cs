@@ -62,7 +62,7 @@ internal sealed class RelationalTranslator<TEntity>
     ///     interpreted, and each test across a relation marked for a correlated <c>EXISTS</c>.
     /// </summary>
     public ExpressionNode Read(Expression query) =>
-        NodeEvaluation.Serializer.ToNode(new RelationMarker(Relations).Visit(PredicateNormalizer.Normalize(query)));
+        NodeEvaluation.ToNode(new RelationMarker(Relations).Visit(PredicateNormalizer.Normalize(query)));
 
     /// <summary>The dialect the levels render to.</summary>
     public SqlDialect Dialect => _dialect;
@@ -80,7 +80,7 @@ internal sealed class RelationalTranslator<TEntity>
         var level = Root(root);
         for (var index = 0; index < steps.Count; index++)
         {
-            level = Apply(level, steps[index], residual: null, last: index == steps.Count - 1);
+            level = Apply(level, steps[index], residual: null, inSet: true);
         }
 
         return level;
@@ -111,7 +111,7 @@ internal sealed class RelationalTranslator<TEntity>
             {
                 var before = residual.Count;
                 _pushed = true;
-                level = Apply(level, step, residual, last: false);
+                level = Apply(level, step, residual, inSet: false);
 
                 // A filter none of whose parts the store could take runs client-side as a whole; one the store took
                 // part of says which part it left.
@@ -168,11 +168,18 @@ internal sealed class RelationalTranslator<TEntity>
         return query.IsRoot ? SqlLevel.Table() : Translate(Read(query.Expression));
     }
 
-    private SqlLevel Apply(SqlLevel level, MethodCallNode step, List<LambdaExpression>? residual, bool last)
+    private SqlLevel Apply(SqlLevel level, MethodCallNode step, List<LambdaExpression>? residual, bool inSet)
     {
         if (!SetExpressions.IsQueryable(step))
         {
             throw new NotSupportedException($"'{step.Method.Name}' is not a LINQ operator the store can translate.");
+        }
+
+        // The rows of a projected set stand for values: what counts, pages or compares them works on the values, and what
+        // reads a member off a row has none to read.
+        if (level.Projection is not null && !OverValues.Contains(step.Method.Name))
+        {
+            throw new NotSupportedException($"'{step.Method.Name}' over a set projected to '{level.Projection}' has no translation to SQL.");
         }
 
         var arguments = step.Arguments!;
@@ -189,7 +196,7 @@ internal sealed class RelationalTranslator<TEntity>
             case ("Take", 2) when !IsRange(arguments[1]):
                 return Take(level, Count(arguments[1]));
             case ("Distinct", 1):
-                return level.MayHaveDuplicates ? FirstPerKey(level, KeyMembers()) : level;
+                return Unique(level);
             case ("DistinctBy", 2):
                 return FirstPerKey(level, Members(Lambda(arguments[1])));
             case ("Reverse", 1):
@@ -203,17 +210,24 @@ internal sealed class RelationalTranslator<TEntity>
             case ("Concat", 2):
                 return SqlLevel.UnionAll(level, Translate(arguments[1]));
             case ("Union", 2):
-                return FirstPerKey(SqlLevel.UnionAll(level, Translate(arguments[1])), KeyMembers());
+                return Unique(SqlLevel.UnionAll(level, Translate(arguments[1])));
             case ("Intersect" or "Except", 2):
                 return KeyIn(level, Translate(arguments[1]), negated: step.Method.Name == "Except");
-            case ("AsQueryable" or "Cast" or "OfType", 1) when SameElement(step):
+            case ("AsQueryable", 1):
+            case ("Cast" or "OfType", 1) when SameElement(step):
                 return level;
             case ("Select", 2):
-                return Select(level, Lambda(arguments[1]), last);
+                return Select(level, Lambda(arguments[1]), inSet);
         }
 
         throw new NotSupportedException($"'{step.Method.Name}' has no translation to SQL.");
     }
+
+    /// <summary>The operators that mean over a set's values what they mean over its rows.</summary>
+    private static readonly HashSet<string> OverValues = new(StringComparer.Ordinal)
+    {
+        "Skip", "Take", "TakeLast", "SkipLast", "Reverse", "Distinct", "Concat", "Union", "Intersect", "Except", "AsQueryable", "Select",
+    };
 
     /// <summary>Operators a per-row filter commutes with: running the filter after them changes nothing.</summary>
     private static bool Commutes(MethodCallNode step) => step.Method.Name is "Where" or "OrderBy" or "OrderByDescending"
@@ -224,6 +238,11 @@ internal sealed class RelationalTranslator<TEntity>
 
     private SqlLevel Where(SqlLevel level, LambdaNode predicate, List<LambdaExpression>? residual)
     {
+        if (predicate.Parameters.Count != 1)
+        {
+            throw new NotSupportedException("The indexed Where has no translation to SQL.");
+        }
+
         var target = level.Open();
         var row = Row(predicate);
 
@@ -289,6 +308,8 @@ internal sealed class RelationalTranslator<TEntity>
 
     private SqlOrdering Ordering(LambdaNode key, bool descending)
     {
+        RequireWhole(key);
+
         // A sort of the options that places its nulls wraps its key to say so.
         var nulls = NullsOrder.Default;
         if (NodeEvaluation.Unwrap(key.Body) is MethodCallNode { Method.Name: nameof(PlacedKey.Of), Arguments: [var placed, var where, _] } call
@@ -340,7 +361,7 @@ internal sealed class RelationalTranslator<TEntity>
     private SqlLevel Reverse(SqlLevel level)
     {
         var target = level.Open();
-        target.Orderings = Ordered(target).Select(ordering => ordering.Inverted()).ToList();
+        target.Orderings = Inverted(target);
         return target;
     }
 
@@ -348,11 +369,11 @@ internal sealed class RelationalTranslator<TEntity>
     {
         var source = level.Open();
         var original = Ordered(source);
-        source.Orderings = original.Select(ordering => ordering.Inverted()).ToList();
+        source.Orderings = Inverted(source);
         source.Limit = Math.Max(count, 0);
 
         var outer = SqlLevel.Over(source);
-        outer.Orderings = original.ToList();
+        outer.Orderings = original;
         return outer;
     }
 
@@ -360,10 +381,9 @@ internal sealed class RelationalTranslator<TEntity>
     {
         var original = Ordered(level);
         var column = Helper();
-        var window = new SqlWindow(column, SqlWindowKind.RowNumber, [],
-            TieBroken(original.Select(ordering => ordering.Inverted())), null, null);
+        var window = new SqlWindow(column, SqlWindowKind.RowNumber, [], Inverted(level), null, null);
         var outer = Windowed(level, window, new SqlHelperTest(column, ">", Math.Max(count, 0)));
-        outer.Orderings = original.ToList();
+        outer.Orderings = original;
         return outer;
     }
 
@@ -380,14 +400,18 @@ internal sealed class RelationalTranslator<TEntity>
         }
 
         var column = Helper();
-        var window = new SqlWindow(column, SqlWindowKind.RunningFailures, [], TieBroken(Ordered(level)), test, Row(predicate));
+        var window = new SqlWindow(column, SqlWindowKind.RunningFailures, [], TieBroken(level.Orderings), test, Row(predicate));
         return Windowed(level, window, new SqlHelperTest(column, take ? "=" : ">", 0));
     }
+
+    /// <summary>One row per key, or per value once the set is projected to a member.</summary>
+    private SqlLevel Unique(SqlLevel level) =>
+        level.MayHaveDuplicates ? FirstPerKey(level, level.Projection is { } member ? [member] : KeyMembers()) : level;
 
     private SqlLevel FirstPerKey(SqlLevel level, IReadOnlyList<string> members)
     {
         var column = Helper();
-        var window = new SqlWindow(column, SqlWindowKind.RowNumber, members, TieBroken(Ordered(level)), null, null);
+        var window = new SqlWindow(column, SqlWindowKind.RowNumber, members, TieBroken(level.Orderings), null, null);
         var outer = Windowed(level, window, new SqlHelperTest(column, "=", 1));
         outer.MayHaveDuplicates = false;
         return outer;
@@ -396,26 +420,27 @@ internal sealed class RelationalTranslator<TEntity>
     private SqlLevel KeyIn(SqlLevel level, SqlLevel other, bool negated)
     {
         var target = level.Open();
-        target.Conditions.Add(new SqlKeyIn(other, negated));
-        return target.MayHaveDuplicates ? FirstPerKey(target, KeyMembers()) : target;
+        target.Conditions.Add(new SqlKeyIn(other, negated, level.Projection));
+        return Unique(target);
     }
 
-    private SqlLevel Select(SqlLevel level, LambdaNode selector, bool last)
+    private SqlLevel Select(SqlLevel level, LambdaNode selector, bool inSet)
     {
         // The identity projection is a no-op; projecting to one member is how a set offers values to Contains,
-        // Max and their kin, so it is only accepted as the set's last step.
+        // Max and their kin. The read itself answers entities.
         if (NodeEvaluation.Unwrap(selector.Body) is ParameterNode parameter && parameter.Id == Row(selector))
         {
             return level;
         }
 
-        if (!last)
+        if (!inSet || level.Projection is not null)
         {
-            throw new NotSupportedException("A projection has no translation unless it is the last step of a set.");
+            throw new NotSupportedException("A projection has no translation unless it takes one member of the rows of a set a predicate tests.");
         }
 
         var target = level.Pages ? SqlLevel.Over(level) : level;
         target.Projection = Mapped(selector);
+        target.MayHaveDuplicates |= KeyMembers() is not [var key] || key != target.Projection;
         return target;
     }
 
@@ -452,11 +477,22 @@ internal sealed class RelationalTranslator<TEntity>
 
     private string Mapped(LambdaNode key)
     {
+        RequireWhole(key);
         var path = FilterInterpreter.KeyPath(key)
                    ?? throw new NotSupportedException($"'{Text(key)}' is not a member of the row.");
         return _configuration.ColumnFor(path) is not null
             ? path
             : throw new NotSupportedException($"'{typeof(TEntity).Name}' has no mapped member '{path}'.");
+    }
+
+    /// <summary>Refuses a key that a conversion takes something from: <c>(int)order.Total</c> is not the column.</summary>
+    private static void RequireWhole(LambdaNode key)
+    {
+        if (key.Body is UnaryNode && NodeEvaluation.Serializer.ToExpression(key) is LambdaExpression { Body: UnaryExpression conversion }
+                                  && ValueInterpreter.Narrows(conversion))
+        {
+            throw new NotSupportedException($"'{Text(key)}' is not the value the column holds.");
+        }
     }
 
     private IReadOnlyList<string> Members(LambdaNode key)
@@ -476,8 +512,11 @@ internal sealed class RelationalTranslator<TEntity>
     private List<SqlOrdering> Ordered(SqlLevel level) =>
         level.Orderings.Count > 0 ? level.Orderings.ToList() : KeyMembers().Select(member => new SqlOrdering(member, false)).ToList();
 
+    /// <summary>The level's order the other way round, down to its ties.</summary>
+    private List<SqlOrdering> Inverted(SqlLevel level) => TieBroken(level.Orderings).Select(ordering => ordering.Inverted()).ToList();
+
     /// <summary>An ordering that ends with the key, so rows that tie are taken in the same order on every run.</summary>
-    private List<SqlOrdering> TieBroken(IEnumerable<SqlOrdering> ordering)
+    public List<SqlOrdering> TieBroken(IEnumerable<SqlOrdering> ordering)
     {
         var result = ordering.ToList();
         foreach (var key in KeyMembers())

@@ -115,6 +115,18 @@ internal sealed class SetComparisonFilter(SetScalar scalar, ComparisonOperator o
 }
 
 /// <summary>
+///     The negation of an ordered comparison whose two sides the store reads: <c>!(newer.ShippedAt &gt; order.ShippedAt)</c>.
+///     C# answers false to the comparison when a side is null, so its negation holds then, which the reversed comparison
+///     alone would not say.
+/// </summary>
+/// <param name="reversed">The comparison reversed (<c>newer.ShippedAt &lt;= order.ShippedAt</c>).</param>
+internal sealed class NegatedOrderFilter(QueryFilter reversed) : QueryFilter
+{
+    /// <summary>The comparison reversed.</summary>
+    public QueryFilter Reversed { get; } = reversed;
+}
+
+/// <summary>
 ///     Recognises the shapes of a predicate that range over a set of the read's own recording. Recognition is
 ///     structural and cheap: nothing is evaluated, and a predicate that touches no recorded set is never matched.
 /// </summary>

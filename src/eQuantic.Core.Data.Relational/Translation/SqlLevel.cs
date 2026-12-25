@@ -64,9 +64,15 @@ internal sealed class SqlHelperTest(string column, string op, long value) : SqlC
     public long Value { get; } = value;
 }
 
-/// <summary>Whether the row's key appears among another level's rows — <c>Intersect</c>, or with <see cref="Negated" />, <c>Except</c>.</summary>
-internal sealed class SqlKeyIn(SqlLevel other, bool negated) : SqlCondition
+/// <summary>
+///     Whether the row appears among another level's — <c>Intersect</c>, or with <see cref="Negated" />, <c>Except</c>: its
+///     key, or its value when the rows were projected to a member.
+/// </summary>
+internal sealed class SqlKeyIn(SqlLevel other, bool negated, string? member) : SqlCondition
 {
+    /// <summary>The member the rows were projected to, or null to look for their key.</summary>
+    public string? Member { get; } = member;
+
     /// <summary>The level whose keys are looked at.</summary>
     public SqlLevel Other { get; } = other;
 
@@ -143,10 +149,10 @@ internal sealed class SqlLevel
     /// <summary>The helper column computed over this level's rows, or null.</summary>
     public SqlWindow? Window { get; set; }
 
-    /// <summary>Whether two rows may share a key — only downstream of a <c>Concat</c>.</summary>
+    /// <summary>Whether two rows may share a key, downstream of a <c>Concat</c>, or a value, once projected to a member.</summary>
     public bool MayHaveDuplicates { get; set; }
 
-    /// <summary>The member a set was projected to by a trailing <c>Select</c>, or null.</summary>
+    /// <summary>The member a set was projected to, or null: its rows then stand for that member's values.</summary>
     public string? Projection { get; set; }
 
     /// <summary>Whether the level skips or limits rows.</summary>
@@ -173,6 +179,9 @@ internal sealed class SqlLevel
         Left = left,
         Right = right,
         MayHaveDuplicates = true,
+        Projection = left.Projection == right.Projection
+            ? left.Projection
+            : throw new NotSupportedException("Sets projected to two different members do not combine in the store."),
     };
 
     /// <summary>
