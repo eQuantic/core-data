@@ -27,10 +27,13 @@ public sealed class CosmosTestServer
     public const string UsersContainer = "users";
     public const string ParcelsContainer = "parcels";
     public const string ParcelItemsContainer = "parcel_items";
+    public const string ShipmentsContainer = "shipments";
+    public const string CarriersContainer = "carriers";
+    public const string LegsContainer = "legs";
 
     private static readonly string[] RelationContainers =
         ["rel_items", "rel_mentions", "rel_runs", "rel_boxes", "rel_artifacts", "rel_repos", "rel_spaces", "shape_logs", "shape_runners",
-            ParcelsContainer, ParcelItemsContainer];
+            ParcelsContainer, ParcelItemsContainer, ShipmentsContainer, CarriersContainer, LegsContainer];
 
     // The well-known emulator account key (identical across the classic and vNext emulators).
     private const string EmulatorKey = "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==";
@@ -177,7 +180,10 @@ public sealed class CosmosTestServer
         .Entity<RelCompany>(entity => entity.Container(ContainerName).PartitionKey(x => x.Category))
         .Entity<RelTicket>(entity => entity.Container(ContainerName).PartitionKey(x => x.Category))
         .Entity<NegatedFilters.Contract.Parcel>(entity => entity.Container(ParcelsContainer).PartitionKey(x => x.Category))
-        .Entity<NegatedFilters.Contract.ParcelItem>(entity => entity.Container(ParcelItemsContainer).PartitionKey(x => x.Category));
+        .Entity<NegatedFilters.Contract.ParcelItem>(entity => entity.Container(ParcelItemsContainer).PartitionKey(x => x.Category))
+        .Entity<ComputedFilters.Contract.Shipment>(entity => entity.Container(ShipmentsContainer).PartitionKey(x => x.Category))
+        .Entity<ComputedFilters.Contract.Carrier>(entity => entity.Container(CarriersContainer).PartitionKey(x => x.Category))
+        .Entity<ComputedFilters.Contract.Leg>(entity => entity.Container(LegsContainer).PartitionKey(x => x.Category));
 
     [OneTimeTearDown]
     public async Task StopAsync()
