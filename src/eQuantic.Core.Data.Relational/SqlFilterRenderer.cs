@@ -1,6 +1,26 @@
 using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Relational.Translation;
 
 namespace eQuantic.Core.Data.Relational;
+
+/// <summary>
+///     What a predicate needs from the query it sits in when it reaches beyond its own row: the qualified column of
+///     an enclosing row (the correlation inside a subquery), and the subqueries for a set the predicate tests.
+/// </summary>
+internal sealed class SqlRenderContext
+{
+    /// <summary>Renders a member of an enclosing row, qualified by that row's level.</summary>
+    public required Func<ParameterMember, string> Enclosing { get; init; }
+
+    /// <summary>The column a member of an enclosing row is stored in.</summary>
+    public required Func<ParameterMember, RelationalColumn> EnclosingColumn { get; init; }
+
+    /// <summary>Renders a predicate over a set of the read's own recording.</summary>
+    public required Func<SetFilter, string> Set { get; init; }
+
+    /// <summary>Renders a scalar of such a set compared to a value, and whether a null on either side meets it.</summary>
+    public required Func<SetComparisonFilter, bool, string> SetComparison { get; init; }
+}
 
 /// <summary>
 ///     Renders the dialect-agnostic <see cref="QueryFilter" /> model into a parameterized SQL predicate. SQL is a
@@ -24,8 +44,10 @@ internal static class SqlFilterRenderer
     ///     The table reference the filter's columns are qualified with — a subquery's alias — or <c>null</c> to leave them
     ///     unqualified (the statement's own table, which a correlation then names by its table name).
     /// </param>
+    /// <param name="context">What a predicate that reaches an enclosing row, or a set of the read, needs of the query around it.</param>
     public static string Render(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
-        List<object?> parameters, RelationalRelations? relations = null, string? qualifier = null)
+        List<object?> parameters, RelationalRelations? relations = null, string? qualifier = null,
+        SqlRenderContext? context = null)
     {
         return Visit(filter);
 
@@ -38,21 +60,44 @@ internal static class SqlFilterRenderer
             LogicalFilter { Operator: LogicalOperator.Not, Operands: [var operand] } =>
                 "NOT (" + Visit(operand) + ")",
             ConstantFilter known => known.Value ? "1 = 1" : "1 = 0",
-            ComparisonFilter comparison => Comparison(comparison),
+            ComparisonFilter comparison => Comparison(comparison, orNull: false),
+            NegatedOrderFilter { Reversed: ComparisonFilter reversed } => Comparison(reversed, orNull: true),
+            NegatedOrderFilter { Reversed: SetComparisonFilter reversed } => Within().SetComparison(reversed, true),
+            NegatedOrderFilter { Reversed: FunctionFilter reversed } => Function(reversed, orNull: true),
             StringFilter text => Like(text),
             TextFilter text => Text(text),
             FunctionFilter { Function: RelationPredicates.RelatedRowExistsFunction, Arguments: [RelationPredicate relation] } exists =>
                 Exists(exists.Member, relation),
-            FunctionFilter function => Function(function),
+            FunctionFilter function => Function(function, orNull: false),
             InFilter inFilter => In(inFilter),
             CollectionFilter collection => Membership(collection),
             TupleComparisonFilter tuple => dialect.TupleComparison(
                 tuple.Members.Select(Column).ToList(), tuple.Operator, tuple.Values.Select(Bind).ToList()),
+            SetFilter set => Within().Set(set),
+            SetComparisonFilter setComparison => Within().SetComparison(setComparison, false),
             _ => throw new NotSupportedException($"Cannot render the filter '{node.GetType().Name}' to SQL."),
         };
 
-        string Comparison(ComparisonFilter comparison)
+        // A predicate that reaches beyond its row only renders inside a query that can say where that row is.
+        SqlRenderContext Within() =>
+            context ?? throw new NotSupportedException("A predicate over the queried set renders only inside a translated read.");
+
+        string Comparison(ComparisonFilter comparison, bool orNull)
         {
+            if (comparison.Value is ParameterMember enclosing)
+            {
+                // A correlation: both sides are columns, so C#'s null semantics need the null-safe forms whenever
+                // both can be null — and only then, since the plain form is the one an index serves.
+                var correlated = Within();
+                var own = ColumnOf(comparison.Member);
+                var other = correlated.EnclosingColumn(enclosing);
+                SqlNulls.RequireComparable(dialect, own, comparison.Operator, other);
+                var (left, leftNullable) = (Column(comparison.Member), SqlNulls.CanBeNull(own));
+                var (right, rightNullable) = (correlated.Enclosing(enclosing), SqlNulls.CanBeNull(other));
+                var compared = SqlNulls.Compare(left, leftNullable, comparison.Operator, right, rightNullable);
+                return orNull ? SqlNulls.OrNull(compared, (left, leftNullable), (right, rightNullable)) : compared;
+            }
+
             var column = Column(comparison.Member);
             if (comparison.Value is null)
             {
@@ -178,7 +223,7 @@ internal static class SqlFilterRenderer
             return dialect.CollectionContains(Column(test.Member), Bind(value), test.Key);
         }
 
-        string Function(FunctionFilter function)
+        string Function(FunctionFilter function, bool orNull)
         {
             var column = Column(function.Member);
             var markers = function.Arguments.Select(Bind).ToList();
@@ -193,9 +238,23 @@ internal static class SqlFilterRenderer
                 return fragment;
             }
 
-            return function.Value is null
-                ? throw new NotSupportedException($"A comparison of '{function.Function}({function.Member})' to NULL has no defined result.")
-                : $"{fragment} {Operator(op)} {Bind(function.Value)}";
+            return function.Value switch
+            {
+                null => throw new NotSupportedException($"A comparison of '{function.Function}({function.Member})' to NULL has no defined result."),
+                ParameterMember enclosing => AgainstRow(fragment, op, enclosing, orNull),
+                _ => $"{fragment} {Operator(op)} {Bind(function.Value)}",
+            };
+        }
+
+        // What a function answers, compared with a member of an enclosing row.
+        string AgainstRow(string fragment, ComparisonOperator op, ParameterMember enclosing, bool orNull)
+        {
+            var correlated = Within();
+            var column = correlated.EnclosingColumn(enclosing);
+            SqlNulls.RequireComparable(dialect, null, op, column);
+            var right = correlated.Enclosing(enclosing);
+            var compared = $"{fragment} {Operator(op)} {right}";
+            return orNull ? SqlNulls.OrNull(compared, (fragment, true), (right, SqlNulls.CanBeNull(column))) : compared;
         }
 
         string In(InFilter inFilter)
@@ -222,45 +281,50 @@ internal static class SqlFilterRenderer
 
         // The enum a member is stored as the labels of, or null.
         Type? LabelEnum(string member) =>
-            configuration.ColumnFor(member) is { Converter: null } column && dialect.NativeEnumOf(column.StoredType) is { } native
-                ? native.EnumType
-                : null;
+            configuration.ColumnFor(member) is { } column ? SqlNulls.Labels(dialect, column) : null;
 
-        // A converted member's filter values bind as their stored form — the domain type never reaches the driver.
-        object? Stored(string member, object? value)
-        {
-            if (configuration.ColumnFor(member) is not { } column)
-            {
-                return value;
-            }
-
-            if (column.IsJsonList)
-            {
-                throw new NotSupportedException(
-                    $"'{configuration.EntityType.Name}.{member}' is stored as a JSON array, which the store does not compare as " +
-                    "a whole; test its elements with Contains(...), or the member with null.");
-            }
-
-            if (column.Converter is not null)
-            {
-                return column.Store(value);
-            }
-
-            // C# compiles a comparison with an enum member into one of numbers ((int)x.State == 1), so the value
-            // arrives as the number. A native enum column compares only with its own type: the value goes back
-            // to being the enum, which the driver sends as its label.
-            var type = Nullable.GetUnderlyingType(column.StoredType) ?? column.StoredType;
-            return value is not null and not Enum && type.IsEnum
-                                                   && dialect.NativeEnums.Any(native => native.EnumType == type)
-                ? Enum.ToObject(type, value)
-                : value;
-        }
+        object? Stored(string member, object? value) =>
+            configuration.ColumnFor(member) is { } column ? SqlFilterRenderer.Stored(dialect, configuration, column, value) : value;
 
         string Bind(object? value)
         {
+            // A reference to another row, or to a set, is never a value: binding one would send the marker itself.
+            if (value is ParameterMember or RowMember or SetScalar)
+            {
+                throw new NotSupportedException("Only a constant can be bound here; a reference to another row cannot.");
+            }
+
             parameters.Add(dialect.BindValue(value));
             return "@p" + (parameters.Count - 1);
         }
+    }
+
+    /// <summary>A value in the form a column stores it: a converted member's never reaches the driver in the domain's type.</summary>
+    /// <param name="dialect">The dialect.</param>
+    /// <param name="configuration">The mapping the column belongs to.</param>
+    /// <param name="column">The column the value is compared with.</param>
+    /// <param name="value">The value.</param>
+    internal static object? Stored(SqlDialect dialect, RelationalEntityConfiguration configuration, RelationalColumn column, object? value)
+    {
+        if (column.IsJsonList)
+        {
+            throw new NotSupportedException(
+                $"'{configuration.EntityType.Name}.{column.Property.Name}' is stored as a JSON array, which the store does not compare as " +
+                "a whole; test its elements with Contains(...), or the member with null.");
+        }
+
+        if (column.Converter is not null)
+        {
+            return column.Store(value);
+        }
+
+        // C# compiles a comparison with an enum member into one of numbers ((int)x.State == 1), so the value
+        // arrives as the number. A native enum column compares only with its own type: the value goes back
+        // to being the enum, which the driver sends as its label.
+        var type = Nullable.GetUnderlyingType(column.StoredType) ?? column.StoredType;
+        return value is not null and not Enum && type.IsEnum && dialect.NativeEnums.Any(native => native.EnumType == type)
+            ? Enum.ToObject(type, value)
+            : value;
     }
 
     /// <summary>

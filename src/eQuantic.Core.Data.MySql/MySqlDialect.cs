@@ -166,6 +166,21 @@ public class MySqlDialect : SqlDialect
     };
 
     /// <inheritdoc />
+    /// <remarks>A cast has a name of its own for a whole number (<c>signed</c>).</remarks>
+    internal override string Widened(string value, Type from, Type to) =>
+        $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : IsFloating(to) ? "double" : "signed")})";
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     A quotient keeps four digits more than its dividend has after the point, and a bound value has as many as are
+    ///     written in it: <c>1 / 100000</c> would be zero. The dividend is given room for every digit a C# decimal can have.
+    /// </remarks>
+    internal override string Dividend(string value, Type from, Type to) =>
+        $"CAST({value} AS {(IsFloating(to) ? "double" : "decimal(65,30)")})";
+
+    private static bool IsFloating(Type type) => type == typeof(double) || type == typeof(float);
+
+    /// <inheritdoc />
     public override string SqlType(Type type)
     {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;

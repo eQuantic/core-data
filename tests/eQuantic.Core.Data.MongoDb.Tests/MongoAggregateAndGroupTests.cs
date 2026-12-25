@@ -54,6 +54,33 @@ public sealed class MongoAggregateAndGroupTests : MongoIntegrationTest
     }
 
     [Test]
+    public async Task A_cast_that_drops_the_fraction_runs_on_the_server_in_the_key_the_projection_and_the_having()
+    {
+        using var db = NewDatabase();
+        var seeded = new[]
+        {
+            Product.New("a", "tools", 1, 10.9m, rating: 1), Product.New("b", "tools", 2, 10.5m, rating: 2), Product.New("c", "toys", 3, 9.75m, rating: 3),
+            Product.New("d", "toys", 4, 10m, rating: 4), Product.New("e", "toys", 5, 11.25m, rating: 5),
+        };
+        await Seed(db, seeded);
+        var grouped = (IGroupedReadRepository<Product>)AsyncRepo(db);
+
+        var byPrice = await grouped.GroupByAsync(x => (int)x.Price, g => new { g.Key, Count = g.Count() });
+        Assert.That(byPrice.Select(x => (x.Key, x.Count)), Is.EquivalentTo(new[] { (9, 1), (10, 3), (11, 1) }));
+
+        var sums = await grouped.GroupByAsync(x => x.Category, g => new { g.Key, Each = g.Sum(x => (int)x.Price), Whole = (int)g.Sum(x => x.Price) });
+        Assert.That(sums.Select(x => (x.Key, x.Each, x.Whole)), Is.EquivalentTo(new[] { ("tools", 20, 21), ("toys", 30, 31) }));
+
+        var kept = await grouped.GroupByAsync(x => x.Category, g => new { g.Key }, g => (int)g.Max(x => x.Price) == 10);
+        Assert.That(kept.Select(x => x.Key), Is.EqualTo(new[] { "tools" }));
+
+        var union = await Uow(db).UnionAsync(UnionQuery.All(
+            Union.Of<Product>().Where(x => x.Category == "tools").Select(x => new { x.Name, Units = (int)x.Price }),
+            Union.Of<Product>().Where(x => x.Category == "toys").Select(x => new { x.Name, Units = x.Quantity })));
+        Assert.That(union.Select(x => x.Units), Is.EquivalentTo(new[] { 10, 10, 3, 4, 5 }));
+    }
+
+    [Test]
     public async Task Group_by_composite_key_with_the_filter_before_grouping()
     {
         using var db = NewDatabase();

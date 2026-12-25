@@ -138,7 +138,7 @@ public static class ReadShapes
 
         var keys = sorts.Select(sort => Boxed<T>(sort.Key)).ToArray();
         return rows
-            .Select(row => (Row: row, Keys: keys.Select(key => Ranked(key(row))).ToArray()))
+            .Select(row => (Row: row, Keys: keys.Select(key => key(row)).ToArray()))
             .OrderBy(entry => entry.Keys, new KeysComparer(sorts))
             .Select(entry => entry.Row);
     }
@@ -201,6 +201,27 @@ public static class ReadShapes
         static int InCodePointOrder(char unit) => unit >= 0xD800 ? (unit >= 0xE000 ? unit - 0x800 : unit + 0x2000) : unit;
     }
 
+    /// <summary>
+    ///     Two keys in the order <see cref="Order{T}" /> puts them: text by code point, the member marked
+    ///     <c>[UnknownLabel]</c> where null goes, the rest by its own ordering.
+    /// </summary>
+    /// <param name="left">A key.</param>
+    /// <param name="right">Another key.</param>
+    /// <param name="nullsFirst">Whether a key without a value comes before every other.</param>
+    internal static int CompareKeys(object? left, object? right, bool nullsFirst)
+    {
+        left = Ranked(left);
+        right = Ranked(right);
+        if (left is null || right is null)
+        {
+            return left is null && right is null ? 0 : (left is null) == nullsFirst ? -1 : 1;
+        }
+
+        return left is string text && right is string other
+            ? CompareCodePoints(text, other)
+            : Comparer<object>.Default.Compare(left, right);
+    }
+
     private sealed class KeysComparer(IReadOnlyList<MemorySort> sorts) : IComparer<object?[]>
     {
         public int Compare(object?[]? x, object?[]? y)
@@ -208,28 +229,15 @@ public static class ReadShapes
             for (var index = 0; index < sorts.Count; index++)
             {
                 var sort = sorts[index];
-                var left = x![index];
-                var right = y![index];
-                if (left is null || right is null)
+
+                // Nulls are placed independently of the direction, which inverts what is answered here.
+                var nullsFirst = sort.Nulls switch
                 {
-                    if (left is null && right is null)
-                    {
-                        continue;
-                    }
-
-                    // Nulls are placed independently of the direction.
-                    var nullsFirst = sort.Nulls switch
-                    {
-                        NullsOrder.First => true,
-                        NullsOrder.Last => false,
-                        _ => !sort.Descending,
-                    };
-                    return (left is null) == nullsFirst ? -1 : 1;
-                }
-
-                var compared = left is string text && right is string other
-                    ? CompareCodePoints(text, other)
-                    : Comparer<object>.Default.Compare(left, right);
+                    NullsOrder.First => true,
+                    NullsOrder.Last => false,
+                    _ => !sort.Descending,
+                };
+                var compared = CompareKeys(x![index], y![index], nullsFirst != sort.Descending);
                 if (compared != 0)
                 {
                     return sort.Descending ? -compared : compared;

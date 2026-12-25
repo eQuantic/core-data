@@ -20,8 +20,25 @@ double mean   = await aggregates.AverageAsync(p => p.Quantity, inCategory);
   to fetching the matching rows and aggregating client-side — behind the same
   [gates](pushdown.md) as any read, never silently.
 
-A computed selector (`p => p.Price * p.Quantity`) aggregates client-side over a narrowed fetch —
-correct first, pushed when provable.
+A computed selector (`p => p.Price * p.Quantity`) is computed by the database on the relational engines
+when it is arithmetic (`+`, `-`, `*`, and `/` where C# does not truncate) over mapped numbers and
+constants, in the type C# computes it in: `(long)p.Quantity` sums past what an `int` holds, and
+`(decimal)p.Quantity / p.Packs` keeps its fraction. A cast to a number that holds the member (`(double)p.Price`)
+runs there too. A selector SQL cannot compute (a method of your own, or a
+cast that drops something, like `(int)p.Price`), and any computed selector on Cassandra, needs every row, so
+it throws unless the read says `.AllowClientEvaluation()`. MongoDB and Cosmos DB compute it over a narrowed
+fetch. A selector computed in memory reads no relation unless the read includes it.
+
+A null has nothing to add: the database skips it, `(long)p.Bonus!` included, where C# would throw. Floats are added
+as doubles, as C# adds them.
+
+`AllAsync` asks a relational database for one row the predicate does not accept. Cassandra has no `NOT`, and
+its comparisons skip a row whose column is unset, so only a bound on a clustering key (`r => r.At >= from`)
+is asked that way. Any other predicate needs `.AllowClientEvaluation()`: it is tested here, over the columns
+it reads, and the rows stop at the first one it does not accept.
+
+An aggregate runs over what a [customization](customizations.md) returns: a count over one that ends in
+`Take(3)` answers three.
 
 **An enum stored as its labels** (`[EnumType]`, or `Enum<TEnum>()` on the model) aggregates by its
 members' values, as C# does, never by the labels' text. `MinAsync(t => t.Priority)` answers the member
@@ -81,6 +98,10 @@ in memory silently — it refuses to lie about where the work happens. (A hand-b
 keeps working when it lands.)
 
 ## HAVING semantics
+
+A cast over an aggregate is made on the answer, as C# makes it: `(int)g.Sum(p => p.Price)` drops the fraction of the
+sum. A key, a member or a `having` cast to a type that drops its fraction (`GroupByAsync(p => (int)p.Price, …)`) runs
+on MongoDB, and is refused on the relational engines and Cassandra, which would read the whole column.
 
 `having` receives the same `IGrouping` shape and may reference the projected aggregates or others —
 aggregates the projection didn't select are still computed server-side where the store allows.

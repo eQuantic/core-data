@@ -92,7 +92,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
     ///     The relations a read projects and sorts across: a read that ignores the global filters sees the related rows they
     ///     hide too.
     /// </summary>
-    internal RelationalRelations RelationsRead(bool ignoreQueryFilters) => ignoreQueryFilters ? new(Model, _ => null) : Relations;
+    internal RelationalRelations RelationsRead(bool ignoreQueryFilters) => new(Model, GlobalFilter, readsHidden: ignoreQueryFilters);
 
     /// <summary>The global filter registered for <typeparamref name="TEntity" /> in this scope, or <c>null</c>.</summary>
     internal Expression<Func<TEntity, bool>>? GlobalFilter<TEntity>() where TEntity : class =>

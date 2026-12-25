@@ -50,6 +50,9 @@ public class MariaDbDialect : MySqlDialect
     public override SqlNamedLocks NamedLocks => MySqlNamedLocks.MariaDb;
 
     /// <inheritdoc />
+    internal override bool CorrelatesInsideDerivedTables => false;
+
+    /// <inheritdoc />
     public override string InsertSql(string quotedTable, string columns, string values, string? returningKey) =>
         returningKey is null
             ? $"INSERT INTO {quotedTable} ({columns}) VALUES ({values})"

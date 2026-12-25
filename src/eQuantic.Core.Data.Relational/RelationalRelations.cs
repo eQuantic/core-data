@@ -12,7 +12,13 @@ namespace eQuantic.Core.Data.Relational;
 ///     honours as a read of that entity would. A sort and a projection read a related row's member the same way, as a
 ///     scalar subquery. One instance serves one statement: it numbers the subqueries' aliases.
 /// </summary>
-internal sealed class RelationalRelations(RelationalModel model, Func<Type, LambdaExpression?> scope)
+/// <param name="model">The model the related entities are mapped in.</param>
+/// <param name="scope">The global filter of an entity, or <c>null</c>.</param>
+/// <param name="readsHidden">
+///     Whether a member read across a reference (a projection's, a sort's) is read whatever the related entity's global filter
+///     says: the read ignores them.
+/// </param>
+internal sealed class RelationalRelations(RelationalModel model, Func<Type, LambdaExpression?> scope, bool readsHidden = false)
 {
     private const BindingFlags Members = BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance;
     private int _aliases;
@@ -91,10 +97,11 @@ internal sealed class RelationalRelations(RelationalModel model, Func<Type, Lamb
     /// <param name="related">The related member.</param>
     /// <param name="parameters">The statement's bound values, appended to.</param>
     /// <param name="shape">What the subquery selects, given the column and how the statement names it; the column when omitted.</param>
+    /// <param name="ownerReference">What the statement calls the entity's rows: an alias, or its table when omitted.</param>
     public string Value(SqlDialect dialect, RelationalEntityConfiguration owner, RelatedMember related, List<object?> parameters,
-        Func<RelationalColumn, string, string>? shape = null)
+        Func<RelationalColumn, string, string>? shape = null, string? ownerReference = null)
     {
-        return Step(0, owner, dialect.Quote(owner.TableName));
+        return Step(0, owner, ownerReference ?? dialect.Quote(owner.TableName));
 
         string Step(int index, RelationalEntityConfiguration from, string reference)
         {
@@ -115,7 +122,7 @@ internal sealed class RelationalRelations(RelationalModel model, Func<Type, Lamb
 
             var where = $"{alias}.{dialect.Quote(Column(target, navigation.TargetKey, related.Text).Name)} = " +
                         $"{reference}.{dialect.Quote(Column(from, navigation.OwnerKey, related.Text).Name)}";
-            if (Scope(navigation.Target) is { } filter)
+            if (!readsHidden && Scope(navigation.Target) is { } filter)
             {
                 var marked = RelationPredicates.Mark(PredicateNormalizer.Normalize(filter), Navigation);
                 where += " AND " + SqlFilterRenderer.Render(dialect, target, FilterInterpreter.Interpret(marked), parameters, this, alias);

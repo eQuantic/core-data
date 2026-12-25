@@ -49,6 +49,13 @@ await items.DeleteManyAsync(x => title == null || x.Title == title);
 Check the value before a set-based write whose filter is optional. Cassandra alone refuses such a write,
 since its filter has to name a partition.
 
+## Casts between numbers
+
+A cast that drops a fraction is not the member: `x => (int)x.Total == 10` accepts 10.90. No relational engine nor
+Cassandra is told to make it, so the filter needs `.AllowClientEvaluation()`, and the rest of the predicate still runs
+in the store. Say the bounds instead and all of it does: `x => x.Total >= 10 && x.Total < 11`. A cast that drops
+nothing (`(double)x.Total > 10`, `(long)x.Quantity > 10`) reads the column.
+
 ## Filters across relations
 
 A filter accepts, over the navigations the model declares (the ones [includes](includes.md) follow):

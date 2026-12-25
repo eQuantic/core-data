@@ -424,6 +424,9 @@ public sealed class PostgreSqlDialect : SqlDialect
         $"ALTER TABLE {quotedTable} DROP COLUMN IF EXISTS {quotedColumn}";
 
     /// <inheritdoc />
+    internal override bool SortsNullsLast => true;
+
+    /// <inheritdoc />
     public override string SqlType(Type type)
     {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;

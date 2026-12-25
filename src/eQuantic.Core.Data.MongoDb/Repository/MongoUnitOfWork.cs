@@ -95,8 +95,9 @@ public abstract partial class MongoUnitOfWork : IQueryableUnitOfWork, IUnionQuer
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        // The same contract as everywhere else: members-or-constants projections, one shape across branches.
-        var targets = UnionInterpreter.InterpretAll(query.Branches)[0].Bindings.Select(binding => binding.Target).ToList();
+        // The same contract as everywhere else: members-or-constants projections, one shape across branches. The driver runs
+        // the projections as they are written, so a cast in one is the server's.
+        var targets = UnionInterpreter.InterpretAll(query.Branches, castsRun: true)[0].Bindings.Select(binding => binding.Target).ToList();
 
         using var activity = DataActivitySource.Instance.StartActivity("mongodb.union", ActivityKind.Client);
         if (activity is not null)

@@ -118,6 +118,38 @@ public abstract class SqlDialect
     /// <param name="pattern">The bound pattern's placeholder.</param>
     public virtual string LikeIgnoringCase(string column, string pattern) => $"LOWER({column}) LIKE LOWER({pattern}) ESCAPE '!'";
 
+    /// <summary>
+    ///     Whether a derived table inside a subquery may read the subquery's enclosing row — the shape of a set that is
+    ///     narrowed to the row, paged, then tested. MariaDB refuses it; the translator then routes the shape through
+    ///     the client-evaluation gate instead of sending a statement the server rejects.
+    /// </summary>
+    internal virtual bool CorrelatesInsideDerivedTables => true;
+
+    /// <summary>
+    ///     Whether an <c>ORDER BY</c> puts null after every value when it ascends (PostgreSQL), and not before (the others). A
+    ///     descending one inverts it.
+    /// </summary>
+    internal virtual bool SortsNullsLast => false;
+
+    /// <summary>A number in a wider type, for the store to compute with it as C# does.</summary>
+    /// <param name="value">The rendered number.</param>
+    /// <param name="from">The type it has.</param>
+    /// <param name="to">The wider type.</param>
+    internal virtual string Widened(string value, Type from, Type to) => $"CAST({value} AS {SqlType(to)})";
+
+    /// <summary>A sum as C# makes it: floats are added as doubles, which keeps the digits of a small one beside a large one.</summary>
+    /// <param name="value">The rendered number.</param>
+    /// <param name="type">The type it has.</param>
+    internal string Sum(string value, Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float)
+        ? Widened($"SUM({Widened(value, typeof(float), typeof(double))})", typeof(double), typeof(float))
+        : $"SUM({value})";
+
+    /// <summary>What a division computed in a type divides: the number in that type.</summary>
+    /// <param name="value">The rendered number.</param>
+    /// <param name="from">The type it has.</param>
+    /// <param name="to">The type the quotient is computed in.</param>
+    internal virtual string Dividend(string value, Type from, Type to) => from == to ? value : Widened(value, from, to);
+
     /// <summary>The DDL type for a CLR type (used by <c>CREATE TABLE</c> migrations).</summary>
     public abstract string SqlType(Type type);
 

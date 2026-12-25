@@ -39,6 +39,21 @@ public static class RelationalQueryOptionsExtensions
 /// <param name="Residual">The conjuncts SQL cannot express, evaluated client-side over the fetched rows.</param>
 internal sealed record RelationalSqlPlan(string Where, List<object?> Parameters, IReadOnlyList<LambdaExpression> Residual)
 {
+    /// <summary>What the statement reads from when it is not the entity's table: a customized read, as a derived table of its name.</summary>
+    public string? From { get; init; }
+
+    /// <summary>The order <see cref="From" /> gives its rows (empty for none); null when the options' own sortings order the read.</summary>
+    public string? Order { get; init; }
+
+    /// <summary>
+    ///     The composed read whose last steps run in memory over the rows of <see cref="From" />, or null when none does
+    ///     beyond <see cref="Residual" />.
+    /// </summary>
+    public object? ClientSteps { get; init; }
+
+    /// <summary>Whether the database answers the whole read.</summary>
+    public bool IsNative => Residual.Count == 0 && ClientSteps is null;
+
     /// <summary>Human-readable description of the residual conjunction (empty when fully pushed down).</summary>
     public string ResidualText => string.Join(" AND ", Residual.Select(residual => residual.Body.ToString()));
 }
@@ -102,14 +117,14 @@ internal static class RelationalSql
     ///     The filter as the renderer reads it: shapes a newer compiler gives normalized, and each test across a relation
     ///     marked for a correlated <c>EXISTS</c> (when the statement knows the model's relations).
     /// </summary>
-    private static Expression<Func<TEntity, bool>> Prepared<TEntity>(Expression<Func<TEntity, bool>> filter, RelationalRelations? relations)
+    internal static Expression<Func<TEntity, bool>> Prepared<TEntity>(Expression<Func<TEntity, bool>> filter, RelationalRelations? relations)
     {
         var normalized = PredicateNormalizer.Normalize(filter);
         return relations is null ? normalized : RelationPredicates.Mark(normalized, relations.Navigation);
     }
 
     /// <summary>Whether a conjunct holds a relation's marker (under any AND, OR or NOT).</summary>
-    private static bool CrossesRelation(ExpressionNode node) => node switch
+    internal static bool CrossesRelation(ExpressionNode node) => node switch
     {
         MethodCallNode { Method.Name: RelationPredicates.RelatedRowExistsFunction } => true,
         BinaryNode binary => CrossesRelation(binary.Left) || CrossesRelation(binary.Right),

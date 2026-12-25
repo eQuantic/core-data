@@ -197,6 +197,27 @@ public abstract class IncludeFilterSuite
 
     // ---------------------------------------------------------------- a shaped collection
 
+    /// <summary>A customization is lowered into a read of its own, which must carry the read's word on the global filters.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task An_include_of_a_customized_read_is_filtered_unless_the_read_ignores_the_filters(bool inTheStore)
+    {
+        await SeedAsync(HidingBooks);
+        Func<string, bool> known = name => name is "first" or "second";
+        QueryOptions<Bookcase> Shelves() => new QueryOptions<Bookcase>().Include(shelf => shelf.Books).AllowClientEvaluation()
+            .WithAfterCustomization(shelves => inTheStore
+                ? shelves.OrderBy(shelf => shelf.Name).Take(2)
+                : shelves.Where(shelf => known(shelf.Name)).OrderBy(shelf => shelf.Name).Take(2));
+
+        var filtered = await ReadAsync(Shelves());
+        var every = await ReadAsync(Shelves().IgnoringQueryFilters());
+
+        Assert.That(Titles(filtered[0]), Is.EquivalentTo(new[] { "old", "middle", "new" }));
+        Assert.That(filtered[1].Books, Is.Empty);
+        Assert.That(Titles(every[0]), Is.EquivalentTo(new[] { "old", "middle", "new", "secret" }));
+        Assert.That(Titles(every[1]), Is.EqualTo(new[] { "lone" }));
+    }
+
     [Test]
     public async Task A_shape_counts_its_skip_and_limit_over_the_rows_the_filter_lets_through()
     {

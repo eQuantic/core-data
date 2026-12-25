@@ -425,6 +425,70 @@ public sealed class CassandraReadShapesTests : CassandraIntegrationTest
         Assert.That(reads.Select(statement => statement.Markers), Has.All.LessThanOrEqualTo(100));
     }
 
+    // ---------------------------------------------------------------- with a customization
+
+    [Test]
+    public async Task A_page_of_a_customized_read_loads_what_the_read_includes()
+    {
+        var run = new ShapeRun { Name = "build" };
+        await Add(run, new ShapeRun { Name = "deploy" });
+        await Add(Step(run, "success", 1), Step(run, "failure", 2));
+        await Commit();
+        QueryOptions<ShapeRun> Build() => new QueryOptions<ShapeRun>().Include(x => x.Steps)
+            .WithAfterCustomization(runs => runs.Where(x => x.Id == run.Id));
+
+        var page = await ((IContinuationReadRepository<ShapeRun>)Repo<ShapeRun>()).GetPageAsync(5, null, Build());
+        var plan = ((IExplainableRepository<ShapeRun>)Repo<ShapeRun>()).Explain(Build().Skip(1).Take(2));
+
+        Assert.That(page.Items.Single().Steps?.Select(step => step.Status), Is.EquivalentTo(new[] { "success", "failure" }));
+        Assert.That(plan.Notes, Has.Some.Contains("Each include (Steps)").And.Some.Contains("Skip/Take fetch the first skip + take rows"),
+            "the plan says what the read does beside the customization");
+    }
+
+    [Test]
+    public async Task A_customizations_step_in_memory_reads_no_relation()
+    {
+        var run = new ShapeRun { Name = "build" };
+        await Add(run);
+        await Add(Step(run, "success", 1));
+        await Commit();
+        _statements.Clear();
+        QueryOptions<ShapeRun> Opted(Func<IQueryable<ShapeRun>, IQueryable<ShapeRun>> customization) =>
+            new QueryOptions<ShapeRun>().WithAfterCustomization(customization).AllowClientEvaluation().AllowFiltering();
+
+        foreach (var customization in new Func<IQueryable<ShapeRun>, IQueryable<ShapeRun>>[]
+                 {
+                     runs => runs.Take(5).Where(x => x.Steps!.Any()),
+                     runs => runs.Take(5).OrderBy(x => x.Steps!.Count),
+                 })
+        {
+            var refused = Assert.ThrowsAsync<NotSupportedException>(() => Repo<ShapeRun>().GetAllAsync(Opted(customization)));
+            Assert.That(refused!.Message, Does.Contain("ShapeRun.Steps").And.Contain("relation"));
+        }
+
+        Assert.ThrowsAsync<NotSupportedException>(() => Repo<ShapeRun>().SumAsync(x => x.Steps!.Count, Opted(runs => runs)));
+        Assert.That(_statements, Is.Empty, "refused before anything is read");
+        Assert.That((await Repo<ShapeRun>().GetAllAsync(Opted(runs => runs.Where(x => x.Steps!.Any()).Take(5)))).Single().Id, Is.EqualTo(run.Id),
+            "before the limit the relation is the store's to test");
+    }
+
+    [Test]
+    public async Task A_customizations_steps_in_memory_keep_to_the_clusters_rules()
+    {
+        await Add(new ShapeRun { Name = "b" }, new ShapeRun { Name = null! }, new ShapeRun { Name = "B" }, new ShapeRun { Name = "a" });
+        await Commit();
+        async Task<IEnumerable<string>> Names(Func<IQueryable<ShapeRun>, IQueryable<ShapeRun>> customization) =>
+            (await Repo<ShapeRun>().GetAllAsync(new QueryOptions<ShapeRun>().WithAfterCustomization(customization).AllowClientEvaluation()))
+            .Select(x => x.Name);
+
+        Assert.That(await Names(runs => runs.Take(4).OrderBy(x => x.Name)), Is.EqualTo(new[] { null, "B", "a", "b" }),
+            "text in the order the cluster keeps it, whatever the machine's culture");
+        Assert.That(await Names(runs => runs.Take(4).OrderByDescending(x => x.Name)), Is.EqualTo(new[] { "b", "a", "B", null }));
+        Assert.That(await Names(runs => runs.Take(4).Where(x => x.Name.StartsWith("a"))), Is.EqualTo(new[] { "a" }), "a missing text holds nothing");
+        Assert.That(await Names(runs => runs.Take(4).Except(runs.Where(x => x.Name == "a" || x.Name == "b")).OrderBy(x => x.Name)),
+            Is.EqualTo(new[] { null, "B" }), "a row is its key, whichever read it came from");
+    }
+
     private static ShapeStep Step(ShapeRun run, string status, int minute) =>
         new() { ShapeRunId = run.Id, Status = status, StartedAt = At(minute) };
 

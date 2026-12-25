@@ -131,7 +131,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         ReadShapes.RefuseRowWindow(options, "CountAsync");
         var plan = await GatedPlanAsync(options, null, cancellationToken).ConfigureAwait(false);
 
-        if (plan.Residual.Count == 0 && plan.Alternatives.Count == 0)
+        if (plan.IsOneStatement)
         {
             // An IN longer than one statement binds counts in chunks of distinct keys, each row in one of them.
             var rows = await AggregateRowsAsync(plan, "COUNT(*)", options).ConfigureAwait(false);
@@ -153,8 +153,103 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     public async Task<bool> AllAsync(Expression<Func<TEntity, bool>> predicate, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default)
     {
         ReadShapes.RefuseRowWindow(options, "AllAsync");
-        var all = (await CassandraPredicates.ResolveAsync(predicate, UnitOfWork, options, cancellationToken).ConfigureAwait(false)).Compile();
-        return (await SelectAsync(options, null, cancellationToken).ConfigureAwait(false)).All(all);
+        var test = await CassandraPredicates.ResolveAsync(NotNull(predicate), UnitOfWork, options, cancellationToken).ConfigureAwait(false);
+        var lowered = Lowered(options, null);
+        if (lowered is { HasClientSteps: true } or { Take: not null })
+        {
+            RequireClientEvaluation(options, $"the test '{test.Body}' over the rows the customization keeps");
+            return (await SelectAsync(options, null, cancellationToken).ConfigureAwait(false)).All(PredicateNormalizer.CompileResidual<TEntity>(test));
+        }
+
+        var scope = lowered?.Options ?? options;
+        if (Opposites(test, scope) is { } opposites)
+        {
+            foreach (var beyond in opposites)
+            {
+                if ((await SelectAsync(scope, 1, cancellationToken, beyond, []).ConfigureAwait(false)).Count > 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // The rows stop coming at the first one the predicate does not accept, and carry only the columns it reads.
+        var failing = Expression.Lambda<Func<TEntity, bool>>(Expression.Not(test.Body), test.Parameters);
+        var plan = (await GatedPlanAsync(scope, null, cancellationToken, failing).ConfigureAwait(false)).Chunked();
+        return (await SelectCoreAsync(plan, Compile(plan.Residual), SelectedColumns([], plan), scope, 1, true).ConfigureAwait(false)).Count == 0;
+    }
+
+    /// <summary>
+    ///     What the rows a test does not accept match, one filter per condition the test joins, when CQL can say each exactly;
+    ///     otherwise null. CQL has no <c>NOT</c>, and a comparison skips a row whose column is unset where C# does not accept
+    ///     that row, so only a bound on a clustering key has an opposite: every row has one. A key the read already restricts
+    ///     takes no second bound.
+    /// </summary>
+    private List<Expression<Func<TEntity, bool>>>? Opposites(Expression<Func<TEntity, bool>> test, QueryOptions<TEntity>? scope)
+    {
+        var global = GlobalFilter(scope);
+        var restricted = CassandraCql.Filters(scope, null, global).Select(filter => EntityReads.Members(filter)).ToList();
+        var opposites = new List<Expression<Func<TEntity, bool>>>();
+        var pending = new Stack<Expression>([test.Body]);
+        while (pending.TryPop(out var condition))
+        {
+            if (condition is BinaryExpression { NodeType: ExpressionType.AndAlso } both)
+            {
+                pending.Push(both.Right);
+                pending.Push(both.Left);
+                continue;
+            }
+
+            if (Opposed(condition) is not { } opposed)
+            {
+                return null;
+            }
+
+            var opposite = Expression.Lambda<Func<TEntity, bool>>(opposed, test.Parameters);
+            var plan = CassandraCql.Plan(_configuration, CassandraCql.Filters(scope, opposite, global)
+                .Select(filter => CassandraPredicates.Unresolved(filter, UnitOfWork)));
+            if (plan.Residual.Count > 0
+                || (plan.RequiresAllowFiltering && !CassandraCql.AllowFilteringOptedIn(scope) && CassandraCql.ClientEvaluationOptedIn(scope)))
+            {
+                return null;
+            }
+
+            opposites.Add(opposite);
+        }
+
+        return opposites;
+
+        Expression? Opposed(Expression expression)
+        {
+            ExpressionType? opposite = expression.NodeType switch
+            {
+                ExpressionType.LessThan => ExpressionType.GreaterThanOrEqual,
+                ExpressionType.LessThanOrEqual => ExpressionType.GreaterThan,
+                ExpressionType.GreaterThan => ExpressionType.LessThanOrEqual,
+                ExpressionType.GreaterThanOrEqual => ExpressionType.LessThan,
+                _ => null,
+            };
+            return opposite is { } type && expression is BinaryExpression bound
+                                        && (IsBound(bound.Left, bound.Right) || IsBound(bound.Right, bound.Left))
+                ? Expression.MakeBinary(type, bound.Left, bound.Right)
+                : null;
+        }
+
+        bool IsBound(Expression key, Expression value) =>
+            key is MemberExpression { Expression: ParameterExpression } member
+            && _configuration.ClusteringKeys.Any(clustering => _configuration.MemberFor(clustering.Column) == member.Member.Name)
+            && restricted.All(members => members is not null && !members.Contains(member.Member.Name))
+            && !value.ReadsParameter()
+            && value.GetValue() switch
+            {
+                int or long or short or byte or DateOnly => true,
+                // A timestamp holds milliseconds: a finer bound would be cut to them, and let the row between through.
+                DateTime at => at.Ticks % TimeSpan.TicksPerMillisecond == 0,
+                DateTimeOffset at => at.Ticks % TimeSpan.TicksPerMillisecond == 0,
+                _ => false,
+            };
     }
 
     /// <inheritdoc />
@@ -202,16 +297,31 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     /// <inheritdoc />
     public async Task<TResult?> MinAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await CqlAggregateAsync(selector, options, cancellationToken,
-            column => $"MIN({column})", row => row.GetValue<TResult?>(0),
+            column => $"MIN({column})", row => Extreme<TResult>(row, selector),
             rows => Ranked(rows, selector).DefaultIfEmpty().Min(),
             values => values.Min()).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<TResult?> MaxAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         await CqlAggregateAsync(selector, options, cancellationToken,
-            column => $"MAX({column})", row => row.GetValue<TResult?>(0),
+            column => $"MAX({column})", row => Extreme<TResult>(row, selector),
             rows => Ranked(rows, selector).DefaultIfEmpty().Max(),
             values => values.Max()).ConfigureAwait(false);
+
+    /// <summary>A minimum's or a maximum's answer: the column's own value, cast as the selector casts it (<c>(long)x.Units</c>).</summary>
+    private static TResult? Extreme<TResult>(Row row, LambdaExpression selector)
+    {
+        var read = selector.Body;
+        while (read is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion)
+        {
+            read = conversion.Operand;
+        }
+
+        var (from, to) = (Nullable.GetUnderlyingType(read.Type) ?? read.Type, Nullable.GetUnderlyingType(typeof(TResult)) ?? typeof(TResult));
+        return from != to && ValueInterpreter.IsNumber(from) && ValueInterpreter.IsNumber(to)
+            ? (TResult?)ChangeValue(row.GetValue<object>(0), typeof(TResult))
+            : row.GetValue<TResult?>(0);
+    }
 
     /// <summary>
     ///     The values a minimum or a maximum read in memory compares: every row's, except the member marked
@@ -267,7 +377,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         if (column is not null)
         {
             var plan = await GatedPlanAsync(options, null, cancellationToken).ConfigureAwait(false);
-            if (plan.Residual.Count == 0 && plan.Alternatives.Count == 0)
+            if (plan.IsOneStatement)
             {
                 if (combine is null)
                 {
@@ -278,6 +388,12 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                     .Where(row => !row.IsNull(0)).ToList();
                 return rows.Count == 0 ? default! : rows.Count == 1 ? read(rows[0]) : combine!(rows.Select(read));
             }
+        }
+        else
+        {
+            StoreRules.RefuseUnloaded(selector, CassandraPredicates.Navigations(UnitOfWork), _ => false);
+            RequireClientEvaluation(options, $"the computation '{selector.Body}'");
+            ReportClientEvaluation(selector.Body.ToString());
         }
 
         return clientFallback(await SelectAsync(options, null, cancellationToken).ConfigureAwait(false));
@@ -377,7 +493,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                 "restructure the filter, or group client-side over separate reads.");
         }
 
-        if (plan.Residual.Count > 0)
+        if (plan.Residual.Count > 0 || plan.EndsInMemory)
         {
             var fetched = await SelectAsync(options, null, cancellationToken).ConfigureAwait(false);
             var grouped = fetched.GroupBy(keySelector.Compile());
@@ -477,7 +593,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                     GroupKeyBinding named => ChangeValue(
                         keyValues[KeyOrdinal(group, named.KeyName!)], targets[index]),
                     GroupAggregateBinding aggregate => ChangeValue(
-                        cellValues[CellIndex(cells, aggregate.Aggregate, aggregate.Member)], targets[index]),
+                        aggregate.Projected(cellValues[CellIndex(cells, aggregate.Aggregate, aggregate.Member)]), targets[index]),
                     var unknown => throw new NotSupportedException($"Unknown group binding '{unknown.GetType().Name}'."),
                 };
             }
@@ -709,6 +825,21 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         }
 
         ReadShapes.RefuseRowWindow(options, "GetPageAsync");
+
+        // The lowered options carry the customization's filter and order; what the read loads beside its rows stays the call's.
+        var asked = options;
+        if (Lowered(options, null) is { } lowered)
+        {
+            if (lowered.HasClientSteps || lowered.Take is not null)
+            {
+                throw new NotSupportedException(
+                    "Token paging hands out the cluster's own pages; a customization with a Take, or with a step that runs client-side, " +
+                    "is not supported. Use GetPagedAsync.");
+            }
+
+            options = lowered.Options;
+        }
+
         var plan = await GatedPlanAsync(options, null, cancellationToken).ConfigureAwait(false);
         RefuseLongIn(plan, "GetPageAsync", "a page's paging state belongs to one statement");
         if (plan.Alternatives.Count > 0)
@@ -751,9 +882,9 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         }
 
         var items = entities.ToList();
-        if (options is { IncludePaths.Count: > 0 })
+        if (asked is { IncludePaths.Count: > 0 })
         {
-            await CassandraInclude.ApplyAsync(UnitOfWork, items, options, cancellationToken).ConfigureAwait(false);
+            await CassandraInclude.ApplyAsync(UnitOfWork, items, asked, cancellationToken).ConfigureAwait(false);
         }
 
         return new ContinuedResult<TEntity>(items, state is null ? null : Convert.ToBase64String(state));
@@ -768,6 +899,16 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         if (options is { IncludePaths.Count: > 0 })
         {
             throw new NotSupportedException("Include does not compose with streaming yet; use GetAllAsync or page explicitly.");
+        }
+
+        if (Lowered(options, null) is { } lowered && (lowered.HasClientSteps || lowered.Take is not null))
+        {
+            foreach (var row in await SelectAsync(options, null, cancellationToken).ConfigureAwait(false))
+            {
+                yield return row;
+            }
+
+            yield break;
         }
 
         // Streams over the native paging state: one page in memory at a time, stop whenever the consumer stops.
@@ -790,11 +931,30 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     public QueryPlan Explain(QueryOptions<TEntity>? options = null)
     {
         var notes = new List<string>();
-        if (options is { IncludePaths.Count: > 0 })
+        var asked = options;
+        var lowered = LoweredRead<TEntity>.Of(options, null, Rules());
+        if (lowered is not null)
         {
-            notes.Add($"Each include ({string.Join(", ", options.IncludePaths)}) runs as one second query over the related table " +
+            notes.AddRange(lowered.Notes());
+            if (lowered.Take is { } taken)
+            {
+                notes.Add($"The customization's Take is the statement's LIMIT {taken}.");
+            }
+
+            if (lowered.HasClientSteps && !CassandraCql.ClientEvaluationOptedIn(options))
+            {
+                notes.Add($"Requires .AllowClientEvaluation(): CQL cannot express {lowered.ClientText}.");
+            }
+
+            CassandraQueryOptionsExtensions.CopyTo(options!, lowered.Options);
+            options = lowered.Options;
+        }
+
+        if (asked is { IncludePaths.Count: > 0 })
+        {
+            notes.Add($"Each include ({string.Join(", ", asked.IncludePaths)}) runs as one second query over the related table " +
                       "(IN over the parents' keys" +
-                      (options.IgnoreQueryFilters ? string.Empty : " and the related entity's global query filter") +
+                      (asked.IgnoreQueryFilters ? string.Empty : " and the related entity's global query filter") +
                       "), under the read's gates; a shape's order and limit apply per parent as the rows are " +
                       "stitched, its limit pushed down as PER PARTITION LIMIT when the foreign key is the partition key and the order is the clustering order.");
         }
@@ -805,7 +965,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                       "(nulls placed as asked, an enum by its members' values) and any limit applies after the sort.");
         }
 
-        if (options is { SkipCount: not null } or { TakeCount: not null })
+        if (asked is { SkipCount: not null } or { TakeCount: not null })
         {
             notes.Add("Cassandra has no OFFSET: Skip/Take fetch the first skip + take rows (a CQL LIMIT) and drop the skipped ones; no count runs.");
         }
@@ -883,9 +1043,11 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             "Cassandra",
             cql,
             plan.Values,
-            plan.Residual.Count > 0 ? plan.ResidualText : null,
+            lowered is { HasClientSteps: true }
+                ? string.Join("; then ", new[] { plan.ResidualText, lowered.ClientText }.Where(text => text.Length > 0))
+                : plan.Residual.Count > 0 ? plan.ResidualText : null,
             plan.RequiresAllowFiltering,
-            plan.Residual.Count > 0,
+            plan.Residual.Count > 0 || lowered is { HasClientSteps: true },
             plan.PartitionScoped,
             notes);
     }
@@ -964,7 +1126,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         var primary = CassandraMapper.PrimaryKey(_configuration);
         var prefix = columns.Count >= _configuration.PartitionKeys.Count && columns.Count <= primary.Count
                      && primary.Take(columns.Count).All(key => columns.Any(column => CassandraEntityConfiguration.Same(column, key)));
-        if (prefix && plan.Residual.Count == 0 && plan.Alternatives.Count == 0)
+        if (prefix && plan.IsOneStatement)
         {
             var keys = primary.Take(columns.Count).ToList();
             var cql = $"SELECT {string.Join(", ", keys)} FROM {_configuration.TableName}"
@@ -1122,6 +1284,22 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     private async Task<List<TEntity>> SelectAsync(QueryOptions<TEntity>? options, int? limit, CancellationToken cancellationToken,
         Expression<Func<TEntity, bool>>? extraFilter = null, IReadOnlyCollection<string>? mapColumns = null, int? offset = null)
     {
+        if (Lowered(options, extraFilter) is { } lowered)
+        {
+            if (lowered.HasClientSteps)
+            {
+                var finished = await FinishedAsync(lowered, cancellationToken).ConfigureAwait(false);
+                IEnumerable<TEntity> rest = offset is > 0 ? finished.Skip(offset.Value) : finished;
+                return (limit is { } most ? rest.Take(most) : rest).ToList();
+            }
+
+            var left = lowered.Take is { } taken ? Math.Max(taken - (offset ?? 0), 0) : (int?)null;
+            var effective = left is null ? limit : limit is null ? left : Math.Min(left.Value, limit.Value);
+            return effective == 0
+                ? []
+                : await SelectAsync(lowered.Options, effective, cancellationToken, null, mapColumns, offset).ConfigureAwait(false);
+        }
+
         // A read of rows runs a long IN in chunks, one query each, as it runs an OR split.
         var plan = (await GatedPlanAsync(options, extraFilter, cancellationToken).ConfigureAwait(false)).Chunked();
         var residuals = Compile(plan.Residual);
@@ -1251,8 +1429,18 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     ///     test across a relation resolved into the related keys (read first, under this read's opt-ins).
     /// </summary>
     private async Task<CassandraCqlPlan> GatedPlanAsync(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Expression<Func<TEntity, bool>>? clientFilter = null)
     {
+        if (Lowered(options, extraFilter) is { } lowered)
+        {
+            var plan = await GatedPlanAsync(lowered.Options, null, cancellationToken).ConfigureAwait(false);
+
+            // A limit cuts the rows an aggregate would run over, and CQL aggregates before it limits.
+            return lowered.HasClientSteps || lowered.Take is not null
+                ? Allowed(plan, options, lowered.HasClientSteps ? lowered.ClientText : $"the aggregate over the customization's Take({lowered.Take})")
+                : plan;
+        }
+
         var filters = new List<Expression<Func<TEntity, bool>>>();
         foreach (var filter in CassandraCql.Filters(options, extraFilter, GlobalFilter(options)))
         {
@@ -1262,12 +1450,69 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         // A case-insensitive match pushes down only on an index the cluster holds case-insensitive.
         var configuration = await CassandraSearchIndexes.VerifiedAsync(UnitOfWork.GetSession(), _configuration, cancellationToken)
             .ConfigureAwait(false);
-        return Gated(CassandraCql.Plan(configuration, filters), options);
+        var gated = CassandraCql.Plan(configuration, filters);
+        return Gated(clientFilter is null ? gated : gated with { Residual = [.. gated.Residual, clientFilter] }, options);
+    }
+
+    private static CassandraCqlPlan Allowed(CassandraCqlPlan plan, QueryOptions<TEntity>? options, string steps)
+    {
+        RequireClientEvaluation(options, steps);
+        return plan with { EndsInMemory = true };
+    }
+
+    private static void RequireClientEvaluation(QueryOptions<TEntity>? options, string steps)
+    {
+        if (!CassandraCql.ClientEvaluationOptedIn(options))
+        {
+            throw new NotSupportedException(
+                $"CQL cannot express {steps}; call .AllowClientEvaluation() to run it client-side over the rows the cluster returns, " +
+                "or put what the read needs in its filter, its order along the clustering key, and its Take.");
+        }
+    }
+
+    private void ReportClientEvaluation(string steps)
+    {
+        DataMetrics.ClientEvaluations.Add(1, new KeyValuePair<string, object?>("db.system", "cassandra"));
+        Microsoft.Extensions.Logging.LoggerExtensions.Log(UnitOfWork.CommandLogger,
+            Microsoft.Extensions.Logging.LogLevel.Warning, DataEvents.ClientEvaluation,
+            "Client evaluation engaged for '{Entity}': {Residual}", typeof(TEntity).Name, steps);
+    }
+
+    /// <summary>The read's options without its customization, which joined them as far as CQL goes, or null when it has none.</summary>
+    private LoweredRead<TEntity>? Lowered(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter)
+    {
+        var lowered = LoweredRead<TEntity>.Of(options, callFilter, Rules());
+        if (lowered is not null)
+        {
+            CassandraQueryOptionsExtensions.CopyTo(options!, lowered.Options);
+            if (lowered.HasClientSteps)
+            {
+                RequireClientEvaluation(options, lowered.ClientText);
+            }
+        }
+
+        return lowered;
+    }
+
+    /// <summary>What a customization's steps keep to when they run in memory.</summary>
+    private StoreRules Rules() => new(typeof(TEntity), KeyProperties(), CassandraPredicates.Navigations(UnitOfWork));
+
+    /// <summary>The rows of a customized read that ends in memory, each set its last steps test read the same way, whole.</summary>
+    private async Task<List<TEntity>> FinishedAsync(LoweredRead<TEntity> lowered, CancellationToken cancellationToken)
+    {
+        ReportClientEvaluation(lowered.ClientText);
+        var rows = lowered.Take == 0
+            ? []
+            : await SelectAsync(lowered.Options, lowered.Take, cancellationToken).ConfigureAwait(false);
+        return await lowered.FinishAsync(rows, set =>
+        {
+            CassandraQueryOptionsExtensions.CopyTo(lowered.Options, set.Options);
+            return FinishedAsync(set, cancellationToken);
+        }).ConfigureAwait(false);
     }
 
     private CassandraCqlPlan Gated(CassandraCqlPlan plan, QueryOptions<TEntity>? options)
     {
-
         if (plan.RequiresAllowFiltering && !CassandraCql.AllowFilteringOptedIn(options))
         {
             throw new NotSupportedException(
@@ -1383,19 +1628,22 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         return selected;
     }
 
+    /// <summary>The members of the primary key: the partition's and the clustering's.</summary>
+    private List<System.Reflection.PropertyInfo> KeyProperties() =>
+        CassandraMapper.PrimaryKey(_configuration)
+            .Select(column => typeof(TEntity).GetProperty(_configuration.MemberFor(column),
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase))
+            .OfType<System.Reflection.PropertyInfo>()
+            .ToList();
+
     /// <summary>Filters out duplicate rows across OR-split branches by their primary key values.</summary>
     private IEnumerable<TEntity> DistinctByPrimaryKey(IEnumerable<TEntity> entities)
     {
-        var properties = CassandraMapper.PrimaryKey(_configuration)
-            .Select(column => typeof(TEntity).GetProperty(_configuration.MemberFor(column),
-                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase))
-            .Where(property => property is not null)
-            .ToArray();
-
+        var properties = KeyProperties();
         var seen = new HashSet<string>();
         foreach (var entity in entities)
         {
-            if (seen.Add(string.Join("\u0001", properties.Select(property => property!.GetValue(entity)))))
+            if (seen.Add(string.Join("\u0001", properties.Select(property => property.GetValue(entity)))))
             {
                 yield return entity;
             }
@@ -1415,9 +1663,14 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         if (column is not null)
         {
             var plan = await GatedPlanAsync(options, null, cancellationToken).ConfigureAwait(false);
-            if (plan.Residual.Count == 0 && plan.Alternatives.Count == 0)
+            if (plan.IsOneStatement)
             {
-                var rows = (await AggregateRowsAsync(plan, $"SUM({column})", options).ConfigureAwait(false))
+                // CQL adds in the column's own type, where an int's sum overflows without a word: a wider one is asked for first.
+                var from = typeof(TEntity).GetProperty(_configuration.MemberFor(column))?.PropertyType ?? typeof(TSum);
+                from = Nullable.GetUnderlyingType(from) ?? from;
+                var to = Nullable.GetUnderlyingType(typeof(TSum)) ?? typeof(TSum);
+                var summand = from == to || !ValueInterpreter.IsNumber(from) ? column : $"CAST({column} AS {CassandraTypes.Cql(to)})";
+                var rows = (await AggregateRowsAsync(plan, $"SUM({summand})", options).ConfigureAwait(false))
                     .Where(row => !row.IsNull(0)).ToList();
                 return rows.Count switch
                 {
@@ -1427,8 +1680,14 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                 };
             }
         }
+        else
+        {
+            StoreRules.RefuseUnloaded(selector, CassandraPredicates.Navigations(UnitOfWork), _ => false);
+            RequireClientEvaluation(options, $"the computation '{selector.Body}'");
+            ReportClientEvaluation(selector.Body.ToString());
+        }
 
-        // Computed selector or residual filter: materialize and aggregate client-side (same behaviour as before).
+        // A computation, a filter CQL cannot express or an OR over several partitions: the rows are read and added up here.
         return clientSum(await SelectAsync(options, null, cancellationToken).ConfigureAwait(false));
     }
 
@@ -1446,7 +1705,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     private string? SumColumn(LambdaExpression selector)
     {
         var body = selector.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
+        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary && !ValueInterpreter.Narrows(unary))
         {
             body = unary.Operand;
         }

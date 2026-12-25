@@ -55,7 +55,15 @@ public static class PredicateNormalizer
     /// <typeparam name="T">The row type.</typeparam>
     /// <param name="predicate">The residual conjunct.</param>
     public static Func<T, bool> CompileResidual<T>(LambdaExpression predicate) =>
-        ((Expression<Func<T, bool>>)new NullSafeText().Visit(EnumOrder.RewriteComparisons(predicate, HasUnknownLabel))).Compile();
+        ((Expression<Func<T, bool>>)NullSafe(predicate)).Compile();
+
+    /// <summary>
+    ///     The expression with what <see cref="CompileResidual{T}" /> says of the texts and the enums it tests, for a predicate
+    ///     that runs inside a query over rows in memory.
+    /// </summary>
+    /// <param name="expression">An expression to run in memory.</param>
+    internal static Expression NullSafe(Expression expression) =>
+        new NullSafeText().Visit(EnumOrder.RewriteComparisons(expression, HasUnknownLabel));
 
     private static bool HasUnknownLabel(Type enumType) => Modeling.EnumLabels.Unknown(enumType) is not null;
 

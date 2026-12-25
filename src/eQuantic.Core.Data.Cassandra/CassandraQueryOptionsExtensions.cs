@@ -63,6 +63,25 @@ public static class CassandraQueryOptionsExtensions
         return options;
     }
 
+    /// <summary>Gives a read lowered from another the opt-ins and the consistency of that one.</summary>
+    internal static void CopyTo(object from, object to)
+    {
+        if (IsAllowFilteringOptedIn(from))
+        {
+            FilteringOptIns.GetValue(to, static _ => new object());
+        }
+
+        if (IsClientEvaluationOptedIn(from))
+        {
+            ClientEvaluationOptIns.GetValue(to, static _ => new object());
+        }
+
+        if (ConsistencyOf(from) is { } consistency)
+        {
+            Consistencies.AddOrUpdate(to, consistency);
+        }
+    }
+
     internal static bool IsAllowFilteringOptedIn(object? options) =>
         options is not null && FilteringOptIns.TryGetValue(options, out _);
 
@@ -98,6 +117,12 @@ internal sealed record CassandraCqlPlan(
     IReadOnlyList<CassandraCqlAlternative> Alternatives,
     bool PartitionScoped)
 {
+    /// <summary>Whether a customization leaves the read steps to run in memory, over the rows the cluster returns.</summary>
+    public bool EndsInMemory { get; init; }
+
+    /// <summary>Whether the cluster answers the read, in one statement.</summary>
+    public bool IsOneStatement => Residual.Count == 0 && Alternatives.Count == 0 && !EndsInMemory;
+
     /// <summary>Human-readable description of the residual conjunction (empty when fully pushed down).</summary>
     public string ResidualText => string.Join(" AND ", Residual.Select(residual => residual.Body.ToString()));
 

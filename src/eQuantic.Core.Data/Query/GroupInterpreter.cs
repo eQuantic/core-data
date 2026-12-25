@@ -61,6 +61,21 @@ public sealed class GroupAggregateBinding(string target, GroupAggregate aggregat
 
     /// <summary>The aggregated member path, or <c>null</c> for <see cref="GroupAggregate.Count" />.</summary>
     public string? Member { get; } = member;
+
+    /// <summary>Whether the projection casts the answer to a type that drops its fraction: <c>(int)g.Sum(x =&gt; x.Total)</c>.</summary>
+    internal bool DropsFraction { get; init; }
+
+    /// <summary>The store's answer as the projection casts it, whatever the type of the member it goes into.</summary>
+    /// <param name="answer">What the store answered.</param>
+    internal object? Projected(object? answer) => !DropsFraction
+        ? answer
+        : answer switch
+        {
+            decimal number => decimal.Truncate(number),
+            double number => Math.Truncate(number),
+            float number => MathF.Truncate(number),
+            _ => answer,
+        };
 }
 
 /// <summary>The interpreted grouped query: the key members and the projected bindings, in projection order.</summary>
@@ -118,10 +133,16 @@ public static class GroupInterpreter
     /// <summary>Interprets the selectors into the grouped-query model.</summary>
     public static GroupQuery Interpret<TEntity, TKey, TResult>(
         Expression<Func<TEntity, TKey>> keySelector,
-        Expression<Func<IGrouping<TKey, TEntity>, TResult>> resultSelector)
+        Expression<Func<IGrouping<TKey, TEntity>, TResult>> resultSelector) => Interpret(keySelector, resultSelector, castsRun: false);
+
+    /// <summary>Interprets the selectors for a store that runs them itself when <paramref name="castsRun" />: a cast is then the store's to make.</summary>
+    internal static GroupQuery Interpret<TEntity, TKey, TResult>(
+        Expression<Func<TEntity, TKey>> keySelector,
+        Expression<Func<IGrouping<TKey, TEntity>, TResult>> resultSelector,
+        bool castsRun)
     {
-        var key = Key(FilterInterpreter.ToNode(keySelector).Body);
-        var result = FilterInterpreter.ToNode(resultSelector);
+        var key = Key(((LambdaNode)NodeEvaluation.ToNode(keySelector, castsRun)).Body);
+        var result = (LambdaNode)NodeEvaluation.ToNode(resultSelector, castsRun);
         var grouping = result.Parameters[0];
 
         switch (NodeEvaluation.Unwrap(result.Body))
@@ -191,7 +212,7 @@ public static class GroupInterpreter
         }
 
         // g.Count() / g.Sum(x => x.Member) and friends.
-        if (value is MethodCallNode { Object: null, Arguments: { Count: >= 1 } arguments } call
+        if (NodeEvaluation.UnderCast(value) is MethodCallNode { Object: null, Arguments: { Count: >= 1 } arguments } call
             && IsGrouping(arguments[0], grouping))
         {
             switch (call.Method.Name)
@@ -201,7 +222,7 @@ public static class GroupInterpreter
                 case nameof(Enumerable.Sum) or nameof(Enumerable.Min) or nameof(Enumerable.Max) or nameof(Enumerable.Average)
                     when arguments.Count == 2 && NodeEvaluation.Unwrap(arguments[1]) is LambdaNode selector
                          && MemberPath(selector.Body) is { } member:
-                    return new GroupAggregateBinding(target, AggregateOf(call.Method.Name), member);
+                    return new GroupAggregateBinding(target, AggregateOf(call.Method.Name), member) { DropsFraction = NodeEvaluation.DropsFraction(value) };
             }
         }
 
@@ -215,11 +236,15 @@ public static class GroupInterpreter
     ///     <c>g.Key.Member</c>) against values, combined with <c>&amp;&amp;</c>, <c>||</c> and <c>!</c>.
     /// </summary>
     /// <param name="having">The predicate over the grouping.</param>
-    /// <param name="key">The interpreted grouping key (from <see cref="Interpret{TEntity,TKey,TResult}" />).</param>
+    /// <param name="key">The interpreted grouping key (from <see cref="Interpret{TEntity,TKey,TResult}(Expression{Func{TEntity,TKey}},Expression{Func{IGrouping{TKey,TEntity},TResult}})" />).</param>
     public static GroupPredicate InterpretHaving<TEntity, TKey>(
-        Expression<Func<IGrouping<TKey, TEntity>, bool>> having, IReadOnlyList<GroupKeyMember> key)
+        Expression<Func<IGrouping<TKey, TEntity>, bool>> having, IReadOnlyList<GroupKeyMember> key) => InterpretHaving(having, key, castsRun: false);
+
+    /// <summary>Interprets a <c>HAVING</c> for a store that runs it itself when <paramref name="castsRun" />.</summary>
+    internal static GroupPredicate InterpretHaving<TEntity, TKey>(
+        Expression<Func<IGrouping<TKey, TEntity>, bool>> having, IReadOnlyList<GroupKeyMember> key, bool castsRun)
     {
-        var lambda = FilterInterpreter.ToNode(having);
+        var lambda = (LambdaNode)NodeEvaluation.ToNode(having, castsRun);
         return Having(lambda.Body, lambda.Parameters[0], key, negated: false);
     }
 
