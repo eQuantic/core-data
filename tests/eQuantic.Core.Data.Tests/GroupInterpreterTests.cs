@@ -104,6 +104,24 @@ public sealed class GroupInterpreterTests
     }
 
     [Test]
+    public void Having_says_which_comparisons_hold_for_a_null()
+    {
+        bool Holds(Expression<Func<IGrouping<string, Sample>, bool>> having) => ((GroupComparison)Having(x => x.Name, having)).HoldsForNull;
+
+        Assert.That(Holds(g => g.Max(x => x.Total) > 3), Is.False);
+        Assert.That(Holds(g => !(g.Max(x => x.Total) > 3)), Is.True, "C# answers false to null > 3");
+        Assert.That(Holds(g => !(3 < g.Max(x => x.Total))), Is.True);
+        Assert.That(Holds(g => !!(g.Max(x => x.Total) > 3)), Is.False, "a negation that cancels another leaves the comparison as it was");
+        Assert.That(Holds(g => g.Key == "a"), Is.False);
+        Assert.That(Holds(g => g.Key != "a"), Is.True);
+        Assert.That(Holds(g => !(g.Key == "a")), Is.True);
+        Assert.That(Holds(g => !(g.Key != "a")), Is.False);
+
+        var both = (GroupLogical)Having(x => x.Name, g => !(g.Max(x => x.Total) > 3 && !(g.Min(x => x.Total) > 3)));
+        Assert.That(both.Operands.Cast<GroupComparison>().Select(comparison => comparison.HoldsForNull), Is.EqualTo(new[] { true, false }));
+    }
+
+    [Test]
     public void Having_composite_key_members_resolve_to_their_entity_paths()
     {
         var comparison = (GroupComparison)Having(x => new { x.Name, x.TenantId }, g => g.Key.TenantId >= 5);

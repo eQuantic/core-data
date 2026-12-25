@@ -106,6 +106,15 @@ public sealed class GroupComparison(GroupAggregate? aggregate, string? member, C
 
     /// <summary>The compared value.</summary>
     public object? Value { get; } = value;
+
+    /// <summary>Whether it is the negation of an ordered comparison, written as the comparison reversed.</summary>
+    internal bool NegatesOrder { get; init; }
+
+    /// <summary>
+    ///     Whether a key or an aggregate that is null passes the comparison with a value. C# answers false to
+    ///     <c>null &gt; 3</c>, so <c>!(max &gt; 3)</c> holds for it, which the reversed <c>max &lt;= 3</c> alone would not say.
+    /// </summary>
+    internal bool HoldsForNull => NegatesOrder || Operator == ComparisonOperator.NotEqual;
 }
 
 /// <summary>Combines group predicates with <c>AND</c>/<c>OR</c>.</summary>
@@ -269,16 +278,19 @@ public static class GroupInterpreter
                 if (TryAtom(binary.Left, grouping, key, out var aggregate, out var member)
                     && NodeEvaluation.TryValue(binary.Right, out var value))
                 {
-                    return new GroupComparison(aggregate, member, Apply(op, negated), value);
+                    return Comparison(op, value);
                 }
 
                 if (TryAtom(binary.Right, grouping, key, out aggregate, out member)
                     && NodeEvaluation.TryValue(binary.Left, out value))
                 {
-                    return new GroupComparison(aggregate, member, Apply(Flip(op), negated), value);
+                    return Comparison(Flip(op), value);
                 }
 
                 throw UnsupportedHaving();
+
+                GroupComparison Comparison(ComparisonOperator written, object? compared) =>
+                    new(aggregate, member, Apply(written, negated), compared) { NegatesOrder = negated && EnumOrder.IsOrdered(written) };
             }
 
             default:

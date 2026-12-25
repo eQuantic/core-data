@@ -184,6 +184,7 @@ false there: `NOT (kind = 1 AND (name = 'b' AND name IS NOT NULL))` on the relat
 (IS_DEFINED(c.name) AND NOT IS_NULL(c.name) AND c.name = "b"))` on Cosmos DB, where a member the document does not
 have reads as null. A member that cannot be null (`string Name`, `int Kind`, a required column) keeps the plain form,
 which is the one an index serves. The exception is [a list member](#contains-on-lists-and-arrays) that is null.
+The condition over a group answers a null the same way: see [HAVING semantics](aggregates.md#having-semantics).
 
 A **partial index** whose predicate negates is written in the same form. On PostgreSQL, one that an earlier version
 created keeps the form it had. An upsert still finds it by its conflict filter, but a read by that filter now returns
