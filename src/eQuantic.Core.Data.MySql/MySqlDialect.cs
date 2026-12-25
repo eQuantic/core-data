@@ -110,6 +110,9 @@ public class MySqlDialect : SqlDialect
     };
 
     /// <inheritdoc />
+    internal override string Collated(string text, string collation) => $"CONVERT({text} USING utf8mb4) COLLATE {collation}";
+
+    /// <inheritdoc />
     /// <remarks>With its character set: a collation of <c>utf8mb4</c> is refused on a column a database keeps in another.</remarks>
     protected override string CollateSql(string collation) => $"CHARACTER SET utf8mb4 COLLATE {collation}";
 

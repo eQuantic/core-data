@@ -127,8 +127,8 @@ internal static class SqlFilterRenderer
                 var own = ColumnOf(comparison.Member);
                 var other = correlated.EnclosingColumn(enclosing);
                 SqlNulls.RequireComparable(dialect, own, comparison.Operator, other);
-                return Between((Column(comparison.Member), SqlNulls.CanBeNull(own)), comparison.Operator,
-                    (correlated.Enclosing(enclosing), SqlNulls.CanBeNull(other)), nulls);
+                var (inner, outer) = computed.Alike(Column(comparison.Member), Collation(own), correlated.Enclosing(enclosing), Collation(other));
+                return Between((inner, SqlNulls.CanBeNull(own)), comparison.Operator, (outer, SqlNulls.CanBeNull(other)), nulls);
             }
 
             var column = Column(comparison.Member);
@@ -311,11 +311,15 @@ internal static class SqlFilterRenderer
             if (computed.Column(first) is { } own && computed.Column(second) is { } other && !Dates(own.Column, other.Column))
             {
                 SqlNulls.RequireComparable(dialect, own.Column, op, other.Column);
-                return Between((own.Sql, SqlNulls.CanBeNull(own.Column)), op, (other.Sql, SqlNulls.CanBeNull(other.Column)), nulls);
+                var (mine, its) = computed.Alike(own.Sql, Collation(own.Column), other.Sql, Collation(other.Column));
+                return Between((mine, SqlNulls.CanBeNull(own.Column)), op, (its, SqlNulls.CanBeNull(other.Column)), nulls);
             }
 
-            return Between((computed.Render(first), computed.CanBeNull(left)), op, (computed.Render(second), computed.CanBeNull(right)), nulls);
+            var (one, another) = computed.Alike(computed.Render(first), computed.Collations(first), computed.Render(second), computed.Collations(second));
+            return Between((one, computed.CanBeNull(left)), op, (another, computed.CanBeNull(right)), nulls);
         }
+
+        string?[] Collation(RelationalColumn column) => column.Property.PropertyType == typeof(string) ? [dialect.CollationOf(column)] : [];
 
         // Whether two columns hold dates in two forms (with the zone and without it), which compare by what they read as.
         bool Dates(RelationalColumn left, RelationalColumn right) =>
@@ -390,6 +394,17 @@ internal static class SqlFilterRenderer
             }
 
             var part = computed.Render(test.Part);
+            var (held, its) = (computed.Collations(test.Text), computed.Collations(test.Part));
+            if (held.Count == 0 && its is [{ } ofPart])
+            {
+                // MariaDB looks for the part as the text compares, and a constant compares as the connection does.
+                text = dialect.Collated(text, ofPart);
+            }
+            else
+            {
+                (text, part) = computed.Alike(text, held, part, its);
+            }
+
             return SqlNulls.Answered(test.IgnoresCase ? dialect.HasPart($"LOWER({text})", test.Match, $"LOWER({part})") : dialect.HasPart(text, test.Match, part),
                 nulls, (text, computed.CanBeNull(test.Text)), (part, computed.CanBeNull(test.Part)));
         }

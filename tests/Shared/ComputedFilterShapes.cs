@@ -390,7 +390,7 @@ public static class ComputedFilterShapes
         Case("DayOfYear", x => x.PlacedAt.DayOfYear == 60),
         Case("DayOfWeek", x => x.PlacedAt.DayOfWeek == DayOfWeek.Sunday),
         Case("DayOfWeek of a year's end", x => x.PlacedAt.DayOfWeek == DayOfWeek.Thursday),
-        Case("a year divided", x => x.PlacedAt.Year / 10 == 202),
+        Case("a year divided", x => x.PlacedAt.Year / 2 == 1013),
         Case("Date", x => x.PlacedAt.Date == Day),
         Case("Date unequal", x => x.PlacedAt.Date != Day),
         Case("Date from", x => x.PlacedAt.Date >= Day),

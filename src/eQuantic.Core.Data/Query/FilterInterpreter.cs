@@ -279,7 +279,10 @@ public static partial class FilterInterpreter
 
         if (operand is MemberNode member && Path(member) is { } column)
         {
-            return new ComparisonFilter(column, ComparisonOperator.Equal, false);
+            // !x.Fragile.Value, where C# throws for a null: a flag without a value is not a true one.
+            return IsNullableValue(operand)
+                ? new ComparisonFilter(column, ComparisonOperator.NotEqual, true)
+                : new ComparisonFilter(column, ComparisonOperator.Equal, false);
         }
 
         if (operand is BinaryNode binary && TryComparison(binary.NodeType, out var op))

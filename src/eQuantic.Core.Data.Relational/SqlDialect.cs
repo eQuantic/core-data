@@ -344,6 +344,11 @@ public abstract class SqlDialect
     /// <param name="comparison">How text compares; never <see cref="Modeling.TextComparison.Store" />.</param>
     public virtual string? Collation(Modeling.TextComparison comparison) => null;
 
+    /// <summary>A text compared in a collation other than its own, beside one a column declares.</summary>
+    /// <param name="text">The rendered text.</param>
+    /// <param name="collation">The collation (<see cref="Collation" />).</param>
+    internal virtual string Collated(string text, string collation) => $"{text} COLLATE {collation}";
+
     /// <summary>The clause giving a column its collation, after its type.</summary>
     /// <param name="collation">The collation.</param>
     protected virtual string CollateSql(string collation) => $"COLLATE {collation}";

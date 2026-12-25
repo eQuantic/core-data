@@ -26,8 +26,8 @@ public sealed class Parcel : IEntity<string>
     /// <summary>A number with a fraction, which a cast to an integer drops.</summary>
     public double? Volume { get; set; }
 
-    /// <summary>A second text, for a comparison between two members that may be null.</summary>
-    [Modeling.Facet(Length = 40)]
+    /// <summary>A second text, for a comparison between two members that may be null, compared character by character as C# does.</summary>
+    [Modeling.Facet(Length = 40, Comparison = Modeling.TextComparison.Ordinal)]
     public string? Alias { get; set; }
 
     /// <summary>Never null.</summary>

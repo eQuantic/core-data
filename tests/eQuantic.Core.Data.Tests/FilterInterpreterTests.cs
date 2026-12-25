@@ -334,11 +334,16 @@ public sealed class FilterInterpreterTests
     [Test]
     public void A_function_the_engine_gives_no_meaning_to_stays_a_function_filter()
     {
-        var filter = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => x.Name.Normalize() == "abc");
+        var filter = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => Sound(x.Name) == "abc");
 
-        Assert.That((filter.Function, filter.Member), Is.EqualTo(("Normalize", "Name")));
+        Assert.That((filter.Function, filter.Member), Is.EqualTo(("Sound", "Name")));
         Assert.That((filter.Operator, filter.Value), Is.EqualTo((ComparisonOperator.Equal, (object)"abc")));
+
+        var normalized = (FunctionValue)((ValueFilter)FilterInterpreter.Interpret<Sample>(x => x.Name.Normalize() == "abc")).Left;
+        Assert.That((normalized.Function, normalized.Method), Is.EqualTo((ValueFunction.Named, "Normalize")), "a method of a text nobody mapped");
     }
+
+    private static string Sound(string value) => value;
 
     [Test]
     public void Marker_function_of_a_date_is_the_part_it_names()

@@ -37,10 +37,11 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
             case TruncatedValue truncated:
                 return dialect.Whole(dialect.Truncated(Render(truncated.Operand)), Unwrapped(truncated.Type));
             case DefaultedValue defaulted:
-                return $"COALESCE({Render(defaulted.Value)}, {Render(defaulted.Other)})";
+                return InOneCollation($"COALESCE({Render(defaulted.Value)}, {Render(defaulted.Other)})", defaulted.Value, defaulted.Other);
             case ConditionalValue conditional:
                 var test = SqlFilterRenderer.Render(dialect, configuration, conditional.Test, parameters, relations, qualifier, context);
-                return $"CASE WHEN {test} THEN {Render(conditional.WhenTrue)} ELSE {Render(conditional.Otherwise)} END";
+                return InOneCollation($"CASE WHEN {test} THEN {Render(conditional.WhenTrue)} ELSE {Render(conditional.Otherwise)} END",
+                    conditional.WhenTrue, conditional.Otherwise);
             case ArithmeticValue arithmetic:
                 return Computed(arithmetic);
             case FunctionValue function:
@@ -156,10 +157,10 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
 
         if (function.Function == ValueFunction.Concat)
         {
-            return dialect.Concatenated(function.Arguments.Select(Part).ToList());
+            return InOneCollation(dialect.Concatenated(function.Arguments.Select(Part).ToList()), [.. function.Arguments]);
         }
 
-        return dialect.Compute(new SqlFunction(function, Render, value => Bind(dialect.BindValue(value)), CollationOf(function)));
+        return dialect.Compute(new SqlFunction(function, Render, value => Bind(dialect.BindValue(value)), Collations(function).FirstOrDefault()));
     }
 
     /// <summary>A part of a text another is added to: C# adds nothing for a null.</summary>
@@ -169,15 +170,70 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
         return CanBeNull(part) ? $"COALESCE({text}, '')" : text;
     }
 
-    /// <summary>The collation declared for the first column a text is computed from.</summary>
-    private string? CollationOf(QueryValue value) => value switch
+    // ---------------------------------------------------------------- collations
+
+    /// <summary>
+    ///     Two texts to compare. Columns declared to compare in different ways (<see cref="Modeling.FacetAttribute.Comparison" />)
+    ///     have no comparison of their own, so the strictest is taken, which is C#'s when one of them is ordinal: the other side
+    ///     is given it, and the column that has it keeps its index.
+    /// </summary>
+    /// <param name="left">The left side, rendered.</param>
+    /// <param name="leftHas">The collations of the columns it reads (<see cref="Collations" />).</param>
+    /// <param name="right">The right side, rendered.</param>
+    /// <param name="rightHas">The collations of the columns it reads.</param>
+    public (string Left, string Right) Alike(string left, IReadOnlyList<string?> leftHas, string right, IReadOnlyList<string?> rightHas)
     {
-        ColumnValue or EnclosingValue => Column(value) is { } read ? dialect.CollationOf(read.Column) : null,
-        FunctionValue function => CollationOf(function.Arguments[0]),
-        DefaultedValue defaulted => CollationOf(defaulted.Value),
-        ConditionalValue conditional => CollationOf(conditional.WhenTrue),
-        _ => null,
-    };
+        if (Strictest([.. leftHas, .. rightHas]) is not { } collation)
+        {
+            return (left, right);
+        }
+
+        return leftHas is [var only] && only == collation
+            ? (left, dialect.Collated(right, collation))
+            : (dialect.Collated(left, collation), right);
+    }
+
+    /// <summary>The collations the text of a value may have, <c>null</c> standing for the database's; none for a constant and for what is no text.</summary>
+    public IReadOnlyList<string?> Collations(QueryValue value)
+    {
+        switch (value)
+        {
+            case ColumnValue or EnclosingValue when Unwrapped(value.Type) == typeof(string):
+                return [dialect.CollationOf(Column(value)!.Value.Column)];
+            case DefaultedValue defaulted:
+                return Resolved(defaulted.Value, defaulted.Other);
+            case ConditionalValue conditional:
+                return Resolved(conditional.WhenTrue, conditional.Otherwise);
+            case FunctionValue { Function: ValueFunction.Concat } concat:
+                return Resolved([.. concat.Arguments]);
+            case FunctionValue function when function.Type == typeof(string) || function.Function == ValueFunction.Named:
+                return Collations(function.Arguments[0]);
+            default:
+                return [];
+        }
+
+        IReadOnlyList<string?> Resolved(params QueryValue[] parts)
+        {
+            var all = parts.SelectMany(Collations).Distinct().ToList();
+            return Strictest(all) is { } collation ? [collation] : all;
+        }
+    }
+
+    /// <summary>A text put together from others, in one collation when theirs differ.</summary>
+    private string InOneCollation(string sql, params QueryValue[] parts) =>
+        Strictest([.. parts.SelectMany(Collations)]) is { } collation ? dialect.Collated($"({sql})", collation) : sql;
+
+    /// <summary>The strictest of collations that differ, or <c>null</c> when they do not.</summary>
+    private string? Strictest(IReadOnlyCollection<string?> collations)
+    {
+        if (collations.Distinct().Count() < 2)
+        {
+            return null;
+        }
+
+        var ordinal = dialect.Collation(Modeling.TextComparison.Ordinal);
+        return collations.Contains(ordinal) ? ordinal : collations.First(collation => collation is not null);
+    }
 
     // The value in the type the store has it in.
     private string Stored(QueryValue operand) => Render(operand is WidenedValue widened ? widened.Operand : operand);
