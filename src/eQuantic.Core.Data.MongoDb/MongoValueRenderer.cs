@@ -85,11 +85,21 @@ internal sealed class MongoValueRenderer(Type document)
                 return new BsonDocument(logical.Operator == LogicalOperator.And ? "$and" : "$or", new BsonArray(logical.Operands.Select(operand => Test(operand))));
             case NegatedOrderFilter negated:
                 return Test(negated.Reversed, holdsForNull: true);
+            case ComparisonFilter { Value: not (null or ParameterMember or SetScalar) } ranked when EnumOrder.IsOrdered(ranked.Operator) && IsLabelled(ranked.Member):
+                // An enum kept as its labels orders by its members' values: the labels whose member satisfies the comparison.
+                var (label, labels) = Field(ranked.Member);
+                var satisfying = Call("$in", Present("$" + label, CanBeNull(ranked.Member)), new BsonArray(
+                    EnumOrder.Satisfying(Unwrapped(labels.ValueType), ranked.Operator, ranked.Value).Select(member => Literal(Serialized(labels, member)))));
+                return holdsForNull && CanBeNull(ranked.Member) ? Call("$or", IsNull("$" + label), satisfying) : satisfying;
             case ComparisonFilter { Value: not (ParameterMember or SetScalar) } comparison:
                 var (field, serializer) = Field(comparison.Member);
                 return Compare("$" + field, CanBeNull(comparison.Member), comparison.Operator,
                     comparison.Value is null ? BsonNull.Value : Literal(Serialized(Ordered(comparison.Operator, serializer), comparison.Value)),
                     comparison.Value is null, holdsForNull);
+            case ValueFilter chosen when ValueChoices.Apart(chosen, IsLabelled, holdsForNull) is { } apart:
+                return Test(apart);
+            case ValueInFilter chosen when ValueChoices.Apart(chosen, IsLabelled) is { } apart:
+                return Test(apart);
             case ValueFilter values:
                 var dates = values.Left.Type is var type && IsDate(type) ? DateSerializer(values.Left) ?? DateSerializer(values.Right) : null;
                 return Compare(Value(Native(values.Left), dates), CanBeNull(values.Left), values.Operator,
@@ -392,6 +402,19 @@ internal sealed class MongoValueRenderer(Type document)
         INullableSerializer nullable => Representation(nullable.ValueSerializer),
         IChildSerializerConfigurable child => Representation(child.ChildSerializer),
         _ => BsonType.Undefined,
+    };
+
+    /// <summary>Whether a member is an enum the document holds as its labels.</summary>
+    private bool IsLabelled(ColumnValue column) => IsLabelled(column.Path);
+
+    private bool IsLabelled(string path) => Unwrapped(Member(path).Type).IsEnum && HoldsLabels(Field(path).Serializer);
+
+    /// <summary>Whether an enum's serializer writes labels: the library's own, or the driver's told to write a text.</summary>
+    private static bool HoldsLabels(IBsonSerializer serializer) => serializer switch
+    {
+        IMongoEnumLabelSerializer => true,
+        INullableSerializer nullable => HoldsLabels(nullable.ValueSerializer),
+        _ => Representation(serializer) == BsonType.String,
     };
 
     /// <summary>Whether what the document holds is the value the member reads as, so that the server computes with it as C# would.</summary>

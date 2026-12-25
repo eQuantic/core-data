@@ -176,8 +176,8 @@ internal static class SqlFilterRenderer
                 };
             }
 
-            // An enum stored as its labels orders by its members' values, as C# does: the comparison is membership in the
-            // labels whose member satisfies it, never the labels' text (or PostgreSQL's declaration order).
+            // An enum stored as a text orders by its members' values, as C# does: the comparison is membership in the texts
+            // whose member satisfies it, never the texts' own order (or the one PostgreSQL declares its labels in).
             if (EnumOrder.IsOrdered(comparison.Operator) && LabelEnum(comparison.Member) is { } labelEnum)
             {
                 return In(new InFilter(comparison.Member, EnumOrder.Satisfying(labelEnum, comparison.Operator, comparison.Value)), nulls);
@@ -299,6 +299,12 @@ internal static class SqlFilterRenderer
                 return Visit(range, nulls);
             }
 
+            if (ValueChoices.Apart(values, computed.IsHeldOtherwise, nulls == NullAnswer.Holds) is { } apart)
+            {
+                // Each side says what it answers for its own null.
+                return Visit(apart, nulls == NullAnswer.Unknown ? NullAnswer.Unknown : NullAnswer.Fails);
+            }
+
             if (left is ConstantValue)
             {
                 (left, op, right) = (right, Flipped(op), left);
@@ -368,6 +374,11 @@ internal static class SqlFilterRenderer
 
         string Among(ValueInFilter among, NullAnswer nulls)
         {
+            if (ValueChoices.Apart(among, computed.IsHeldOtherwise) is { } apart)
+            {
+                return Visit(apart, nulls);
+            }
+
             var values = among.Values.Where(value => value is not null).ToList();
             var hasNull = values.Count != among.Values.Count;
             if (values.Count == 0)
@@ -528,9 +539,9 @@ internal static class SqlFilterRenderer
             configuration.ColumnFor(member)
             ?? throw new NotSupportedException($"'{configuration.EntityType.Name}' has no mapped member '{member}'.");
 
-        // The enum a member is stored as the labels of, or null.
+        // The enum a member is stored as the labels of, or as the text a converter makes of it; or null.
         Type? LabelEnum(string member) =>
-            configuration.ColumnFor(member) is { } column ? SqlNulls.Labels(dialect, column) : null;
+            configuration.ColumnFor(member) is { } column ? SqlNulls.EnumAsText(dialect, column) : null;
 
         object? Stored(string member, object? value) =>
             configuration.ColumnFor(member) is { } column ? SqlFilterRenderer.Stored(dialect, configuration, column, value) : value;
@@ -562,19 +573,29 @@ internal static class SqlFilterRenderer
                 "a whole; test its elements with Contains(...), or the member with null.");
         }
 
+        // C# compiles a comparison with an enum member into one of numbers ((int)x.State == 1), and one with a short or a char
+        // into one of ints, so the value arrives as the number. A converter takes the member's own type.
         if (column.Converter is not null)
         {
-            return column.Store(value);
+            return column.Store(AsMember(value, Nullable.GetUnderlyingType(column.Property.PropertyType) ?? column.Property.PropertyType));
         }
 
-        // C# compiles a comparison with an enum member into one of numbers ((int)x.State == 1), so the value
-        // arrives as the number. A native enum column compares only with its own type: the value goes back
-        // to being the enum, which the driver sends as its label.
+        // A native enum column compares only with its own type: the value goes back to being the enum, which the driver
+        // sends as its label.
         var type = Nullable.GetUnderlyingType(column.StoredType) ?? column.StoredType;
         return value is not null and not Enum && type.IsEnum && dialect.NativeEnums.Any(native => native.EnumType == type)
             ? Enum.ToObject(type, value)
             : value;
     }
+
+    private static object? AsMember(object? value, Type member) => value switch
+    {
+        null or Enum => value,
+        _ when member.IsEnum => Enum.ToObject(member, value),
+        int number when member == typeof(short) || member == typeof(ushort) || member == typeof(byte) || member == typeof(sbyte) || member == typeof(char) =>
+            Convert.ChangeType(number, member, System.Globalization.CultureInfo.InvariantCulture),
+        _ => value,
+    };
 
     /// <summary>
     ///     Renders the filter with its values written in as the dialect's literals (<see cref="SqlDialect.Literal" />), for a

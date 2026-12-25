@@ -31,12 +31,16 @@ public abstract class NegatedFilterContract
     /// <summary>Opens a database of the engine under test with the given services; the contract's tables are created in it.</summary>
     protected abstract Task<Func<IServiceScope>> NewDatabaseAsync(Action<IServiceCollection> register);
 
-    protected async Task<Func<IServiceScope>> SeededAsync(Action<IServiceCollection>? configure = null)
+    protected async Task<Func<IServiceScope>> SeededAsync(Action<IServiceCollection>? configure = null, Action<RelationalEntityBuilder<Parcel>>? map = null)
     {
         var newScope = await NewDatabaseAsync(services =>
         {
             services.AddRelationalModel(model => model
-                .Entity<Parcel>(parcel => parcel.Table("parcels"))
+                .Entity<Parcel>(parcel =>
+                {
+                    parcel.Table("parcels");
+                    map?.Invoke(parcel);
+                })
                 .Entity<ParcelItem>(item => item.Table("parcel_items")));
             configure?.Invoke(services);
         });
@@ -65,7 +69,8 @@ public abstract class NegatedFilterContract
     /// <summary>Every shape.</summary>
     public static IEnumerable<NegatedCase> Shapes() =>
         [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.Functions(),
-            .. NegatedFilterShapes.OverALossyCast(), .. NegatedFilterShapes.AgainstAnotherMember(), .. NegatedFilterShapes.ThroughValue()];
+            .. NegatedFilterShapes.OverALossyCast(), .. NegatedFilterShapes.AgainstAnotherMember(), .. NegatedFilterShapes.Nullables(), .. NegatedFilterShapes.ComputedPresence(),
+            .. NegatedFilterShapes.ThatHoldForANull()];
 
     [TestCaseSource(nameof(Shapes))]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does(NegatedCase negated)
@@ -134,6 +139,34 @@ public abstract class NegatedFilterContract
 
         Assert.That(await Parcels(scope).AllAsync(x => !(x.Name == "beta" && x.Kind == 1), unnamed), Is.True);
         Assert.That(await Parcels(scope).AllAsync(x => !Listed.Contains(x.Name), unnamed), Is.True);
+    }
+
+    /// <summary>The filters that read the member a converter writes, as letters that order the other way around.</summary>
+    [Test]
+    public async Task A_converted_enum_compares_as_its_member()
+    {
+        var newScope = await SeededAsync(map: parcel => parcel.Converts<ParcelGrade?, string?>(x => x.Grade,
+            grade => grade switch { ParcelGrade.Low => "z", ParcelGrade.Mid => "m", ParcelGrade.High => "a", _ => null },
+            letter => letter switch { "z" => ParcelGrade.Low, "m" => ParcelGrade.Mid, "a" => ParcelGrade.High, _ => null }));
+        using var scope = newScope();
+        var wrong = new List<string>();
+        foreach (var negated in Shapes().Where(shape => shape.Text.Contains("label")))
+        {
+            try
+            {
+                var rows = await Parcels(scope).GetFilteredAsync(negated.Filter);
+                if (NegatedFilterShapes.Difference(negated.Text, rows.Select(row => row.Id), NegatedFilterShapes.Rows().Where(negated.InMemory)) is { } difference)
+                {
+                    wrong.Add(difference);
+                }
+            }
+            catch (Exception refused)
+            {
+                wrong.Add($"{negated.Text}: {refused.GetType().Name} {refused.Message}");
+            }
+        }
+
+        Assert.That(wrong, Is.Empty, string.Join("\n", wrong));
     }
 
     [Test]

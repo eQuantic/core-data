@@ -37,11 +37,11 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
             case TruncatedValue truncated:
                 return dialect.Whole(dialect.Truncated(Render(truncated.Operand)), Unwrapped(truncated.Type));
             case DefaultedValue defaulted:
-                return InOneCollation($"COALESCE({Render(defaulted.Value)}, {Render(defaulted.Other)})", defaulted.Value, defaulted.Other);
+                return $"COALESCE({string.Join(", ", InOneCollation([defaulted.Value, defaulted.Other], Render))})";
             case ConditionalValue conditional:
                 var test = SqlFilterRenderer.Render(dialect, configuration, conditional.Test, parameters, relations, qualifier, context);
-                return InOneCollation($"CASE WHEN {test} THEN {Render(conditional.WhenTrue)} ELSE {Render(conditional.Otherwise)} END",
-                    conditional.WhenTrue, conditional.Otherwise);
+                var sides = InOneCollation([conditional.WhenTrue, conditional.Otherwise], Render);
+                return $"CASE WHEN {test} THEN {sides[0]} ELSE {sides[1]} END";
             case ArithmeticValue arithmetic:
                 return Computed(arithmetic);
             case FunctionValue function:
@@ -104,14 +104,14 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
             return dialect.ComputedDate(sql, column);
         }
 
-        // What the column holds is not the member's value: a converter's scalar, an enum's label, a list's JSON.
-        if (column.Converter is not null || column.IsJsonList || dialect.NativeEnumOf(column.StoredType) is not null)
-        {
-            throw new NotSupportedException($"'{column.Property.Name}' is not stored as the value it reads as");
-        }
-
-        return sql;
+        return IsHeldOtherwise(column) ? throw new NotSupportedException($"'{column.Property.Name}' is not stored as the value it reads as") : sql;
     }
+
+    /// <summary>Whether what the column of a member holds is not the member's value: a converter's scalar, an enum's label, a list's JSON.</summary>
+    public bool IsHeldOtherwise(ColumnValue value) => Column(value)!.Value.Column is { DateStorage: null } column && IsHeldOtherwise(column);
+
+    private bool IsHeldOtherwise(RelationalColumn column) =>
+        column.Converter is not null || column.IsJsonList || dialect.NativeEnumOf(column.StoredType) is not null;
 
     private string Computed(ArithmeticValue arithmetic)
     {
@@ -157,7 +157,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
 
         if (function.Function == ValueFunction.Concat)
         {
-            return InOneCollation(dialect.Concatenated(function.Arguments.Select(Part).ToList()), [.. function.Arguments]);
+            return dialect.Concatenated(InOneCollation(function.Arguments, Part));
         }
 
         return dialect.Compute(new SqlFunction(function, Render, value => Bind(dialect.BindValue(value)), Collations(function).FirstOrDefault()));
@@ -219,9 +219,17 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
         }
     }
 
-    /// <summary>A text put together from others, in one collation when theirs differ.</summary>
-    private string InOneCollation(string sql, params QueryValue[] parts) =>
-        Strictest([.. parts.SelectMany(Collations)]) is { } collation ? dialect.Collated($"({sql})", collation) : sql;
+    /// <summary>
+    ///     The parts a text is put together from or chosen among, in one collation when theirs differ. Each part is given it, since
+    ///     SQL Server refuses to put together two that differ, whatever the whole is given.
+    /// </summary>
+    private List<string> InOneCollation(IReadOnlyList<QueryValue> parts, Func<QueryValue, string> render)
+    {
+        var collation = Strictest([.. parts.SelectMany(Collations)]);
+        return parts.Select(part => collation is not null && Collations(part) is { Count: > 0 } has && (part is not ColumnValue || has[0] != collation)
+            ? dialect.Collated(part is ColumnValue ? render(part) : $"({render(part)})", collation)
+            : render(part)).ToList();
+    }
 
     /// <summary>The strictest of collations that differ, or <c>null</c> when they do not.</summary>
     private string? Strictest(IReadOnlyCollection<string?> collations)

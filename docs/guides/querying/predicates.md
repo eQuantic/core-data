@@ -246,13 +246,14 @@ rows the old index does not hold, so it is served another way until the index is
 
 ## A member that may be null, through `Value`, `HasValue` or a default
 
-Cosmos DB and MongoDB read these in the store, negated or not:
+Every store reads these, negated or not:
 
 | You write | An entity whose `Weight` is null |
 |---|---|
 | `x.Weight.Value > 5` | reads as `x.Weight > 5`, which is false for it, where C# would throw |
 | `x.Weight.HasValue`, `x.Weight.HasValue == false` | false, true |
 | `(x.Weight ?? 0) < 3` | compares the default, so it comes back |
+| `(x.Priority ?? Priority.Low) >= Priority.High` | compares the default by its value, on an enum kept as its labels too |
 
 On Cosmos DB, `Value` is the member itself, the form an index serves. `HasValue` is `IS_DEFINED(c.weight) AND NOT
 IS_NULL(c.weight)`. A default is computed for each document, as `(NOT IS_DEFINED(c.weight) OR IS_NULL(c.weight)) ? 0 :
@@ -266,8 +267,8 @@ that negates nothing follows it: `x.Name == null`, `x.Name != v` and a list that
 documents out**, and so does the soft-delete filter (`x.DeletedAt == null`). `!(x.Name != null)` finds both kinds, as every
 negated filter does, and so does `!x.Weight.HasValue`.
 
-MongoDB reads a missing member as null, but for a `HasValue` that is computed with: its driver holds a missing member unequal
-to null in `x.Weight.HasValue == x.Fragile.HasValue` and in `x.Weight.HasValue ? x.Weight.Value : 0`. Write `x.Weight ?? 0`.
+MongoDB reads a missing member as null in every filter. In a projection or an aggregate its driver holds a missing member
+unequal to null, so `x.Weight.HasValue` is true there: write `x.Weight ?? 0`.
 
 ## Text without regard to case
 

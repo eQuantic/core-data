@@ -59,7 +59,7 @@ public sealed class MongoNegatedFilterTests : MongoIntegrationTest
 
     /// <summary>Every shape MongoDB takes.</summary>
     public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.AgainstAnotherMember(), .. NegatedFilterShapes.Nullables(),
-        .. NegatedFilterShapes.ComputedPresence()];
+        .. NegatedFilterShapes.ComputedPresence(), .. NegatedFilterShapes.ThatHoldForANull()];
 
     [Test]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] NegatedCase negated, [Values] bool absent)

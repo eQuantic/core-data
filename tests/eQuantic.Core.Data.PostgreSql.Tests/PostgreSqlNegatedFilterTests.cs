@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using eQuantic.Core.Data.Migration;
 using eQuantic.Core.Data.NegatedFilters.Contract;
 using eQuantic.Core.Data.Relational;
+using eQuantic.Core.Data.Relational.Extensions;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Write;
 using Microsoft.Extensions.DependencyInjection;
@@ -64,6 +65,40 @@ public sealed class PostgreSqlNegatedFilterTests : NegatedFilterContract
 
         using var reading = newScope();
         Assert.That((await Parcels(reading).GetAllAsync()).Select(row => (row.Id, row.Weight)), Is.EqualTo(new[] { ("new-1", (int?)2) }));
+    }
+
+    /// <summary>A shelf whose narrow members are written by a converter.</summary>
+    private sealed class Shelf : IEntity<Guid>
+    {
+        public Guid Id { get; set; }
+
+        public short? Level { get; set; }
+
+        public char Aisle { get; set; }
+
+        public Guid GetKey() => Id;
+
+        public void SetKey(Guid key) => Id = key;
+    }
+
+    /// <remarks>C# compares a short and a char as ints, which is what the filter's value arrives as.</remarks>
+    [Test]
+    public async Task A_converter_is_given_the_members_own_type_by_a_filter()
+    {
+        var newScope = await NewDatabaseAsync(services => services.AddRelationalModel(model => model.Entity<Shelf>(shelf => shelf
+            .Converts<short?, string?>(x => x.Level, level => level is null ? null : $"L{level}", text => text is null ? null : short.Parse(text[1..]))
+            .Converts(x => x.Aisle, aisle => $"aisle {aisle}", text => text[^1]))));
+        using var scope = newScope();
+        await scope.ServiceProvider.GetRequiredService<IMigrationExecutor>().ApplyAsync(new MigrationBuilder().For<Shelf>(shelf => shelf.EnsureCollection()).Operations);
+        var shelves = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Shelf, Guid>>();
+        await shelves.AddRangeAsync([new Shelf { Id = Guid.NewGuid(), Level = 2, Aisle = 'a' }, new Shelf { Id = Guid.NewGuid(), Aisle = 'b' }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        Assert.That((await shelves.GetFilteredAsync(x => x.Level == 2)).Select(x => x.Aisle), Is.EqualTo(new[] { 'a' }));
+        Assert.That((await shelves.GetFilteredAsync(x => x.Level != 2)).Select(x => x.Aisle), Is.EqualTo(new[] { 'b' }));
+        Assert.That((await shelves.GetFilteredAsync(x => x.Aisle == 'b')).Select(x => x.Aisle), Is.EqualTo(new[] { 'b' }));
+        Assert.That((await shelves.GetFilteredAsync(x => (x.Level ?? 7) == 7)).Select(x => x.Aisle), Is.EqualTo(new[] { 'b' }));
+        Assert.That((await shelves.GetFilteredAsync(x => 2 != (x.Level ?? 7))).Select(x => x.Aisle), Is.EqualTo(new[] { 'b' }));
     }
 
     /// <summary>A marker of the application's own, which its translation answers null for a text that is not null.</summary>

@@ -56,6 +56,10 @@ internal static class SqlNulls
     public static Type? Labels(SqlDialect dialect, RelationalColumn column) =>
         column.Converter is null && dialect.NativeEnumOf(column.StoredType) is { } native ? native.EnumType : null;
 
+    /// <summary>The enum a column holds as a text, its labels or what a converter writes, whose order is not its members'; or <c>null</c>.</summary>
+    public static Type? EnumAsText(SqlDialect dialect, RelationalColumn column) =>
+        Labels(dialect, column) ?? (column.Converter?.StoredType == typeof(string) && Underlying(column.Property.PropertyType) is { IsEnum: true } converted ? converted : null);
+
     /// <summary>
     ///     Refuses to compare what is not stored in one form: a converter's scalar, an enum's label, a list's JSON or a date
     ///     without its zone with anything but another of the same, and any text by its order when the member is not text: the

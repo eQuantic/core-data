@@ -1,6 +1,8 @@
 using System;
 using System.ComponentModel;
+using System.Linq;
 using System.Linq.Expressions;
+using System.Reflection;
 using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Query;
@@ -8,7 +10,8 @@ namespace eQuantic.Core.Data.Query;
 /// <summary>
 ///     Rewrites a filter into the shape every LINQ provider reads, before an expression is handed to a driver or compiled
 ///     for client-side evaluation. An array's <c>Contains</c>, which C# 14 binds to a span no translator knows, becomes
-///     <c>Enumerable.Contains</c>. A predicate's captured values are written in, and a clause they settle decides or goes
+///     <c>Enumerable.Contains</c>, without the comparer it is given for a type that has no equality of its own (an enum), which
+///     is none. A predicate's captured values are written in, and a clause they settle decides or goes
 ///     away: <c>name == null || x.Name == name</c> is no filter at all when <c>name</c> is null, and the comparison alone
 ///     when it is not.
 /// </summary>
@@ -27,7 +30,7 @@ public static class PredicateNormalizer
     ///     as it is written.
     /// </param>
     public static TExpression Normalize<TExpression>(TExpression expression, Func<Expression, bool>? keep) where TExpression : Expression =>
-        (TExpression)new Predicates(keep).Visit(((Expression)expression).ReplaceSpans());
+        (TExpression)NoComparer.Instance.Visit(new Predicates(keep).Visit(((Expression)expression).ReplaceSpans()));
 
     /// <summary>The expression without the clauses that are known (<c>true &amp;&amp; x</c> is <c>x</c>, <c>!false</c> is <c>true</c>).</summary>
     /// <param name="expression">A predicate's body, its values already written in.</param>
@@ -67,6 +70,23 @@ public static class PredicateNormalizer
         NullPropagation.Apply(EnumOrder.RewriteComparisons(expression, HasUnknownLabel));
 
     private static bool HasUnknownLabel(Type enumType) => Modeling.EnumLabels.Unknown(enumType) is not null;
+
+    /// <summary><c>Enumerable.Contains(values, item, null)</c> as <c>Enumerable.Contains(values, item)</c>, which translators know.</summary>
+    private sealed class NoComparer : ExpressionVisitor
+    {
+        public static readonly NoComparer Instance = new();
+
+        private static readonly MethodInfo Contains = typeof(Enumerable).GetMethods()
+            .Single(method => method.Name == nameof(Enumerable.Contains) && method.GetParameters().Length == 2);
+
+        protected override Expression VisitMethodCall(MethodCallExpression node) =>
+            base.VisitMethodCall(node) switch
+            {
+                MethodCallExpression { Method.Name: nameof(Enumerable.Contains), Arguments: [var values, var item, ConstantExpression { Value: null }] } call
+                    when call.Method.DeclaringType == typeof(Enumerable) => Expression.Call(Contains.MakeGenericMethod(call.Method.GetGenericArguments()), values, item),
+                var visited => visited,
+            };
+    }
 
     /// <summary>Settles each predicate of an expression (a lambda that answers a <c>bool</c>); the rest stays as it is.</summary>
     private sealed class Predicates(Func<Expression, bool>? keep) : ExpressionVisitor
