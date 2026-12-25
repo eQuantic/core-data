@@ -3,6 +3,7 @@ using eQuantic.Core.Data.MySql.Extensions;
 using eQuantic.Core.Data.MySql.Repository;
 using eQuantic.Core.Data.Relational;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.TestInfrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using MySqlConnector;
 using Testcontainers.MySql;
@@ -173,7 +174,7 @@ public sealed class MySqlTestServer
         }
         catch (Exception ex)
         {
-            _startupError = ex;
+            _startupError = await TestDatabase.DescribeAsync(_container, ex);
         }
     }
 
@@ -189,10 +190,7 @@ public sealed class MySqlTestServer
     /// <summary>Skips the calling test when the container could not start (Docker unavailable).</summary>
     public static void EnsureAvailable()
     {
-        if (_startupError is not null)
-        {
-            Assert.Ignore($"MySQL test container is unavailable (Docker required): {_startupError.Message}");
-        }
+        TestDatabase.EnsureStarted("MySQL", _startupError);
     }
 
     /// <summary>Creates a fresh, isolated database with the test model registered.</summary>

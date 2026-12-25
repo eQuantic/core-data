@@ -3,6 +3,7 @@ using eQuantic.Core.Data.Relational;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.SqlServer.Extensions;
 using eQuantic.Core.Data.SqlServer.Repository;
+using eQuantic.Core.Data.TestInfrastructure;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.MsSql;
@@ -172,7 +173,7 @@ public sealed class SqlServerTestServer
         }
         catch (Exception ex)
         {
-            _startupError = ex;
+            _startupError = await TestDatabase.DescribeAsync(_container, ex);
         }
     }
 
@@ -188,10 +189,7 @@ public sealed class SqlServerTestServer
     /// <summary>Skips the calling test when the container could not start.</summary>
     public static void EnsureAvailable()
     {
-        if (_startupError is not null)
-        {
-            Assert.Ignore($"SQL Server test container is unavailable (Docker required): {_startupError.Message}");
-        }
+        TestDatabase.EnsureStarted("SQL Server", _startupError);
     }
 
     /// <summary>Creates a fresh, isolated database with the test model registered.</summary>

@@ -2,6 +2,7 @@ using System.Reflection;
 using eQuantic.Core.Data.MongoDb.Extensions;
 using eQuantic.Core.Data.MongoDb.Repository;
 using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.TestInfrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Testcontainers.MongoDb;
@@ -47,7 +48,7 @@ public sealed class MongoTestServer
         }
         catch (Exception ex)
         {
-            _startupError = ex;
+            _startupError = await TestDatabase.DescribeAsync(_container, ex);
         }
     }
 
@@ -92,10 +93,7 @@ public sealed class MongoTestServer
     /// <summary>Skips the calling test when the container could not start (Docker unavailable).</summary>
     public static void EnsureAvailable()
     {
-        if (_startupError is not null)
-        {
-            Assert.Ignore($"MongoDB test container is unavailable (Docker required): {_startupError.Message}");
-        }
+        TestDatabase.EnsureStarted("MongoDB", _startupError);
     }
 
     /// <summary>Creates a fresh, isolated database wired through the provider's DI registrations.</summary>
