@@ -15,8 +15,10 @@ namespace eQuantic.Core.Data.CosmosDb;
 ///     <c>Include</c> segment is <b>one second query</b> over the related container — the parents' keys resolved and
 ///     read with <c>IN</c>, the shape's filter pushed into its <c>WHERE</c> — and the rows are
 ///     stitched onto their parents. A shape's order, skip and limit apply per parent as the rows are grouped: every row
-///     the filter keeps travels, the ones past each parent's limit are dropped. Relation counts run as one grouped
-///     query per count (<c>SELECT fk, COUNT(1) … GROUP BY fk</c>), so only the counts travel.
+///     the filter keeps travels, the ones past each parent's limit are dropped. The related entity's global filter joins
+///     the <c>WHERE</c>, so an include loads the documents a read of that entity would return, and a reference to one it
+///     hides stays null; a read with <c>.IgnoringQueryFilters()</c> loads every related document. Relation counts run as
+///     one grouped query per count (<c>SELECT fk, COUNT(1) … GROUP BY fk</c>), so only the counts travel.
 ///     <list type="bullet">
 ///         <item><b>collection</b> (<c>x =&gt; x.Steps</c>): the related documents hold the foreign key
 ///         (<c>{Parent}Id</c> by convention, or <c>[ForeignKey("Parent")]</c>) back to the parent's id.</item>
@@ -28,9 +30,9 @@ internal static class CosmosInclude
 {
     private const BindingFlags Members = BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance;
 
-    /// <summary>Loads every include path into the entities, level by level.</summary>
+    /// <summary>Loads the read's include paths into the entities, level by level.</summary>
     public static async Task ApplyAsync<TEntity>(CosmosUnitOfWork unitOfWork, List<TEntity> entities,
-        IReadOnlyCollection<string> paths, IReadOnlyDictionary<string, IncludeShape> shapes, CancellationToken cancellationToken)
+        QueryOptions<TEntity> options, CancellationToken cancellationToken)
         where TEntity : class
     {
         if (entities.Count == 0)
@@ -38,14 +40,14 @@ internal static class CosmosInclude
             return;
         }
 
-        foreach (var path in paths.Where(path => !string.IsNullOrWhiteSpace(path)))
+        foreach (var path in options.IncludePaths.Where(path => !string.IsNullOrWhiteSpace(path)))
         {
             IReadOnlyList<object> current = entities;
             var currentType = typeof(TEntity);
             var depth = 0;
             foreach (var segment in path.Split('.', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             {
-                var shape = depth++ == 0 && shapes.TryGetValue(segment, out var declared) ? declared : null;
+                var shape = depth++ == 0 && options.IncludeShapes.TryGetValue(segment, out var declared) ? declared : null;
                 var navigation = currentType.GetProperty(segment, Members)
                                  ?? throw new NotSupportedException(
                                      $"Cannot include '{segment}': '{currentType.Name}' has no such navigation property.");
@@ -53,7 +55,7 @@ internal static class CosmosInclude
                 if (RelationCountInterpreter.ElementType(navigation.PropertyType) is { } elementType)
                 {
                     current = await Dispatch(nameof(CollectionAsync), [currentType, elementType],
-                        unitOfWork, current, navigation, shape, cancellationToken).ConfigureAwait(false);
+                        unitOfWork, current, navigation, shape, options.IgnoreQueryFilters, cancellationToken).ConfigureAwait(false);
                     currentType = elementType;
                 }
                 else
@@ -65,7 +67,7 @@ internal static class CosmosInclude
                     }
 
                     current = await Dispatch(nameof(ReferenceAsync), [currentType, navigation.PropertyType],
-                        unitOfWork, current, navigation, null, cancellationToken).ConfigureAwait(false);
+                        unitOfWork, current, navigation, null, options.IgnoreQueryFilters, cancellationToken).ConfigureAwait(false);
                     currentType = navigation.PropertyType;
                 }
 
@@ -123,7 +125,7 @@ internal static class CosmosInclude
     // ---------------------------------------------------------------- typed cores
 
     private static async Task<IReadOnlyList<object>> CollectionAsync<TParent, TElement>(CosmosUnitOfWork unitOfWork,
-        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, CancellationToken cancellationToken)
+        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, bool ignoreFilters, CancellationToken cancellationToken)
         where TElement : class
     {
         var key = Key(typeof(TParent));
@@ -133,8 +135,7 @@ internal static class CosmosInclude
                              $"'{typeof(TParent).Name}' (expected [ForeignKey(\"{typeof(TParent).Name}\")] or a '{typeof(TParent).Name}Id' property).");
 
         var keys = parents.Select(key.GetValue).Where(value => value is not null).Distinct().ToList();
-        var query = unitOfWork.GetContainer<TElement>().GetItemLinqQueryable<TElement>()
-            .Where(In<TElement>(foreignKey, keys));
+        var query = await RelatedAsync(unitOfWork, In<TElement>(foreignKey, keys), ignoreFilters, cancellationToken).ConfigureAwait(false);
         if (shape?.Filter is Expression<Func<TElement, bool>> filter)
         {
             query = query.Where(CosmosPredicates.Rendered(filter, unitOfWork));
@@ -159,7 +160,7 @@ internal static class CosmosInclude
     }
 
     private static async Task<IReadOnlyList<object>> ReferenceAsync<TParent, TTarget>(CosmosUnitOfWork unitOfWork,
-        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, CancellationToken cancellationToken)
+        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, bool ignoreFilters, CancellationToken cancellationToken)
         where TTarget : class
     {
         _ = shape;
@@ -173,8 +174,8 @@ internal static class CosmosInclude
             return [];
         }
 
-        var targets = await ReadAllAsync(unitOfWork.GetContainer<TTarget>().GetItemLinqQueryable<TTarget>()
-            .Where(In<TTarget>(targetKey, ids)), cancellationToken).ConfigureAwait(false);
+        var targets = await ReadAllAsync(await RelatedAsync(unitOfWork, In<TTarget>(targetKey, ids), ignoreFilters, cancellationToken)
+            .ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
         // A document's id is unique within its partition only: two documents of one id leave the reference ambiguous, and
         // attaching either could attach another partition's (another tenant's) document. That is refused, not guessed.
         var byKey = new Dictionary<string, TTarget>();
@@ -198,6 +199,19 @@ internal static class CosmosInclude
         }
 
         return targets;
+    }
+
+    /// <summary>
+    ///     The related documents an include reads: those the keys name, among the ones their global filter lets through. A test
+    ///     the filter makes across their own relations resolves as in a read of them, the related keys read first.
+    /// </summary>
+    private static async Task<IQueryable<TRelated>> RelatedAsync<TRelated>(CosmosUnitOfWork unitOfWork, Expression<Func<TRelated, bool>> keys,
+        bool ignoreFilters, CancellationToken cancellationToken) where TRelated : class
+    {
+        var query = unitOfWork.GetContainer<TRelated>().GetItemLinqQueryable<TRelated>().Where(keys);
+        return ignoreFilters || unitOfWork.GlobalFilter<TRelated>() is not { } global
+            ? query
+            : query.Where(await CosmosPredicates.ReadyAsync(global, unitOfWork, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -264,11 +278,11 @@ internal static class CosmosInclude
     // ---------------------------------------------------------------- helpers
 
     private static async Task<IReadOnlyList<object>> Dispatch(string method, Type[] typeArguments, CosmosUnitOfWork unitOfWork,
-        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, CancellationToken cancellationToken) =>
+        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, bool ignoreFilters, CancellationToken cancellationToken) =>
         await ((Task<IReadOnlyList<object>>)typeof(CosmosInclude)
             .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(typeArguments)
-            .Invoke(null, [unitOfWork, parents, navigation, shape, cancellationToken])!).ConfigureAwait(false);
+            .Invoke(null, [unitOfWork, parents, navigation, shape, ignoreFilters, cancellationToken])!).ConfigureAwait(false);
 
     /// <summary>Builds <c>x =&gt; keys.Contains(x.Member)</c>, which the SDK renders as <c>IN (…)</c>.</summary>
     private static Expression<Func<T, bool>> In<T>(PropertyInfo member, IReadOnlyList<object?> values)

@@ -411,7 +411,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         var items = response.ToList();
         if (options is { IncludePaths.Count: > 0 })
         {
-            await CosmosInclude.ApplyAsync(UnitOfWork, items, options.IncludePaths, options.IncludeShapes, cancellationToken).ConfigureAwait(false);
+            await CosmosInclude.ApplyAsync(UnitOfWork, items, options, cancellationToken).ConfigureAwait(false);
         }
 
         return new ContinuedResult<TEntity>(items, response.ContinuationToken);
@@ -451,7 +451,9 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         if (options is { IncludePaths.Count: > 0 })
         {
             notes.Add($"Each include ({string.Join(", ", options.IncludePaths)}) runs as one second query over the related container " +
-                      "(IN over the parents' keys); a shape's filter joins its WHERE, and its order and limit apply per parent as the rows are " +
+                      "(IN over the parents' keys" +
+                      (options.IgnoreQueryFilters ? string.Empty : " and the related entity's global query filter") +
+                      "); a shape's filter joins its WHERE, and its order and limit apply per parent as the rows are " +
                       "stitched, so every row the filter keeps travels.");
         }
 
@@ -523,8 +525,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         var entities = await SegmentsAsync(options, extraFilter, offset, limit, query => query, cancellationToken).ConfigureAwait(false);
         if (options is { IncludePaths.Count: > 0 })
         {
-            await CosmosInclude.ApplyAsync(UnitOfWork, entities, options.IncludePaths, options.IncludeShapes, cancellationToken)
-                .ConfigureAwait(false);
+            await CosmosInclude.ApplyAsync(UnitOfWork, entities, options, cancellationToken).ConfigureAwait(false);
         }
 
         return entities;

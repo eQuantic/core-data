@@ -91,9 +91,11 @@ services.AddSingleton(new QueryFilters()
             : null));
 ```
 
-The factory overload runs **per scope**, so the filter can read the current request. Opt out per
-query with `.IgnoringQueryFilters()`. Soft-delete entities get their live-rows filter automatically
-— see [Lifecycle](../writing/lifecycle.md).
+The factory overload runs **per scope**, so the filter can read the current request. It applies to the
+related rows a read touches as well: the ones an [include](../querying/includes.md#what-a-global-filter-hides-stays-hidden)
+loads, a filter tests or a projection counts. Opt out per query with `.IgnoringQueryFilters()`.
+Soft-delete entities get their live-rows filter automatically — see
+[Lifecycle](../writing/lifecycle.md).
 
 ## Entities
 

@@ -18,6 +18,9 @@ namespace eQuantic.Core.Data.Cassandra;
 ///     CQL cannot express (a foreign key outside the primary key among them: CQL takes <c>IN</c> on the primary key only).
 ///     A shape's order, skip and limit apply per parent as the rows are stitched; when the foreign key is the
 ///     partition key and the order is the clustering order, the limit pushes down as <c>PER PARTITION LIMIT</c>.
+///     The related entity's global filter joins the shape's, under the same gates, so an include loads the rows a read of
+///     that entity would return; a reference to a row it hides stays null. A read with <c>.IgnoringQueryFilters()</c> loads
+///     every related row, at every level of a path.
 ///     A relation count is <c>SELECT fk, COUNT(*) … GROUP BY fk</c> when the foreign key is the partition key and the
 ///     filter pushes down; otherwise the foreign keys (and the columns a client-side filter reads) are fetched and
 ///     counted client-side, behind <c>.AllowClientEvaluation()</c>.
@@ -27,7 +30,8 @@ internal static class CassandraInclude
     private const BindingFlags Members = BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance;
 
     /// <summary>Loads every include path of the options into the entities, level by level.</summary>
-    public static async Task ApplyAsync<TEntity>(CassandraUnitOfWork unitOfWork, List<TEntity> entities, QueryOptions<TEntity> options)
+    public static async Task ApplyAsync<TEntity>(CassandraUnitOfWork unitOfWork, List<TEntity> entities, QueryOptions<TEntity> options,
+        CancellationToken cancellationToken)
         where TEntity : class
     {
         if (entities.Count == 0)
@@ -66,7 +70,8 @@ internal static class CassandraInclude
                 current = await ((Task<IReadOnlyList<object>>)typeof(CassandraInclude)
                     .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!
                     .MakeGenericMethod(currentType, target)
-                    .Invoke(null, [unitOfWork, current, navigation, shape, options])!).ConfigureAwait(false);
+                    .Invoke(null, [unitOfWork, current, navigation, shape, options, options.IgnoreQueryFilters, cancellationToken])!)
+                    .ConfigureAwait(false);
                 currentType = target;
 
                 if (current.Count == 0)
@@ -116,7 +121,8 @@ internal static class CassandraInclude
     // ---------------------------------------------------------------- typed cores
 
     private static async Task<IReadOnlyList<object>> CollectionAsync<TParent, TElement>(CassandraUnitOfWork unitOfWork,
-        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, object? options)
+        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, object? options, bool ignoreFilters,
+        CancellationToken cancellationToken)
         where TElement : class
     {
         var key = Key(unitOfWork, typeof(TParent));
@@ -128,9 +134,10 @@ internal static class CassandraInclude
         var keys = parents.Select(key.GetValue).Where(value => value is not null).Distinct().ToList();
         var configuration = await ReadConfigurationAsync(unitOfWork, typeof(TElement)).ConfigureAwait(false);
         var perPartitionLimit = PerPartitionLimit(configuration, foreignKey, shape);
-        var elements = await InChunksAsync(configuration, foreignKey, keys, chunk => ReadAsync<TElement>(unitOfWork, configuration,
-            In<TElement>(foreignKey, chunk), shape?.Filter as Expression<Func<TElement, bool>>, options, $"the include of '{navigation.Name}'",
-            perPartitionLimit)).ConfigureAwait(false);
+        var (filter, what) = await VisibleAsync(unitOfWork, navigation, shape?.Filter as Expression<Func<TElement, bool>>, options,
+            ignoreFilters, cancellationToken).ConfigureAwait(false);
+        var elements = await InChunksAsync(configuration, foreignKey, keys, chunk => ReadAsync(unitOfWork, configuration,
+            In<TElement>(foreignKey, chunk), filter, options, what, perPartitionLimit)).ConfigureAwait(false);
 
         var byParent = elements.GroupBy(element => KeyText(foreignKey.GetValue(element)))
             .ToDictionary(group => group.Key, group => (IEnumerable<TElement>)group);
@@ -150,7 +157,8 @@ internal static class CassandraInclude
     }
 
     private static async Task<IReadOnlyList<object>> ReferenceAsync<TParent, TTarget>(CassandraUnitOfWork unitOfWork,
-        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, object? options)
+        IReadOnlyList<object> parents, PropertyInfo navigation, IncludeShape? shape, object? options, bool ignoreFilters,
+        CancellationToken cancellationToken)
         where TTarget : class
     {
         _ = shape;
@@ -165,8 +173,10 @@ internal static class CassandraInclude
             return [];
         }
 
-        var targets = await InChunksAsync(configuration, targetKey, ids, chunk => ReadAsync<TTarget>(unitOfWork, configuration,
-            In<TTarget>(targetKey, chunk), null, options, $"the include of '{navigation.Name}'", null)).ConfigureAwait(false);
+        var (filter, what) = await VisibleAsync<TTarget>(unitOfWork, navigation, null, options, ignoreFilters, cancellationToken)
+            .ConfigureAwait(false);
+        var targets = await InChunksAsync(configuration, targetKey, ids, chunk => ReadAsync(unitOfWork, configuration,
+            In<TTarget>(targetKey, chunk), filter, options, what, null)).ConfigureAwait(false);
         var byKey = targets.GroupBy(target => KeyText(targetKey.GetValue(target))).ToDictionary(group => group.Key, group => group.First());
         foreach (var parent in parents)
         {
@@ -177,6 +187,24 @@ internal static class CassandraInclude
         }
 
         return targets;
+    }
+
+    /// <summary>
+    ///     What an include asks of the related rows — the shape's filter and their entity's global one, whose tests across its
+    ///     own relations resolve as in a read of that entity, under the read's opt-ins — and what names it in a refusal.
+    /// </summary>
+    private static async Task<(Expression<Func<TRelated, bool>>? Filter, string What)> VisibleAsync<TRelated>(CassandraUnitOfWork unitOfWork,
+        PropertyInfo navigation, Expression<Func<TRelated, bool>>? asked, object? options, bool ignoreFilters,
+        CancellationToken cancellationToken) where TRelated : class
+    {
+        var what = $"the include of '{navigation.Name}'";
+        if (ignoreFilters || unitOfWork.GlobalFilter<TRelated>() is not { } global)
+        {
+            return (asked, what);
+        }
+
+        var visible = await CassandraPredicates.ResolveAsync(global, unitOfWork, options, cancellationToken).ConfigureAwait(false);
+        return (asked is null ? visible : asked.AndAlso(visible), $"{what}, under the global query filter of '{typeof(TRelated).Name}',");
     }
 
     private static async Task<Dictionary<string, long>> GroupCountAsync<TParent, TElement>(CassandraUnitOfWork unitOfWork,

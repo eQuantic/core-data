@@ -33,6 +33,7 @@
         <!-- One rule for a database that did not start: skipped on a machine without Docker, failed in CI. -->
         <Compile Include="../Shared/TestDatabase.cs" Link="Shared/TestDatabase.cs" />
         <Compile Include="../Shared/RelatedMemberSuite.cs" Link="Shared/RelatedMemberSuite.cs" />
+        <Compile Include="../Shared/IncludeFilterSuite.cs" Link="Shared/IncludeFilterSuite.cs" />
     </ItemGroup>
 
 </Project>

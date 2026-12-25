@@ -495,7 +495,8 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         };
         if (options is { IncludePaths.Count: > 0 })
         {
-            notes.Add($"Includes ({string.Join(", ", options.IncludePaths)}) run as server-side $lookup joins.");
+            notes.Add($"Includes ({string.Join(", ", options.IncludePaths)}) run as server-side $lookup joins" +
+                      (options.IgnoreQueryFilters ? "." : ", the related entity's global query filter in the $lookup's own pipeline."));
         }
 
         if (options is { IncludeShapes.Count: > 0 })
@@ -690,7 +691,9 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         query = explaining
             ? query.Provider.CreateQuery<TEntity>(MongoPredicates.Unresolved(query.Expression))
             : MongoPredicates.Ready(query, UnitOfWork);
-        return Finished(query, options, offset, limit);
+        // Every read an include's filter needs first goes through the driver's synchronous API, so the task has already finished.
+        return FinishedAsync(query, options, offset, limit, new MongoRelations(UnitOfWork, synchronous: true, CancellationToken.None), explaining)
+            .GetAwaiter().GetResult();
     }
 
     /// <summary>What <see cref="Shaped" /> builds, for an asynchronous read: the related keys read asynchronously, with the token.</summary>
@@ -698,7 +701,8 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         Func<IQueryable<TEntity>, IQueryable<TEntity>>? extra, int? offset, int? limit, CancellationToken cancellationToken)
     {
         var query = await MongoPredicates.ReadyAsync(Filtered(options, extra), UnitOfWork, cancellationToken).ConfigureAwait(false);
-        return Finished(query, options, offset, limit);
+        return await FinishedAsync(query, options, offset, limit, new MongoRelations(UnitOfWork, synchronous: false, cancellationToken),
+            explaining: false).ConfigureAwait(false);
     }
 
     /// <summary>The collection's query in the session, shaped by the options, the global filter and the extra transform.</summary>
@@ -716,7 +720,8 @@ public abstract class MongoReadRepository<TEntity, TKey> :
     }
 
     /// <summary>The window and the includes, over a query whose filters are ready.</summary>
-    private IQueryable<TEntity> Finished(IQueryable<TEntity> query, QueryOptions<TEntity>? options, int? offset, int? limit)
+    private async Task<IQueryable<TEntity>> FinishedAsync(IQueryable<TEntity> query, QueryOptions<TEntity>? options, int? offset, int? limit,
+        MongoRelations relations, bool explaining)
     {
         // The window applies before the includes, so the joins run over the page only; a skip orders by the id when
         // the read has no order of its own, so pages are stable.
@@ -733,7 +738,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         // Include navigations as a server-side $lookup after the filter, so the join runs over the matched documents.
         if (options is { IncludePaths.Count: > 0 })
         {
-            query = MongoInclude.Apply(query, UnitOfWork, options.IncludePaths, options.IncludeShapes);
+            query = await MongoInclude.ApplyAsync(query, UnitOfWork, options, relations, explaining).ConfigureAwait(false);
         }
 
         return query;
