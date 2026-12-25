@@ -100,8 +100,14 @@ public sealed class ShapeVersion : IEntity<Guid>
     public void SetKey(Guid key) => Id = key;
 }
 
+/// <summary>What has a place among others: a sort written once, for every entity that has one.</summary>
+public interface IPlaced
+{
+    int? Position { get; }
+}
+
 /// <summary>A board card whose position may be unset: sorted with nulls first or last, and paged without a total.</summary>
-public sealed class ShapeCard : IEntity<Guid>
+public sealed class ShapeCard : IEntity<Guid>, IPlaced
 {
     public Guid Id { get; set; } = Guid.NewGuid();
 

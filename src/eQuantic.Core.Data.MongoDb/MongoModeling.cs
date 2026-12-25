@@ -1,4 +1,5 @@
 using eQuantic.Core.Data.Modeling;
+using eQuantic.Core.Data.Repository;
 using MongoDB.Bson.Serialization;
 using MongoDB.Bson.Serialization.Conventions;
 
@@ -44,6 +45,13 @@ internal static class MongoModeling
         CollectionOverrides.TryGetValue(entityType, out var overridden)
             ? overridden
             : EntityAttribute.NameFor(entityType) ?? entityType.Name;
+
+    /// <summary>
+    ///     Whether documents of the type live in a collection of their own: an entity, or a type whose collection the model or
+    ///     <c>[Entity("...")]</c> names. Any other class is part of the document that holds it.
+    /// </summary>
+    public static bool HasCollection(Type type) =>
+        typeof(IEntity).IsAssignableFrom(type) || CollectionOverrides.ContainsKey(type) || EntityAttribute.NameFor(type) is not null;
 
     /// <summary>Registers a fluent collection-name override (last declaration wins).</summary>
     public static void SetCollectionName(Type entityType, string name) => CollectionOverrides[entityType] = name;

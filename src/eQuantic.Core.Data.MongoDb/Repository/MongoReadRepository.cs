@@ -76,7 +76,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
 
     /// <inheritdoc />
     public IEnumerable<TResult> GetMapped<TResult>(Expression<Func<TEntity, TResult>> map, QueryOptions<TEntity>? options = null) =>
-        Project(Windowed(options, null), NotNull(map)).ToList();
+        Project(Windowed(options, null), NotNull(map), Ignores(options)).ToList();
 
     /// <inheritdoc />
     public TEntity? GetFirst(QueryOptions<TEntity> options) =>
@@ -84,7 +84,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
 
     /// <inheritdoc />
     public TResult? GetFirstMapped<TResult>(Expression<Func<TEntity, TResult>> map, QueryOptions<TEntity> options) =>
-        Project(Windowed(options, 1), NotNull(map)).FirstOrDefault();
+        Project(Windowed(options, 1), NotNull(map), Ignores(options)).FirstOrDefault();
 
     /// <inheritdoc />
     public TEntity? GetSingle(QueryOptions<TEntity> options) =>
@@ -108,7 +108,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         ReadShapes.RefuseRowWindow(options, "GetPaged");
         var query = Query(options);
         var total = query.LongCount();
-        var items = Project(Ordered(query, options).Skip(page.Skip).Take(page.Take), NotNull(map)).ToList();
+        var items = Project(Ordered(query, options).Skip(page.Skip).Take(page.Take), NotNull(map), Ignores(options)).ToList();
         return new PagedResult<TResult>(items, total, page.PageIndex, page.PageSize);
     }
 
@@ -180,7 +180,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
     ///     related document travels.
     /// </remarks>
     public async Task<IEnumerable<TResult>> GetMappedAsync<TResult>(Expression<Func<TEntity, TResult>> map, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ProjectAsync(await WindowedAsync(options, null, cancellationToken).ConfigureAwait(false), NotNull(map), false, cancellationToken)
+        await (await ProjectAsync(await WindowedAsync(options, null, cancellationToken).ConfigureAwait(false), NotNull(map), Ignores(options), false, cancellationToken)
                 .ConfigureAwait(false))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
@@ -190,7 +190,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
 
     /// <inheritdoc />
     public async Task<TResult?> GetFirstMappedAsync<TResult>(Expression<Func<TEntity, TResult>> map, QueryOptions<TEntity> options, CancellationToken cancellationToken = default) =>
-        await (await ProjectAsync(await WindowedAsync(options, 1, cancellationToken).ConfigureAwait(false), NotNull(map), false, cancellationToken)
+        await (await ProjectAsync(await WindowedAsync(options, 1, cancellationToken).ConfigureAwait(false), NotNull(map), Ignores(options), false, cancellationToken)
                 .ConfigureAwait(false))
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
 
@@ -216,7 +216,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         ReadShapes.RefuseRowWindow(options, "GetPagedAsync");
         var query = await QueryAsync(options, cancellationToken: cancellationToken).ConfigureAwait(false);
         var total = await query.LongCountAsync(cancellationToken).ConfigureAwait(false);
-        var items = await (await ProjectAsync(Ordered(query, options).Skip(page.Skip).Take(page.Take), NotNull(map), false, cancellationToken)
+        var items = await (await ProjectAsync(Ordered(query, options).Skip(page.Skip).Take(page.Take), NotNull(map), Ignores(options), false, cancellationToken)
             .ConfigureAwait(false)).ToListAsync(cancellationToken).ConfigureAwait(false);
         return new PagedResult<TResult>(items, total, page.PageIndex, page.PageSize);
     }
@@ -625,8 +625,11 @@ public abstract class MongoReadRepository<TEntity, TKey> :
     ///     Applies the map, for a synchronous read: what <see cref="ProjectAsync{TResult}" /> does, the keys a count's
     ///     relations read first read through the driver's synchronous API (every task then completes before it is returned).
     /// </summary>
-    private IQueryable<TResult> Project<TResult>(IQueryable<TEntity> query, Expression<Func<TEntity, TResult>> map) =>
-        ProjectAsync(query, map, synchronous: true, CancellationToken.None).GetAwaiter().GetResult();
+    private IQueryable<TResult> Project<TResult>(IQueryable<TEntity> query, Expression<Func<TEntity, TResult>> map, bool ignoreFilters) =>
+        ProjectAsync(query, map, ignoreFilters, synchronous: true, CancellationToken.None).GetAwaiter().GetResult();
+
+    /// <summary>Whether the read ignores the global filters, its counts' included.</summary>
+    private static bool Ignores(QueryOptions<TEntity>? options) => options is { IgnoreQueryFilters: true };
 
     /// <summary>
     ///     Applies the map — through the driver's LINQ <c>$project</c>, after a <c>$lookup</c> + <c>$count</c> per relation
@@ -634,7 +637,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
     ///     the counted documents' own relations has them resolved first, in the session, as a filter's are.
     /// </summary>
     private async Task<IQueryable<TResult>> ProjectAsync<TResult>(IQueryable<TEntity> query, Expression<Func<TEntity, TResult>> map,
-        bool synchronous, CancellationToken cancellationToken)
+        bool ignoreFilters, bool synchronous, CancellationToken cancellationToken)
     {
         if (RelationCountInterpreter.Interpret(map, property => MongoInclude.IsRelation(typeof(TEntity), property)) is not { } counted)
         {
@@ -647,7 +650,8 @@ public abstract class MongoReadRepository<TEntity, TKey> :
         for (var index = 0; index < counted.Counts.Count; index++)
         {
             // One at a time: a session runs one operation at a time.
-            lookups.Add(await MongoInclude.CountLookupAsync(UnitOfWork, typeof(TEntity), counted.Counts[index], fields[index], relations)
+            lookups.Add(await MongoInclude.CountLookupAsync(UnitOfWork, typeof(TEntity), counted.Counts[index], fields[index], relations,
+                    ignoreFilters)
                 .ConfigureAwait(false));
         }
 

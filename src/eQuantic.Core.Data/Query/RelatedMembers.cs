@@ -97,13 +97,17 @@ public static class RelatedMembers
     /// <param name="body">The projection's body.</param>
     /// <param name="entity">The entity's parameter.</param>
     /// <param name="navigations">The model's navigations.</param>
+    /// <param name="loaded">
+    ///     Whether an include loads the navigation at a path (<c>Customer</c>, <c>Customer.Country</c>): the entity then answers
+    ///     for it. Nothing is loaded when omitted.
+    /// </param>
     /// <exception cref="NotSupportedException">
     ///     The projection takes a reference or a collection whole, which a mapped read never loads.
     /// </exception>
     public static RelatedMemberProjection? Extract(Expression body, ParameterExpression entity,
-        Func<Type, PropertyInfo, RelationNavigation?> navigations)
+        Func<Type, PropertyInfo, RelationNavigation?> navigations, Func<string, bool>? loaded = null)
     {
-        var rewriter = new Rewriter(entity, navigations);
+        var rewriter = new Rewriter(entity, navigations, loaded ?? (static _ => false));
         var rewritten = rewriter.Visit(body);
         return rewriter.Found.Count == 0 ? null : new RelatedMemberProjection(rewriter.Found, rewritten, rewriter.Values);
     }
@@ -173,7 +177,8 @@ public static class RelatedMembers
         return expression;
     }
 
-    private sealed class Rewriter(ParameterExpression entity, Func<Type, PropertyInfo, RelationNavigation?> navigations) : ExpressionVisitor
+    private sealed class Rewriter(ParameterExpression entity, Func<Type, PropertyInfo, RelationNavigation?> navigations,
+        Func<string, bool> loaded) : ExpressionVisitor
     {
         public List<RelatedMember> Found { get; } = [];
 
@@ -184,7 +189,7 @@ public static class RelatedMembers
             if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual
                 && (IsNull(node.Right) ? node.Left : IsNull(node.Left) ? node.Right : null) is { } tested
                 && Path(tested, entity) is { } path && References(path, navigations) is { Count: > 0 } references
-                && references.Count == path.Count)
+                && references.Count == path.Count && !loaded(Text(path)))
             {
                 // The entity's own collection tested against null asks whether it was loaded, which the entity answers.
                 if (references[^1].IsCollection)
@@ -204,6 +209,11 @@ public static class RelatedMembers
             if (Path(node, entity) is not { } path || References(path, navigations) is not { Count: > 0 } references)
             {
                 return base.VisitMember(node);
+            }
+
+            if (loaded(Text(path.Take(references.Count))))
+            {
+                return node;
             }
 
             if (references[^1].IsCollection)

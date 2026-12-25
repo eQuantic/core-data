@@ -1284,9 +1284,11 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         var clientSort = SortsClientSide(options, plan);
         if (clientSort && mapColumns is not null)
         {
-            // The client-side sort reads its keys from the fetched rows.
-            mapColumns = mapColumns.Concat(options!.Sortings.SelectMany(sort =>
-                (IEnumerable<string>?)EntityReads.Members(sort.KeySelector) ?? [])).ToList();
+            // The client-side sort reads its keys from the fetched rows: every column, when only the entity knows which one a
+            // key is (an interface's member).
+            mapColumns = EntityReads.Members(options!.Sortings.Select(LambdaExpression (sort) => sort.KeySelector)) is { } keys
+                ? [.. mapColumns, .. keys]
+                : null;
         }
 
         var selected = SelectedColumns(mapColumns, plan);

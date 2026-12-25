@@ -71,7 +71,9 @@ A navigation is the one an include would load: a reference whose foreign key the
 (`{Nav}Id` by convention), or a collection whose rows hold a foreign key back to it (`{Entity}Id`);
 on the relational engine `Reference(…)`/`Collection(…)` declare others, on the document stores and
 Cassandra `[ForeignKey("Owner")]`. A class-typed member with no foreign key is an embedded document,
-filtered as one (`x.Address.City == …`). Both entities are registered in the model.
+filtered as one (`x.Address.City == …`). Both entities are registered in the model; on MongoDB, which needs no
+registration, an element that is not an entity is embedded whatever keys it carries
+([how it tells](../providers/mongodb.md#embedded-vs-referenced)).
 
 ### How each store runs it
 
