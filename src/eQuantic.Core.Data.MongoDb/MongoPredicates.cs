@@ -39,7 +39,8 @@ internal static class MongoPredicates
 
         if (RelationCountInterpreter.ElementType(member.PropertyType) is { IsClass: true } element && element != typeof(string))
         {
-            return MongoInclude.ForeignKey(element, owner.Name) is { } foreignKey && MongoInclude.TryPrimaryKey(owner) is { } ownerKey
+            return MongoModeling.HasCollection(element)
+                   && MongoInclude.ForeignKey(element, owner.Name) is { } foreignKey && MongoInclude.TryPrimaryKey(owner) is { } ownerKey
                 ? new RelationNavigation(owner, member, element, isCollection: true, ownerKey, foreignKey)
                 : null;
         }
@@ -49,7 +50,8 @@ internal static class MongoPredicates
             return null;
         }
 
-        return MongoInclude.ForeignKey(owner, member.Name) is { } referenceKey && MongoInclude.TryPrimaryKey(member.PropertyType) is { } targetKey
+        return MongoModeling.HasCollection(member.PropertyType)
+               && MongoInclude.ForeignKey(owner, member.Name) is { } referenceKey && MongoInclude.TryPrimaryKey(member.PropertyType) is { } targetKey
             ? new RelationNavigation(owner, member, member.PropertyType, isCollection: false, referenceKey, targetKey)
             : null;
     }

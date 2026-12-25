@@ -162,6 +162,38 @@ public sealed class CosmosReadShapesTests
         Assert.That(first!.Majors, Is.EqualTo(2L), "a count's filter reads captured values, and LongCount counts as a long");
     }
 
+    [Test]
+    public async Task A_count_and_a_test_of_a_relation_leave_out_what_its_global_filter_hides()
+    {
+        var core = new ShapePackage { Category = _partition, Name = "core" };
+        var gone = new ShapePackage { Category = _partition, Name = "gone" };
+        await Add(core, gone);
+        await Add(
+            new ShapeVersion { Category = _partition, ShapePackageId = core.Id, Label = "1.0.0" },
+            new ShapeVersion { Category = _partition, ShapePackageId = core.Id, Label = "1.1.0", DeletedAt = T0 },
+            new ShapeVersion { Category = _partition, ShapePackageId = gone.Id, Label = "0.1.0", DeletedAt = T0 });
+        await Commit();
+
+        var services = new ServiceCollection();
+        services.AddSingleton(_client!);
+        services.AddSingleton(CosmosTestServer.Provider.GetRequiredService<CosmosModel>());
+        services.AddCosmosDatabase("emulator", CosmosTestServer.DatabaseName, _ => { });
+        services.AddCosmosRepositories();
+        services.AddSingleton(new QueryFilters().For<ShapeVersion>(v => v.DeletedAt == null));
+        await using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var packages = scope.ServiceProvider.GetRequiredService<IAsyncRepository<ShapePackage, string>>();
+
+        async Task<(string, int, bool, bool)[]> ReadAsync(QueryOptions<ShapePackage> options) => (await packages.GetMappedAsync(
+                x => new { x.Name, All = x.Versions!.Count(), Any = x.Versions!.Any(), Minor = x.Versions!.Any(v => v.Label == "1.1.0") },
+                options.Where(x => x.Category == _partition).OrderBy(x => x.Name)))
+            .Select(x => (x.Name, x.All, x.Any, x.Minor)).ToArray();
+
+        Assert.That(await ReadAsync(new QueryOptions<ShapePackage>()), Is.EqualTo(new[] { ("core", 1, true, false), ("gone", 0, false, false) }));
+        Assert.That(await ReadAsync(new QueryOptions<ShapePackage>().IgnoringQueryFilters()),
+            Is.EqualTo(new[] { ("core", 2, true, true), ("gone", 1, true, false) }), "the read opts out for its counts too");
+    }
+
     /// <summary>
     ///     A count's filter may test the counted entity's own relations, a collection (<c>s.Logs.Any()</c>) and a reference's
     ///     member (<c>s.Runner.Name == a</c>), negated, null or combined: the store counts with them, as a filter across

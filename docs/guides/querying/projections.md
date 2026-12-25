@@ -71,8 +71,10 @@ read's opt-ins, so a related read that names no partition needs `.AllowFiltering
 counted table cannot take runs client-side behind `.AllowClientEvaluation()`). No store answers a
 count that ignored a relation, or reads it as a member the document embeds.
 
-A read with relation counts refuses `Include` (a mapped read never loads navigations): count them,
-or include them in an entity read — not both.
+The related entity's global filter (its tenant scope, its soft-delete) applies to a count, which so counts
+what a read of that entity would return. `.IgnoringQueryFilters()` on the read counts every related row. On
+Cassandra a global filter CQL cannot express, as a soft-delete's null test, makes the count client-side, behind
+`.AllowClientEvaluation()`.
 
 `x.Items.Any(…)` in a projection is a count above zero, and the store answers it the same way.
 
@@ -94,11 +96,32 @@ var rows = await orders.GetMappedAsync(o => new
 Each one is a scalar subquery on the reference's key, `(SELECT c.name FROM customers c WHERE c.id =
 orders.customer_id)`: an index probe, no join. A reference that names no row projects null, or the type's
 default where the member cannot be null, and the related entity's global filter applies, as it does in a
-filter.
+filter, unless the read is `.IgnoringQueryFilters()`.
 
 A reference taken whole (`o => new { o.Customer }`) and a collection used otherwise than through `Count`
 or `Any` are refused: a mapped read loads no navigation, so they would come back empty. Project the
 members you need, or read the entities with [`Include`](includes.md).
+
+## The entity whole, with its includes
+
+A projection that names members refuses `Include`: it loads no navigation, and reads related members and counts
+without one. On the relational engines a projection that takes the entity **whole** takes it with what the
+includes load:
+
+```csharp
+var rows = await orders.GetMappedAsync(o => new
+{
+    Order = o,                          // with its customer loaded
+    o.Customer,                         // the row the include loaded
+    Lines = o.Lines.Count(),            // not included: counted by the database
+    Country = o.Customer.Country.Name,  // not included: read by the database
+}, options.Include(nameof(Order.Customer)));
+```
+
+An included navigation is read from the entity, so a count or a test of an included collection runs over what
+its include loaded, shaped or not. Everything else still comes from the database, in the read's statement.
+
+## The other stores
 
 Cassandra reads one table per statement and refuses a related member, naming it. On MongoDB and Cosmos DB
 the path goes to the store as written, which finds a document embedded under it and nothing else.

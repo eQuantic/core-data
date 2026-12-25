@@ -21,6 +21,9 @@ public sealed class CassandraReadShapesTests : CassandraIntegrationTest
 {
     private static readonly DateTime T0 = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
 
+    /// <summary>The label of a version the global filter hides.</summary>
+    private const string Withdrawn = "withdrawn";
+
     private readonly ConcurrentQueue<string> _statements = new();
     private CassandraTestDatabase _db = null!;
 
@@ -35,12 +38,18 @@ public sealed class CassandraReadShapesTests : CassandraIntegrationTest
                 ReadShapesModel.Configure(model);
             },
             [typeof(SchemaSetupMigration).Assembly],
-            services => services.AddSingleton<ILoggerFactory>(_ =>
+            services =>
             {
-                var factory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Information));
-                factory.AddProvider(new StatementLog(_statements));
-                return factory;
-            }));
+                services.AddSingleton<ILoggerFactory>(_ =>
+                {
+                    var factory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Information));
+                    factory.AddProvider(new StatementLog(_statements));
+                    return factory;
+                });
+                // One filter for the fixture, which hides nothing the other tests write: a keyspace per filter would cost each
+                // test that wants one its schema again.
+                services.AddSingleton(new QueryFilters().For<ShapeVersion>(v => v.Label != Withdrawn));
+            });
         await _db.Resolve<IMigrationRunner>().RunAsync();
         await _db.Resolve<IMigrationExecutor>().ApplyAsync(ReadShapesModel.Tables);
         _statements.Clear();
@@ -269,6 +278,51 @@ public sealed class CassandraReadShapesTests : CassandraIntegrationTest
         var ranks = await Repo<ShapeCard>().GetMappedAsync(x => x.Rank, new QueryOptions<ShapeCard>()
             .Where(x => x.Board == "b").OrderByDescending(x => x.Rank, NullsOrder.First));
         Assert.That(ranks, Is.EqualTo(new[] { 3, 2, 1 }), "a clustering key is never null: CQL's own order honours the placement");
+    }
+
+    /// <summary>A sort written over an interface names a member only the entity can resolve, and its column is read all the same.</summary>
+    [Test]
+    public async Task A_projection_sorted_client_side_by_an_interfaces_member_reads_what_it_sorts_by()
+    {
+        await Add(
+            new ShapeCard { Board = "b", Position = 2, Rank = 1 },
+            new ShapeCard { Board = "b", Position = 3, Rank = 2 },
+            new ShapeCard { Board = "b", Position = 1, Rank = 3 });
+        await Commit();
+
+        var ranks = await Repo<ShapeCard>().GetMappedAsync(x => x.Rank,
+            Placed(new QueryOptions<ShapeCard>().Where(x => x.Board == "b").AllowClientEvaluation()));
+
+        Assert.That(ranks, Is.EqualTo(new[] { 3, 1, 2 }), "by position: 1, 2, 3");
+    }
+
+    private static QueryOptions<TEntity> Placed<TEntity>(QueryOptions<TEntity> options) where TEntity : class, IPlaced =>
+        options.OrderBy(x => x.Position);
+
+    [Test]
+    public async Task A_count_and_a_test_of_a_relation_leave_out_what_its_global_filter_hides()
+    {
+        var core = new ShapePackage { Name = "core" };
+        var gone = new ShapePackage { Name = "gone" };
+        await Add(core, gone);
+        await Add(
+            new ShapeVersion { ShapePackageId = core.Id, Label = "1.0.0" },
+            new ShapeVersion { ShapePackageId = core.Id, Label = Withdrawn },
+            new ShapeVersion { ShapePackageId = gone.Id, Label = Withdrawn });
+        await Commit();
+
+        async Task<(string, int, bool)[]> ReadAsync(QueryOptions<ShapePackage> options) =>
+            (await Repo<ShapePackage>().GetMappedAsync(x => new { x.Name, All = x.Versions!.Count(), Any = x.Versions!.Any() },
+                options.Where(x => new[] { core.Id, gone.Id }.Contains(x.Id))))
+            .Select(x => (x.Name, x.All, x.Any)).OrderBy(x => x.Name).ToArray();
+
+        Assert.That(await ReadAsync(new QueryOptions<ShapePackage>().AllowClientEvaluation()),
+            Is.EqualTo(new[] { ("core", 1, true), ("gone", 0, false) }));
+        Assert.That(async () => await ReadAsync(new QueryOptions<ShapePackage>()),
+            Throws.InstanceOf<NotSupportedException>().With.Message.Contains("AllowClientEvaluation"),
+            "CQL has no '!=': a filter it cannot run is asked for, never left out");
+        Assert.That(await ReadAsync(new QueryOptions<ShapePackage>().IgnoringQueryFilters()),
+            Is.EqualTo(new[] { ("core", 2, true), ("gone", 1, true) }), "the read opts out for its counts too, which the cluster then makes");
     }
 
     [Test]

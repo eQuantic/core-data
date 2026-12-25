@@ -79,10 +79,11 @@ internal static class CosmosInclude
 
     /// <summary>
     ///     Counts, for each entity, the related documents of each count: one grouped query per count over the related
-    ///     container, keyed by the foreign key. Answers one array of counts per entity, in the entities' order.
+    ///     container, keyed by the foreign key, over the documents a read of them would return (their global filter applies,
+    ///     unless <paramref name="ignoreFilters" />). Answers one array of counts per entity, in the entities' order.
     /// </summary>
     public static async Task<long[][]> CountAsync<TEntity>(CosmosUnitOfWork unitOfWork, IReadOnlyList<TEntity> entities,
-        IReadOnlyList<RelationCount> counts, CancellationToken cancellationToken) where TEntity : class
+        IReadOnlyList<RelationCount> counts, bool ignoreFilters, CancellationToken cancellationToken) where TEntity : class
     {
         var result = entities.Select(_ => new long[counts.Count]).ToArray();
         if (entities.Count == 0)
@@ -101,7 +102,7 @@ internal static class CosmosInclude
                     .GetMethod(nameof(GroupCountAsync), BindingFlags.NonPublic | BindingFlags.Static)!
                     .MakeGenericMethod(count.ElementType, foreignKey.PropertyType)
                     .Invoke(null, [unitOfWork, entities.Select(key.GetValue).Where(value => value is not null).Distinct().ToList(),
-                        foreignKey, count.Predicate, cancellationToken])!).ConfigureAwait(false));
+                        foreignKey, count.Predicate, ignoreFilters, cancellationToken])!).ConfigureAwait(false));
 
             for (var row = 0; row < entities.Count; row++)
             {
@@ -204,7 +205,7 @@ internal static class CosmosInclude
     ///     the <c>WHERE</c> is the SDK's own translation of the filter, so member names and values render as on any read.
     /// </summary>
     private static async Task<object> GroupCountAsync<TElement, TKey>(CosmosUnitOfWork unitOfWork, List<object?> keys,
-        PropertyInfo foreignKey, LambdaExpression? predicate, CancellationToken cancellationToken) where TElement : class
+        PropertyInfo foreignKey, LambdaExpression? predicate, bool ignoreFilters, CancellationToken cancellationToken) where TElement : class
     {
         var counts = new Dictionary<string, long>();
         if (keys.Count == 0)
@@ -214,6 +215,12 @@ internal static class CosmosInclude
 
         var container = unitOfWork.GetContainer<TElement>();
         var query = container.GetItemLinqQueryable<TElement>().Where(In<TElement>(foreignKey, keys));
+        if (!ignoreFilters && unitOfWork.GlobalFilter<TElement>() is { } global)
+        {
+            // Those a read of the related documents would return.
+            query = query.Where(await CosmosPredicates.ReadyAsync(global, unitOfWork, cancellationToken).ConfigureAwait(false));
+        }
+
         if (predicate is Expression<Func<TElement, bool>> filter)
         {
             // A test the filter makes across the counted documents' own relations (s.Logs.Any(), s.Runner.Name == v) resolves

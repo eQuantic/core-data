@@ -321,6 +321,70 @@ public abstract class RelatedMemberSuite
             Is.EqualTo(new (string, string?)[] { ("w", null), ("x", null), ("y", "bia"), ("z", "ana") }));
     }
 
+    [Test]
+    public async Task A_count_and_a_test_of_a_relation_leave_out_what_its_global_filter_hides()
+    {
+        await CreateAsync(services => services.AddSingleton(new QueryFilters().For<PurchaseLine>(line => line.Quantity > 2)));
+
+        async Task<(string, int, bool, bool)[]> ReadAsync(QueryOptions<Purchase> options) => (await Purchases().GetMappedAsync(
+                p => new { p.Name, Lines = p.Lines.Count(), Any = p.Lines.Any(), Small = p.Lines.Any(line => line.Quantity < 3) },
+                options.Where(p => p.PatronId != null).OrderBy(p => p.Name)))
+            .Select(row => (row.Name, row.Lines, row.Any, row.Small)).ToArray();
+
+        Assert.That(await ReadAsync(Options), Is.EqualTo(new[] { ("x", 0, false, false), ("y", 0, false, false), ("z", 1, true, false) }),
+            "ana's line of 5 is the only one a read of the lines would return");
+        Assert.That(await NamesAsync(Options.Where(p => p.Lines.Any())), Is.EqualTo(new[] { "z" }), "and the one a filter sees");
+        Assert.That(await ReadAsync(Options.IgnoringQueryFilters()),
+            Is.EqualTo(new[] { ("x", 0, false, false), ("y", 1, true, true), ("z", 2, true, true) }), "the read opts out for its counts too");
+    }
+
+    [Test]
+    public async Task A_read_that_ignores_the_global_filters_sees_the_related_row_one_hides()
+    {
+        await CreateAsync(services => services.AddSingleton(new QueryFilters().For<Patron>(patron => !patron.Retired)));
+
+        var rows = await Purchases().GetMappedAsync(p => new { p.Name, Patron = p.Patron!.Name },
+            Options.IgnoringQueryFilters().Where(p => p.PatronId != null).OrderByDescending(p => p.Patron!.Name));
+
+        Assert.That(rows.Select(row => (row.Name, row.Patron)), Is.EqualTo(new[] { ("x", "caio"), ("y", "bia"), ("z", "ana") }));
+    }
+
+    // ---------------------------------------------------------------- the entity whole, with what an include loaded
+
+    [Test]
+    public async Task A_projection_that_takes_the_entity_whole_reads_what_an_include_loaded()
+    {
+        var rows = (await Purchases().GetMappedAsync(p => new { Purchase = p, p.Patron, Name = p.Patron!.Name },
+            Options.Include(nameof(Purchase.Patron)).Where(p => p.PatronId != null).OrderBy(p => p.Name))).ToList();
+
+        Assert.That(rows.Select(row => row.Name), Is.EqualTo(new[] { "caio", "bia", "ana" }));
+        Assert.That(rows.Select(row => row.Patron!.Id), Is.EqualTo(new[] { Caio.Id, Bia.Id, Ana.Id }));
+        Assert.That(rows.Select(row => row.Purchase.Patron), Is.EqualTo(rows.Select(row => row.Patron)), "the row the include loaded");
+    }
+
+    [Test]
+    public async Task What_no_include_loaded_still_comes_from_the_database_beside_the_entity()
+    {
+        var rows = (await Purchases().GetMappedAsync(
+            p => new { Purchase = p, Large = p.Lines.Any(line => line.Quantity > 3), Lines = p.Lines.Count, Nation = p.Patron!.Nation!.Name },
+            Options.Include(p => p.Lines).Where(p => p.PatronId != null).OrderBy(p => p.Name))).ToList();
+
+        Assert.That(rows.Select(row => (row.Purchase.Name, row.Large, row.Lines, row.Nation)),
+            Is.EqualTo(new (string, bool, int, string?)[] { ("x", false, 0, null), ("y", false, 1, "brazil"), ("z", true, 2, "portugal") }));
+        Assert.That(rows.Select(row => row.Purchase.Lines.Count), Is.EqualTo(new[] { 0, 1, 2 }), "the lines are loaded");
+        Assert.That(rows.Select(row => row.Purchase.Patron), Is.All.Null, "the patron is not, and its nation's name was read all the same");
+    }
+
+    [Test]
+    public async Task A_relation_is_counted_beside_the_entity_whole_and_another_include()
+    {
+        var rows = (await Purchases().GetMappedAsync(p => new { Purchase = p, Lines = p.Lines.Count(), City = p.Patron!.City },
+            Options.Include(nameof(Purchase.Patron)).Where(p => p.PatronId != null).OrderBy(p => p.Name))).ToList();
+
+        Assert.That(rows.Select(row => (row.Purchase.Patron!.Name, row.Lines, row.City)),
+            Is.EqualTo(new (string, int, string?)[] { ("caio", 0, "Lisboa"), ("bia", 1, null), ("ana", 2, "Porto") }));
+    }
+
     // ---------------------------------------------------------------- refusals
 
     [Test]

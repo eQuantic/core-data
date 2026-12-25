@@ -66,26 +66,28 @@ internal static class MongoInclude
     public static bool IsRelation(Type parentType, PropertyInfo member) =>
         RelationCountInterpreter.ElementType(member.PropertyType) is { IsClass: true } element
         && element != typeof(string)
+        && MongoModeling.HasCollection(element)
         && ForeignKey(element, parentType.Name) is not null;
 
     /// <summary>
     ///     The <c>$lookup</c> of a relation count: the related documents matching the filter, correlated by the foreign
     ///     key, counted inside the lookup (<c>$count</c>) into <paramref name="field" /> — nothing but the count travels.
-    ///     The related documents are read from the collection the unit of work keeps them in. A test the filter makes across
+    ///     The related documents are read from the collection the unit of work keeps them in, those a read of them would return
+    ///     (their global filter applies, unless <paramref name="ignoreFilters" />). A test the filter makes across
     ///     the related documents' own relations (<c>s.Logs.Any()</c>, <c>s.Runner.Name == v</c>) resolves through
     ///     <paramref name="relations" /> as in a filter: the keys read first and an <c>$in</c> over them, or a
     ///     <c>$lookup</c> inside this one past the bound.
     /// </summary>
     public static async Task<BsonDocument> CountLookupAsync(MongoUnitOfWork unitOfWork, Type parentType, RelationCount count, string field,
-        MongoRelations relations)
+        MongoRelations relations, bool ignoreFilters)
     {
         var foreignKey = ForeignKey(count.ElementType, parentType.Name)
                          ?? throw new InvalidOperationException(
                              $"Cannot count '{count.Navigation.Name}': no foreign key found on '{count.ElementType.Name}' back to '{parentType.Name}'.");
         var pipeline = new BsonArray();
-        if (count.Predicate is not null)
+        if (MongoRelations.Conjunction(ignoreFilters ? null : relations.GlobalFilter(count.ElementType), count.Predicate) is { } condition)
         {
-            var resolved = await relations.PredicateAsync((System.Linq.Expressions.LambdaExpression)MongoPredicates.Rewrite(count.Predicate))
+            var resolved = await relations.PredicateAsync((LambdaExpression)MongoPredicates.Rewrite(condition))
                 .ConfigureAwait(false);
             pipeline.AddRange(resolved.Stages);
             pipeline.Add(new BsonDocument("$match", RenderFilter(count.ElementType, resolved.Predicate)));
