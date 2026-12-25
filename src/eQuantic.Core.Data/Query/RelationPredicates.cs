@@ -345,6 +345,9 @@ public static class RelationPredicates
         /// <summary>The entity's row; the ones after it are those around it, when the predicate is itself a relation's condition.</summary>
         private readonly ParameterExpression root = rows[0];
 
+        /// <summary>What took each test's place: one that a choice repeats is asked of the store once.</summary>
+        private readonly Dictionary<Expression, Expression> _replaced = new(ReferenceEqualityComparer.Instance);
+
         public Expression Visit(Expression node)
         {
             switch (node)
@@ -361,6 +364,16 @@ public static class RelationPredicates
 
         private Expression Atom(Expression atom)
         {
+            if (!_replaced.TryGetValue(atom, out var replacement))
+            {
+                _replaced[atom] = replacement = Replacement(atom);
+            }
+
+            return replacement;
+        }
+
+        private Expression Replacement(Expression atom)
+        {
             if (Quantifier(atom) is { } quantified)
             {
                 return replace(quantified.Relation, quantified.OwnerKey) ?? atom;
@@ -371,12 +384,71 @@ public static class RelationPredicates
                 return replace(missing.Relation, missing.OwnerKey) ?? atom;
             }
 
+            if (Decided(atom) is { } decided)
+            {
+                return Visit(decided);
+            }
+
             if (ReferenceTest(atom) is { } reference)
             {
                 return replace(reference.Relation, reference.OwnerKey) ?? atom;
             }
 
             return atom;
+        }
+
+        /// <summary>
+        ///     A test holding a choice that reads a related row on one side only, or asks whether there is one, as the tests of
+        ///     each side: <c>(x.Carrier == null ? x.Weight : x.Carrier.Limit) &gt; 5</c> is <c>x.Carrier == null &amp;&amp; x.Weight
+        ///     &gt; 5 || x.Carrier != null &amp;&amp; x.Carrier.Limit &gt; 5</c>. Asked whole of the related row, it would leave
+        ///     out the entities that have none. <c>null</c> when it holds no such choice.
+        /// </summary>
+        private Expression? Decided(Expression atom)
+        {
+            var finder = new ChoiceFinder(IsRelated);
+            finder.Visit(atom);
+            switch (finder.Found)
+            {
+                case ConditionalExpression conditional:
+                    return Either(conditional.Test, Expression.Not(conditional.Test), With(conditional.IfTrue), With(conditional.IfFalse));
+                case BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce:
+                    var none = Expression.Constant(null, coalesce.Left.Type);
+                    return Either(Expression.NotEqual(coalesce.Left, none), Expression.Equal(coalesce.Left, none), With(coalesce.Left), With(coalesce.Right));
+                case { } test:
+                    return Either(test, Expression.Not(test), With(Expression.Constant(true)), With(Expression.Constant(false)));
+                default:
+                    return null;
+            }
+
+            Expression With(Expression value) =>
+                new Substitute(finder.Found, value.Type == finder.Found.Type ? value : Expression.Convert(value, finder.Found.Type)).Visit(atom);
+
+            static Expression Either(Expression test, Expression otherwise, Expression whenTrue, Expression whenFalse) =>
+                PredicateNormalizer.Settled(Expression.OrElse(Expression.AndAlso(test, whenTrue), Expression.AndAlso(otherwise, whenFalse)));
+        }
+
+        /// <summary>Whether a choice reads a related row on one side only, or by whether there is one.</summary>
+        private bool IsRelated(Expression choice) => choice switch
+        {
+            ConditionalExpression conditional => Crosses(conditional.IfTrue) || Crosses(conditional.IfFalse) || AsksForRows(conditional.Test),
+            BinaryExpression { NodeType: ExpressionType.Coalesce, Conversion: null } coalesce => Crosses(coalesce.Right),
+            BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } logical when logical.Type == typeof(bool) =>
+                Crosses(logical.Right) || AsksForRows(logical.Left),
+            _ => false,
+        };
+
+        private bool Crosses(Expression part)
+        {
+            var chains = new List<List<MemberExpression>>();
+            new ChainCollector(root, chains).Visit(part);
+            return chains.Exists(chain => FirstNavigation(chain) is not null);
+        }
+
+        private bool AsksForRows(Expression test)
+        {
+            var finder = new NodeFinder(node => node.Type == typeof(bool) && (Quantifier(node) is not null || MissingReference(node) is not null));
+            finder.Visit(test);
+            return finder.Found is not null;
         }
 
         /// <summary><c>x.Items.Any()</c>, <c>x.Items.Any(p)</c>, <c>x.Items.All(p)</c> over a collection navigation of the entity.</summary>
@@ -561,6 +633,38 @@ public static class RelationPredicates
 
             return base.VisitMember(node);
         }
+    }
+
+    /// <summary>Finds the first expression that is what is looked for, from the outside in, but for what a lambda inside computes.</summary>
+    private class NodeFinder(Func<Expression, bool> matches) : ExpressionVisitor
+    {
+        public Expression? Found { get; private set; }
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (node is null or LambdaExpression || Found is not null)
+            {
+                return node;
+            }
+
+            if (matches(node))
+            {
+                Found = node;
+                return node;
+            }
+
+            return base.Visit(node);
+        }
+    }
+
+    /// <summary>Finds the outermost choice of a test (<c>?:</c>, <c>??</c>, <c>&amp;&amp;</c>, <c>||</c>) that is what is looked for.</summary>
+    private sealed class ChoiceFinder(Func<Expression, bool> matches) : NodeFinder(node =>
+        node is ConditionalExpression or BinaryExpression { NodeType: ExpressionType.Coalesce or ExpressionType.AndAlso or ExpressionType.OrElse } && matches(node));
+
+    /// <summary>Puts a value in place of an expression.</summary>
+    private sealed class Substitute(Expression replaced, Expression value) : ExpressionVisitor
+    {
+        public override Expression? Visit(Expression? node) => ReferenceEquals(node, replaced) ? value : base.Visit(node);
     }
 
     /// <summary>Puts the related entity's parameter in place of the chain reaching it (<c>x.Repository</c> → <c>related</c>).</summary>

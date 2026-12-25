@@ -55,11 +55,13 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
     private static IAsyncRepository<Shipment, string> Shipments(IServiceScope scope) =>
         scope.ServiceProvider.GetRequiredService<IAsyncRepository<Shipment, string>>();
 
+    private static bool AgainstValues(ComputedCase shape) => shape.Text == "a reference's member computed" || shape.Text.StartsWith("guarded", StringComparison.Ordinal);
+
     /// <summary>Every shape MongoDB takes: a relation is read by its keys first, so its documents are tested against values only.</summary>
     public static IEnumerable<ComputedCase> Shapes() =>
     [
         .. ComputedFilterShapes.Numbers(), .. ComputedFilterShapes.Mathematics(), .. ComputedFilterShapes.Texts(), .. ComputedFilterShapes.Dated(),
-        .. ComputedFilterShapes.AcrossAReference().Where(shape => shape.Text == "a reference's member computed"),
+        .. ComputedFilterShapes.AcrossAReference().Where(AgainstValues),
     ];
 
     [Test]
@@ -126,10 +128,34 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
     public async Task A_related_document_beside_the_entity_s_own_members_is_refused()
     {
         using var scope = await ReadingAsync(absent: false);
-        foreach (var computed in ComputedFilterShapes.AcrossAReference().Where(shape => shape.Text != "a reference's member computed"))
+        foreach (var computed in ComputedFilterShapes.AcrossAReference().Where(shape => !AgainstValues(shape)))
         {
             var refusal = Assert.CatchAsync<NotSupportedException>(() => Shipments(scope).GetFilteredAsync(computed.Filter), computed.Text);
             Assert.That(refusal!.Message, Does.Contain("entity's own members").Or.Contain("another set"), computed.Text);
+        }
+    }
+
+    [Test]
+    public async Task A_projected_count_that_reads_the_entity_beside_the_related_documents_is_refused()
+    {
+        using var scope = await ReadingAsync(absent: false);
+
+        var refusal = Assert.CatchAsync<NotSupportedException>(() => Shipments(scope).GetMappedAsync(x => new { x.Id, Same = x.Legs!.Count(leg => leg.CarrierId == x.CarrierId) }));
+
+        Assert.That(refusal!.Message, Does.Contain("Legs").And.Contain("entity's own members"));
+    }
+
+    [Test]
+    public async Task What_has_no_expression_here_is_left_to_the_driver()
+    {
+        using var scope = await ReadingAsync(absent: false);
+        foreach (Expression<Func<Shipment, bool>> filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => x.PlacedAt.Millisecond == 0 && x.Quantity > 2, x => x.PlacedAt.AddMilliseconds(5).Millisecond == 5 && x.Quantity > 2,
+                 })
+        {
+            var found = await Shipments(scope).GetFilteredAsync(filter);
+            Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found.Select(row => row.Id), ComputedFilterShapes.Related().Where(filter.Compile())), Is.Null);
         }
     }
 

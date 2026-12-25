@@ -210,6 +210,7 @@ internal static class CassandraInclude
     private static async Task<Dictionary<string, long>> GroupCountAsync<TParent, TElement>(CassandraUnitOfWork unitOfWork,
         List<object?> keys, RelationCount count, object? parentOptions, CancellationToken cancellationToken) where TParent : class where TElement : class
     {
+        count.RequireOwnFilter();
         var counts = new Dictionary<string, long>();
         if (keys.Count == 0)
         {

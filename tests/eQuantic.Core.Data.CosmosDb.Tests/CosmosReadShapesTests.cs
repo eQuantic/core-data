@@ -160,6 +160,12 @@ public sealed class CosmosReadShapesTests
             x => new { x.Name, Majors = x.Versions!.LongCount(v => v.Label.StartsWith(major)) },
             new QueryOptions<ShapePackage>().Where(x => x.Category == _partition && x.Id == package.Id));
         Assert.That(first!.Majors, Is.EqualTo(2L), "a count's filter reads captured values, and LongCount counts as a long");
+
+        var refusal = Assert.CatchAsync<NotSupportedException>(() => Repo<ShapePackage>().GetMappedAsync(
+            x => new { x.Id, Named = x.Versions!.Count(v => v.Label == x.Name) },
+            new QueryOptions<ShapePackage>().Where(x => x.Category == _partition && ids.Contains(x.Id))));
+        Assert.That(refusal!.Message, Does.Contain("Versions").And.Contain("entity's own members"),
+            "the versions are counted in a query of their own, which has no package to compare them with");
     }
 
     [Test]
@@ -242,6 +248,16 @@ public sealed class CosmosReadShapesTests
             Is.EqualTo((0, 0, 0, 0L, 0)), "a run without steps counts zero");
         Assert.That((rows[deploy.Id].Busy, rows[deploy.Id].Quiet, rows[deploy.Id].OnA, rows[deploy.Id].Unassigned, rows[deploy.Id].Either),
             Is.EqualTo((0, 1, 1, 0L, 0)));
+
+        // A choice that reads the runner on one side only answers for the steps that have none on the other.
+        async Task<string[]> StepsAsync(System.Linq.Expressions.Expression<Func<ShapeStep, bool>> filter) =>
+            (await Repo<ShapeStep>().GetFilteredAsync(filter)).Select(step => step.Id).ToArray();
+        Assert.That(await StepsAsync(s => s.Category == _partition && ids.Contains(s.ShapeRunId) && (s.RunnerId == null ? s.Status == "ok" : s.Runner!.Name == b)),
+            Is.EquivalentTo(new[] { silent.Id, unassigned.Id }));
+        Assert.That(await StepsAsync(s => s.Category == _partition && ids.Contains(s.ShapeRunId) && !(s.RunnerId == null ? s.Status == "ok" : s.Runner!.Name == b)),
+            Is.EquivalentTo(new[] { logged.Id, shipped.Id }));
+        Assert.That(await StepsAsync(s => s.Category == _partition && ids.Contains(s.ShapeRunId) && (s.Runner == null ? "none" : s.Runner.Name) != a),
+            Is.EquivalentTo(new[] { silent.Id, unassigned.Id }));
     }
 
     [Test]

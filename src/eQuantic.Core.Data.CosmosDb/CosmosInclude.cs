@@ -87,6 +87,11 @@ internal static class CosmosInclude
     public static async Task<long[][]> CountAsync<TEntity>(CosmosUnitOfWork unitOfWork, IReadOnlyList<TEntity> entities,
         IReadOnlyList<RelationCount> counts, bool ignoreFilters, CancellationToken cancellationToken) where TEntity : class
     {
+        foreach (var count in counts)
+        {
+            count.RequireOwnFilter();
+        }
+
         var result = entities.Select(_ => new long[counts.Count]).ToArray();
         if (entities.Count == 0)
         {

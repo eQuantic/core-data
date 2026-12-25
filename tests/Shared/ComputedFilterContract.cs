@@ -122,6 +122,75 @@ public abstract class ComputedFilterContract
     }
 
     [Test]
+    public async Task A_projected_count_reads_the_related_rows_beside_the_entity_s_own_members()
+    {
+        using var scope = await ReadingAsync();
+
+        var found = await Shipments(scope).GetMappedAsync(x => new
+        {
+            x.Id,
+            Same = x.Legs!.Count(leg => leg.CarrierId == x.CarrierId),
+            Longer = x.Legs!.Any(leg => leg.Distance > x.Quantity),
+            Named = x.Legs!.Count(leg => leg.Carrier!.Name == x.Name),
+        });
+
+        var expected = InMemory().Select(x => new
+        {
+            x.Id,
+            Same = x.Legs!.Count(leg => leg.CarrierId == x.CarrierId),
+            Longer = x.Legs!.Any(leg => leg.Distance > x.Quantity),
+            Named = x.Legs!.Count(leg => leg.Carrier is { } carrier && carrier.Name == x.Name),
+        }).ToList();
+        Assert.That(expected.Sum(row => row.Same), Is.GreaterThan(0).And.LessThan(ComputedFilterShapes.Legs().Count), "counts that take no leg, or every leg, prove nothing");
+        Assert.That(found, Is.EquivalentTo(expected));
+    }
+
+    [Test]
+    public async Task The_latest_and_the_earliest_date_of_the_queried_set_are_the_column_s_own([Values] bool latest)
+    {
+        using var scope = await ReadingAsync();
+        var rows = InMemory();
+        Func<IQueryable<Shipment>, IQueryable<Shipment>> customization = latest
+            ? set => set.Where(x => x.PlacedAt == set.Where(other => other.State == x.State && other.Quantity == x.Quantity).Max(other => other.PlacedAt))
+            : set => set.Where(x => x.ShippedAt == set.Where(other => other.Quantity == x.Quantity).Min(other => other.ShippedAt));
+
+        var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithAfterCustomization(customization));
+
+        var expected = customization(rows.AsQueryable()).ToList();
+        Assert.That(expected, Is.Not.Empty.And.Count.LessThan(rows.Count), "a filter that no row, or every row, passes proves nothing");
+        Assert.That(ComputedFilterShapes.Difference("the customization", found.Select(row => row.Id), expected), Is.Null);
+    }
+
+    [Test]
+    public async Task The_latest_date_of_the_queried_set_compares_with_a_value()
+    {
+        using var scope = await ReadingAsync();
+        var last = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        IQueryable<Shipment> Customization(IQueryable<Shipment> set) =>
+            set.Where(x => set.Where(other => other.Code == x.Code && other.Quantity == x.Quantity).Max(other => other.PlacedAt) >= last);
+
+        var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithAfterCustomization(Customization));
+
+        var expected = Customization(InMemory().AsQueryable()).ToList();
+        Assert.That(expected, Is.Not.Empty.And.Count.LessThan(InMemory().Count), "a filter that no row, or every row, passes proves nothing");
+        Assert.That(ComputedFilterShapes.Difference("the customization", found.Select(row => row.Id), expected), Is.Null);
+    }
+
+    [Test]
+    public async Task A_date_computed_over_the_queried_set_is_refused_and_not_compared_in_another_form()
+    {
+        using var scope = await ReadingAsync();
+        foreach (var customization in new Func<IQueryable<Shipment>, IQueryable<Shipment>>[]
+                 {
+                     set => set.Where(x => x.PlacedAt > set.Where(other => other.Quantity == x.Quantity).Max(other => other.PlacedAt.AddDays(-300))),
+                     set => set.Where(x => x.PlacedAt.AddDays(300) > set.Where(other => other.State == x.State).Max(other => other.PlacedAt)),
+                 })
+        {
+            Assert.CatchAsync<NotSupportedException>(() => Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithAfterCustomization(customization)));
+        }
+    }
+
+    [Test]
     public async Task A_computed_global_filter_is_applied_in_the_database()
     {
         var newScope = await SeededAsync(services => services.AddSingleton(
@@ -168,6 +237,27 @@ public abstract class ComputedFilterContract
         var across = Assert.CatchAsync<NotSupportedException>(() => Shipments(scope).GetFilteredAsync(x => x.Carrier!.Name!.Normalize() == "o1",
             new QueryOptions<Shipment>().AllowClientEvaluation()), "a relation is not in memory to be tested there");
         Assert.That(across!.Message, Does.Contain("Normalize"));
+    }
+
+    [Test]
+    public async Task An_overload_no_store_computes_is_refused_and_not_answered_as_the_one_without_its_arguments()
+    {
+        using var scope = await ReadingAsync();
+        var turkish = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
+        foreach (Expression<Func<Shipment, bool>> filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => x.Code.ToLower(turkish) == "o1", x => x.Code.ToLower(turkish).Length == 2, x => Markers.Trim(x.Code, "o") == "1",
+                 })
+        {
+            Assert.CatchAsync<NotSupportedException>(() => Shipments(scope).GetFilteredAsync(filter), filter.ToString());
+            var found = await Shipments(scope).GetFilteredAsync(filter, new QueryOptions<Shipment>().AllowClientEvaluation());
+            Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found.Select(row => row.Id), InMemory().Where(filter.Compile())), Is.Null);
+        }
+    }
+
+    private static class Markers
+    {
+        public static string Trim(string text, string letters) => text.Trim(letters.ToCharArray());
     }
 
     // ---------------------------------------------------------------- aggregates

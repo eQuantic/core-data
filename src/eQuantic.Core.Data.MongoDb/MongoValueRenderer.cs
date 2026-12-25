@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
 using eQuantic.Core.Data.Query;
 using eQuantic.Linq.Expressions;
@@ -98,7 +99,7 @@ internal sealed class MongoValueRenderer(Type document)
             case ValueTextFilter text:
                 return Matches(text);
             case EmptyTextFilter { OrWhiteSpace: true } blank:
-                return Call("$eq", Trimmed("$trim", Call("$ifNull", Value(blank.Text), string.Empty)), string.Empty);
+                return Call("$eq", Trimmed("$trim", Call("$ifNull", Value(blank.Text), string.Empty), WhiteSpace.All), string.Empty);
             case EmptyTextFilter empty:
                 return Call("$eq", Call("$ifNull", Value(empty.Text), string.Empty), string.Empty);
             default:
@@ -132,10 +133,9 @@ internal sealed class MongoValueRenderer(Type document)
 
     private BsonValue Matches(ValueTextFilter test)
     {
-        var text = Value(test.Text);
-        if (test.IgnoresCase)
+        if (test is { IgnoresCase: true, Part: ConstantValue { Value: string known } })
         {
-            var part = test.Part is ConstantValue { Value: string known } ? Regex.Escape(known) : throw Unsupported("a text without regard to case against another of the document's");
+            var part = Regex.Escape(known);
             var pattern = test.Match switch
             {
                 TextMatch.StartsWith => "^" + part,
@@ -143,10 +143,10 @@ internal sealed class MongoValueRenderer(Type document)
                 TextMatch.Equals => "^" + part + @"\z",
                 _ => part,
             };
-            return Call("$regexMatch", new BsonDocument { { "input", text }, { "regex", new BsonRegularExpression(pattern, "i") } });
+            return Call("$regexMatch", new BsonDocument { { "input", Value(test.Text) }, { "regex", new BsonRegularExpression(pattern, "i") } });
         }
 
-        return Bind(text, whole => Bind(Value(test.Part), part =>
+        return Bind(Compared(test.Text), whole => Bind(Compared(test.Part), part =>
         {
             BsonValue found = test.Match switch
             {
@@ -158,6 +158,11 @@ internal sealed class MongoValueRenderer(Type document)
             };
             return Unless([whole, part], [CanBeNull(test.Text), CanBeNull(test.Part)], false, found);
         }));
+
+        // Two texts of the document's are compared without regard to case as C# does it, both in upper case.
+        BsonValue Compared(QueryValue value) => test.IgnoresCase
+            ? Bind(Value(value), text => Unless([text], [CanBeNull(value)], BsonNull.Value, Folded(text, LetterCase.Upper)))
+            : Value(value);
     }
 
     // ---------------------------------------------------------------- values
@@ -234,6 +239,9 @@ internal sealed class MongoValueRenderer(Type document)
         // A length of time in whole milliseconds, which is what the server keeps.
         BsonValue Later(long milliseconds) => Call("$add", Argument(0), Call("$toLong", Call("$round", Call("$multiply", Argument(1), milliseconds), 0)));
 
+        // What a trimming takes off: the letters it was given, or white space.
+        string Letters() => function.Arguments.Count > 1 ? (string)((ConstantValue)function.Arguments[1]).Value! : WhiteSpace.All;
+
         BsonValue Rounded(Func<BsonValue, BsonValue> round) => Of(number =>
         {
             var digits = function.Arguments.Count > 1 ? Known(function.Arguments[1]) : 0;
@@ -258,15 +266,15 @@ internal sealed class MongoValueRenderer(Type document)
                     { "replacement", function.Arguments[2] is ConstantValue { Value: null } ? string.Empty : Argument(2) },
                 });
             case ValueFunction.Trim:
-                return Trimmed("$trim", Argument(0));
+                return Trimmed("$trim", Argument(0), Letters());
             case ValueFunction.TrimStart:
-                return Trimmed("$ltrim", Argument(0));
+                return Trimmed("$ltrim", Argument(0), Letters());
             case ValueFunction.TrimEnd:
-                return Trimmed("$rtrim", Argument(0));
+                return Trimmed("$rtrim", Argument(0), Letters());
             case ValueFunction.Lower:
-                return Of(text => Call("$toLower", text));
+                return Of(text => Folded(text, LetterCase.Lower));
             case ValueFunction.Upper:
-                return Of(text => Call("$toUpper", text));
+                return Of(text => Folded(text, LetterCase.Upper));
             case ValueFunction.Year:
                 return Call("$year", Argument(0));
             case ValueFunction.Month:
@@ -457,7 +465,40 @@ internal sealed class MongoValueRenderer(Type document)
 
     private static BsonDocument Length(BsonValue text) => Call("$strLenCP", text);
 
-    private static BsonDocument Trimmed(string side, BsonValue text) => Call(side, new BsonDocument { { "input", text }, { "chars", WhiteSpace.All } });
+    private static BsonDocument Trimmed(string side, BsonValue text, string letters) =>
+        Call(side, new BsonDocument { { "input", text }, { "chars", Literal(letters) } });
+
+    /// <summary>
+    ///     A text in one case. The server's own operator knows the 26 letters of ASCII alone, so a text that has any other
+    ///     character (its bytes are more than its characters) goes letter by letter.
+    /// </summary>
+    private BsonValue Folded(BsonValue text, LetterCase letters)
+    {
+        var each = Bind(Call("$substrCP", text, "$$this", 1), letter => Bind(Call("$indexOfCP", letters.From, letter), at =>
+            Call("$concat", "$$value", Call("$cond", Call("$gte", at, 0), Call("$substrCP", letters.To, at, 1), letter))));
+        return Call("$cond", Call("$eq", Call("$strLenBytes", text), Length(text)), Call(letters.Operator, text),
+            Call("$reduce", new BsonDocument { { "input", Call("$range", 0, Length(text)) }, { "initialValue", string.Empty }, { "in", each } }));
+    }
+
+    /// <summary>The letters that have another case, and that case of each, at the same position.</summary>
+    private sealed class LetterCase
+    {
+        public static readonly LetterCase Lower = new("$toLower", Rune.ToLowerInvariant);
+        public static readonly LetterCase Upper = new("$toUpper", Rune.ToUpperInvariant);
+
+        private LetterCase(string name, Func<Rune, Rune> fold)
+        {
+            // Past the second plane no script has cases.
+            var folded = Enumerable.Range(0, 0x20000).Where(Rune.IsValid).Select(code => new Rune(code)).Where(letter => fold(letter) != letter).ToList();
+            (Operator, From, To) = (name, string.Concat(folded), string.Concat(folded.Select(fold)));
+        }
+
+        public string Operator { get; }
+
+        public string From { get; }
+
+        public string To { get; }
+    }
 
     /// <summary>A null in place of a field that is not in the document.</summary>
     private static BsonValue Present(BsonValue value, bool nullable) => nullable && !value.IsBsonNull ? Call("$ifNull", value, BsonNull.Value) : value;

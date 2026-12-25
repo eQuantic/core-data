@@ -240,8 +240,16 @@ public class MySqlDialect : SqlDialect
     internal override string IsBlank(string text, Func<object?, string> bind) =>
         $"CONVERT({text} USING utf8mb4) NOT REGEXP {bind($"[^{WhiteSpace.All}]")}";
 
-    private static readonly string Leading = $"^[{WhiteSpace.All}]+";
-    private static readonly string Trailing = $"[{WhiteSpace.All}]+$";
+    /// <summary>
+    ///     Letters as a class of a regular expression, each for itself. The expression tells upper case from lower case, which
+    ///     the collation it is run in would not.
+    /// </summary>
+    private static string Class(string letters) =>
+        $"[{string.Concat(letters.Select(letter => letter < 128 && !char.IsLetterOrDigit(letter) && !char.IsWhiteSpace(letter) ? $"\\{letter}" : letter.ToString()))}]";
+
+    private static string Leading(string letters) => $"(?-i)^{Class(letters)}+";
+
+    private static string Trailing(string letters) => $"(?-i){Class(letters)}+$";
 
     /// <inheritdoc />
     /// <remarks>Left to <c>CONCAT</c> to write: a cast would give it the connection's collation, to be at odds with the column's.</remarks>
@@ -260,11 +268,11 @@ public class MySqlDialect : SqlDialect
         switch (call.Function)
         {
             case ValueFunction.Trim:
-                return $"SUBSTRING({call[0]}, {FirstKept()}, {Left($"{Leading}|{Trailing}")})";
+                return $"SUBSTRING({call[0]}, {FirstKept()}, {Left($"{Leading(call.Letters)}|{Trailing(call.Letters)}")})";
             case ValueFunction.TrimStart:
                 return $"SUBSTRING({call[0]}, {FirstKept()})";
             case ValueFunction.TrimEnd:
-                return $"LEFT({call[0]}, {Left(Trailing)})";
+                return $"LEFT({call[0]}, {Left(Trailing(call.Letters))})";
             case ValueFunction.Year:
                 return $"YEAR({call[0]})";
             case ValueFunction.Month:
@@ -303,7 +311,7 @@ public class MySqlDialect : SqlDialect
         // which goes on comparing by its own collation.
         string Left(string pattern) => $"CHAR_LENGTH(REGEXP_REPLACE(CONVERT({call[0]} USING utf8mb4), {call.Bind(pattern)}, ''))";
 
-        string FirstKept() => $"CHAR_LENGTH({call[0]}) - {Left(Leading)} + 1";
+        string FirstKept() => $"CHAR_LENGTH({call[0]}) - {Left(Leading(call.Letters))} + 1";
 
         string Later(long microseconds) => $"DATE_ADD({call[0]}, INTERVAL CAST(ROUND({call[1]} * {microseconds}) AS signed) MICROSECOND)";
     }

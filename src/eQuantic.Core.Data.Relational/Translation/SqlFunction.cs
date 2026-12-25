@@ -34,6 +34,9 @@ internal sealed class SqlFunction(FunctionValue value, Func<QueryValue, string> 
         ? Convert.ToInt64(known, System.Globalization.CultureInfo.InvariantCulture)
         : null;
 
+    /// <summary>What a trimming takes off: the letters it was given, or white space.</summary>
+    public string Letters => Count > 1 ? (string)((ConstantValue)value.Arguments[1]).Value! : WhiteSpace.All;
+
     /// <summary>The digits after the point a rounding keeps.</summary>
     public int Digits => Count > 1 ? (int)Known(1)! : 0;
 

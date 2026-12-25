@@ -221,6 +221,72 @@ public sealed class FilterInterpreterTests
     }
 
     [Test]
+    public void A_value_written_as_an_initializer_is_a_value()
+    {
+        var filter = (ComparisonFilter)FilterInterpreter.Interpret<Priced>(x => x.Amount == new Money { Value = 5, Tags = { "net" }, Unit = { Name = "EUR" } });
+
+        Assert.That(filter.Member, Is.EqualTo("Amount"));
+        Assert.That((filter.Value as Money)?.Value, Is.EqualTo(5));
+        Assert.That((filter.Value as Money)?.Unit.Name, Is.EqualTo("EUR"));
+
+        var read = Assert.Throws<NotSupportedException>(() => FilterInterpreter.Interpret<Priced>(x => x.Amount == new Money { Value = x.Quantity }));
+        Assert.That(read!.Message, Does.Contain(nameof(Money)), "one that reads the row is no value beforehand");
+    }
+
+    private sealed class Priced
+    {
+        public Money? Amount { get; set; }
+
+        public decimal Quantity { get; set; }
+    }
+
+    private sealed class Money
+    {
+        public decimal Value { get; set; }
+
+        public List<string> Tags { get; } = [];
+
+        public Currency Unit { get; } = new();
+    }
+
+    private sealed class Currency
+    {
+        public string Name { get; set; } = "";
+    }
+
+    [Test]
+    public void A_folded_text_matches_either_case_when_the_test_ignores_it()
+    {
+        Assert.That(FilterInterpreter.Interpret<Sample>(x => x.Name.Trim().ToLower().Contains("AB", StringComparison.OrdinalIgnoreCase)), Is.InstanceOf<ValueTextFilter>());
+        Assert.That(FilterInterpreter.Interpret<Sample>(x => x.Name.Trim().ToLower().Contains("AB")), Is.InstanceOf<ConstantFilter>());
+    }
+
+    [Test]
+    public void A_day_in_a_list_is_the_day_on_the_wall_whatever_its_kind()
+    {
+        var days = new[] { new DateTime(2026, 7, 8, 0, 0, 0, DateTimeKind.Local), new DateTime(2026, 7, 9), new DateTime(2026, 7, 10, 0, 0, 0, DateTimeKind.Utc) };
+        var filter = (ValueInFilter)FilterInterpreter.Interpret<Moment>(x => days.Contains(x.At.AddMonths(1).Date));
+
+        Assert.That(filter.Values.Cast<DateTime>().Select(day => (day.Day, day.Kind)), Is.EqualTo(new[] { (8, DateTimeKind.Utc), (9, DateTimeKind.Utc), (10, DateTimeKind.Utc) }));
+    }
+
+    private sealed class Moment
+    {
+        public DateTime At { get; set; }
+    }
+
+    [Test]
+    public void A_row_that_no_one_declared_is_not_taken_for_the_one_tested()
+    {
+        var other = Expression.Parameter(typeof(Sample), "other");
+        var tested = Expression.Parameter(typeof(Sample), "tested");
+        var predicate = Expression.Lambda<Func<Sample, bool>>(Expression.Equal(Expression.Property(tested, nameof(Sample.TenantId)), Expression.Property(other, nameof(Sample.TenantId))), tested);
+
+        Assert.That(FilterInterpreter.Interpret(predicate), Is.InstanceOf<ComparisonFilter>().With.Property(nameof(ComparisonFilter.Value)).InstanceOf<ParameterMember>());
+        Assert.Throws<NotSupportedException>(() => FilterInterpreter.Interpret(FilterInterpreter.ToNode(predicate).Body), "a part of a predicate does not say which row is which");
+    }
+
+    [Test]
     public void A_marker_named_Contains_is_a_function()
     {
         var filter = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => FullText.Contains(x.Name, "word"));

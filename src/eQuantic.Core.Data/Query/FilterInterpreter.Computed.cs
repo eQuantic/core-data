@@ -161,8 +161,33 @@ public static partial class FilterInterpreter
             case ListInitNode list:
                 All([list.NewExpression, .. list.Initializers.SelectMany(initializer => initializer.Arguments)]);
                 return;
+            case MemberInitNode initialized:
+                Free(initialized.NewExpression, declared, found);
+                Bound(initialized.Bindings);
+                return;
+            case var other when NodeEvaluation.TryValue(other, out _):
+                return;
             default:
                 throw Unsupported(node);
+        }
+
+        void Bound(IEnumerable<MemberBindingNode> bindings)
+        {
+            foreach (var binding in bindings)
+            {
+                switch (binding)
+                {
+                    case MemberAssignmentNode assignment:
+                        Free(assignment.Expression, declared, found);
+                        break;
+                    case MemberMemberBindingNode nested:
+                        Bound(nested.Bindings);
+                        break;
+                    case MemberListBindingNode list:
+                        All([.. list.Initializers.SelectMany(initializer => initializer.Arguments)]);
+                        break;
+                }
+            }
         }
 
         void All(params IReadOnlyList<ExpressionNode?> nodes)
@@ -282,7 +307,7 @@ public static partial class FilterInterpreter
         }
 
         return part is ConstantValue { Value: { } known }
-            ? NeverFolds(whole, new ConstantValue(known.ToString(), typeof(string)))
+            ? !ignoresCase && NeverFolds(whole, new ConstantValue(known.ToString(), typeof(string)))
                 ? new ConstantFilter(false)
                 : new ValueTextFilter(whole, match.Value, new ConstantValue(known.ToString(), typeof(string)), ignoresCase)
             : new ValueTextFilter(whole, match.Value, part, ignoresCase);
@@ -303,7 +328,8 @@ public static partial class FilterInterpreter
         Compare(new BinaryNode { NodeType = ExpressionType.Equal, Left = left, Right = right }, ComparisonOperator.Equal);
 
     /// <summary>What the store computes, among values known beforehand: <c>years.Contains(x.PlacedAt.Year)</c>.</summary>
-    private static QueryFilter Among(QueryValue value, IReadOnlyList<object?> values) => new ValueInFilter(value, values);
+    private static QueryFilter Among(QueryValue value, IReadOnlyList<object?> values) =>
+        new ValueInFilter(value, values.Select(each => ((ConstantValue)OnItsDay(new ConstantValue(each, each?.GetType() ?? typeof(object)), value)).Value).ToList());
 
     // ---------------------------------------------------------------- members
 

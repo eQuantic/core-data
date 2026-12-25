@@ -107,9 +107,10 @@ internal static class ValueInterpreter
             return new TruncatedValue(Visit(conversion.Operand, scope, summed), conversion.Type);
         }
 
-        if (!summed && Integral(source) && Integral(target))
+        if (!summed && Integral(source) && Integral(target) && !Widens(source, target))
         {
-            // A whole number that may not fit is read as it is, as a comparison of the member alone reads it.
+            // A whole number that may not fit is read as it is, as a comparison of the member alone reads it. A wider type
+            // is kept, since it is the one C# goes on computing in.
             return Visit(conversion.Operand, scope, summed);
         }
 
@@ -186,6 +187,15 @@ internal static class ValueInterpreter
 
         if (declaring == typeof(string) && call.Object is not null)
         {
+            if (name is nameof(string.Trim) or nameof(string.TrimStart) or nameof(string.TrimEnd) && given.Count == 1 && constants is [var letters] && letters is char or char[] or null)
+            {
+                // None given is white space, as it is with no argument at all.
+                var trimmed = letters is char letter ? letter.ToString() : new string((char[]?)letters ?? []);
+                return new FunctionValue(TextFunction(name, [])!.Value,
+                    trimmed.Length == 0 ? [Visit(subject, scope, summed)] : [Visit(subject, scope, summed), new ConstantValue(trimmed, typeof(string))],
+                    call.Type, name, constants);
+            }
+
             return TextFunction(name, given) is { } text ? Function(text, given.ToArray()) : Named();
         }
 

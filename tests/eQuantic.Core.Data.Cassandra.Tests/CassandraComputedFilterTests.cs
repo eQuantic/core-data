@@ -35,18 +35,21 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
             model => model
                 .Entity<Shipment>(entity => entity.PartitionKey(x => x.Category).ClusteringKey(x => x.Id).Key(x => x.Id))
                 .Entity<Carrier>(entity => entity.PartitionKey(x => x.Category).ClusteringKey(x => x.Id).Key(x => x.Id))
-                .Entity<Leg>(entity => entity.PartitionKey(x => x.Category).ClusteringKey(x => x.Id).Key(x => x.Id)),
+                .Entity<Leg>(entity => entity.PartitionKey(x => x.Category).ClusteringKey(x => x.Id).Key(x => x.Id))
+                .Entity<Departure>(entity => entity.PartitionKey(x => x.Day).ClusteringKey(x => x.Id).Key(x => x.Id)),
             [typeof(SchemaSetupMigration).Assembly]);
         await database.Resolve<IMigrationExecutor>().ApplyAsync(new MigrationBuilder()
             .For<Shipment>(table => table.EnsureCollection())
             .For<Carrier>(table => table.EnsureCollection())
             .For<Leg>(table => table.EnsureCollection())
+            .For<Departure>(table => table.EnsureCollection())
             .Operations);
         using (var scope = database.NewScope())
         {
             await Shipments(scope).AddRangeAsync(ComputedFilterShapes.Rows(Partition));
             await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Carrier, string>>().AddRangeAsync(ComputedFilterShapes.Carriers(Partition));
             await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Leg, string>>().AddRangeAsync(ComputedFilterShapes.Legs(Partition));
+            await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Departure, string>>().AddRangeAsync(Departures());
             await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
         }
 
@@ -64,7 +67,7 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
     public static IEnumerable<ComputedCase> Shapes() =>
     [
         .. ComputedFilterShapes.Numbers(), .. ComputedFilterShapes.Mathematics(), .. ComputedFilterShapes.Texts(), .. ComputedFilterShapes.Dated(),
-        .. ComputedFilterShapes.AcrossAReference().Where(shape => shape.Text == "a reference's member computed"),
+        .. ComputedFilterShapes.AcrossAReference().Where(shape => shape.Text == "a reference's member computed" || shape.Text.StartsWith("guarded", StringComparison.Ordinal)),
     ];
 
     [TestCaseSource(nameof(Shapes))]
@@ -101,6 +104,34 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
     }
 
     [Test]
+    public async Task A_projected_count_that_reads_the_entity_beside_the_related_rows_is_refused()
+    {
+        using var scope = await ReadingAsync();
+
+        var refusal = Assert.CatchAsync<NotSupportedException>(() => Shipments(scope).GetMappedAsync(x => new { x.Id, Same = x.Legs!.Count(leg => leg.CarrierId == x.CarrierId) }));
+
+        Assert.That(refusal!.Message, Does.Contain("Legs").And.Contain("entity's own members"));
+    }
+
+    [Test]
+    public async Task A_date_that_is_the_partition_key_is_tested_here_since_the_ring_orders_it_by_its_token()
+    {
+        using var scope = await ReadingAsync();
+        var departures = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Departure, string>>();
+        Expression<Func<Departure, bool>> filter = x => x.Day.Year == 2026;
+
+        var refusal = Assert.CatchAsync<NotSupportedException>(() => departures.GetAllAsync(new QueryOptions<Departure>().Where(filter).AllowFiltering()));
+        Assert.That(refusal!.Message, Does.Contain("AllowClientEvaluation"));
+
+        var found = await departures.GetAllAsync(new QueryOptions<Departure>().Where(filter).AllowFiltering().AllowClientEvaluation());
+        Assert.That(found.Select(row => row.Id), Is.EquivalentTo(Departures().Where(filter.Compile()).Select(row => row.Id)));
+    }
+
+    /// <summary>A day of each month of three years.</summary>
+    private static List<Departure> Departures() => Enumerable.Range(0, 36)
+        .Select(month => new Departure { Id = $"d{month:D2}", Day = new DateTime(2025, 1, 15, 0, 0, 0, DateTimeKind.Utc).AddMonths(month) }).ToList();
+
+    [Test]
     public async Task A_date_against_a_value_runs_in_Cassandra_as_a_range_of_the_column()
     {
         using var scope = await ReadingAsync();
@@ -118,4 +149,16 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
             Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found.Select(row => row.Id), expected), Is.Null);
         }
     }
+}
+
+/// <summary>What leaves on a day, which is the partition it is kept in.</summary>
+public sealed class Departure : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    public DateTime Day { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
 }

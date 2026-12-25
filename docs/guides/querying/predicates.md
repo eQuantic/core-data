@@ -68,7 +68,7 @@ x => x.Legs.Any(leg => leg.Distance > x.Quantity)   // a related row beside the 
 |---|---|
 | Members and numbers | one member against another; `+ - * / %` between members and values (`/` between whole numbers drops the fraction, as in C#); a cast; `Math.Abs`, `Round` (to digits, and `AwayFromZero`), `Floor`, `Ceiling`, `Truncate`, `Min`, `Max`, `Sign`, `Sqrt`, `Pow` |
 | Nulls and choices | `??`, `GetValueOrDefault()`, `HasValue`, `Value`, `condition ? a : b` |
-| Texts | `Length`, `+` with a text or a whole number, `Substring`, `Replace`, `Trim`, `TrimStart`, `TrimEnd`, `ToLower`, `ToUpper`, `string.IsNullOrEmpty`, `string.IsNullOrWhiteSpace`; `Contains`, `StartsWith` and `EndsWith` of another member or of a computed text |
+| Texts | `Length`, `+` with a text or a whole number, `Substring`, `Replace`, `Trim`, `TrimStart` and `TrimEnd` (of white space, or of the characters given), `ToLower`, `ToUpper`, `string.IsNullOrEmpty`, `string.IsNullOrWhiteSpace`; `Contains`, `StartsWith` and `EndsWith` of another member or of a computed text |
 | Dates | `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `DayOfYear`, `DayOfWeek`, `Date`; `AddYears`, `AddMonths`, `AddDays`, `AddHours`, `AddMinutes`, `AddSeconds` by a value or by a member; `Db.Year`, `Db.Month`, `Db.Day` |
 
 | Store | Where it runs |
@@ -101,7 +101,7 @@ which its index serves, and which Cassandra runs too:
 | `x.PlacedAt.AddDays(10) > since` | `placed_at > since - 10 days`, computed beforehand |
 
 **What no store computes** is refused by name, and runs behind `.AllowClientEvaluation()`: a method of your own that the
-dialect has no `Functions.Map(…)` for, `Normalize()`, a decimal or a date turned into a text, whose form depends on the
+dialect has no `Functions.Map(…)` for, `Normalize()`, `ToLower` and `ToUpper` of a given culture, a decimal or a date turned into a text, whose form depends on the
 culture. PostgreSQL and SQL Server have no remainder of a `double`, and refuse it too.
 
 ## Filters across relations
@@ -206,6 +206,10 @@ A relation test may read the entity's own members beside the related row's
 statement. The other stores read the related rows first, before any row of the entity is known, so they
 compare them with **values** and refuse that test with the reason. A collection navigation used otherwise
 than through `Any`/`All` (`x.Items.Count > 0`) is refused on every store.
+
+A choice may guard a relation, and every store answers each side of it on its own:
+`x.Carrier == null ? x.Weight > 5 : x.Carrier.Limit > 5` keeps the rows with no carrier that weigh more than 5, and so does
+`(x.Carrier == null ? x.Weight : x.Carrier.Limit) > 5`. The same goes for `??`, `&&` and `||` inside a comparison.
 
 The condition is **written inline**: `x.Items.Any(i => i.Done)`. A condition held in a delegate — a
 `Func<Item, bool>` variable, a compiled expression (`expr.Compile()`), a method group — has no body the

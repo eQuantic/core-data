@@ -41,6 +41,39 @@ internal sealed class SqlRenderContext
 /// </summary>
 internal static class SqlFilterRenderer
 {
+    /// <summary>
+    ///     A condition of a related row beside those it is related from: the row its subquery is inside of, then the ones around
+    ///     that one.
+    /// </summary>
+    /// <param name="dialect">The dialect.</param>
+    /// <param name="condition">The condition, over the related row and then each of <paramref name="rows" />.</param>
+    /// <param name="target">The related entity.</param>
+    /// <param name="alias">The name the statement gives the related row.</param>
+    /// <param name="rows">The rows around it, the nearest first, by the name the statement gives each.</param>
+    /// <param name="parameters">The statement's parameters.</param>
+    /// <param name="relations">The relations the condition may cross.</param>
+    public static string Beside(SqlDialect dialect, LambdaExpression condition, RelationalEntityConfiguration target, string alias,
+        IReadOnlyList<(string Reference, RelationalEntityConfiguration Configuration)> rows, List<object?> parameters, RelationalRelations relations)
+    {
+        var lambda = FilterInterpreter.ToNode(RelationPredicates.Mark(PredicateNormalizer.Normalize(condition), relations.Navigation));
+        var around = new SqlRenderContext
+        {
+            Enclosing = member => $"{Row(member).Reference}.{dialect.Quote(EnclosingColumn(member).Name)}",
+            EnclosingColumn = EnclosingColumn,
+            Set = _ => throw new NotSupportedException("A condition of a related row does not reach the queried set."),
+            SetComparison = (_, _) => throw new NotSupportedException("A condition of a related row does not reach the queried set."),
+            Rows = rows,
+        };
+        return Render(dialect, target, FilterInterpreter.Interpret(lambda), parameters, relations, alias, around);
+
+        (string Reference, RelationalEntityConfiguration Configuration) Row(ParameterMember member) =>
+            rows[lambda.Parameters.FindIndex(parameter => parameter.Id == member.Parameter) - 1];
+
+        RelationalColumn EnclosingColumn(ParameterMember member) =>
+            Row(member).Configuration.ColumnFor(member.Path)
+            ?? throw new NotSupportedException($"'{Row(member).Configuration.EntityType.Name}' has no mapped member '{member.Path}'.");
+    }
+
     /// <summary>Renders the filter, appending bound values to <paramref name="parameters" />.</summary>
     /// <param name="dialect">The dialect.</param>
     /// <param name="configuration">The mapping of the entity the filter reads.</param>
@@ -231,7 +264,8 @@ internal static class SqlFilterRenderer
 
             if (relation.ReadsOwner)
             {
-                where += " AND " + Beside(relation.Condition!, target, alias);
+                where += " AND " + Beside(dialect, relation.Condition!, target, alias,
+                    [(qualifier ?? dialect.Quote(configuration.TableName), configuration), .. context?.Rows ?? []], parameters, relations);
                 if (relations.Scope(navigation.Target) is { } hidden)
                 {
                     where += " AND " + Related(hidden, target, alias);
@@ -248,30 +282,6 @@ internal static class SqlFilterRenderer
         string Related(LambdaExpression condition, RelationalEntityConfiguration target, string alias) =>
             Render(dialect, target, FilterInterpreter.Interpret(RelationPredicates.Mark(PredicateNormalizer.Normalize(condition), relations.Navigation)),
                 parameters, relations, alias);
-
-        // A condition of the related row and the ones it is related from: this row, which the subquery is inside of, then
-        // those around it.
-        string Beside(LambdaExpression condition, RelationalEntityConfiguration target, string alias)
-        {
-            var lambda = FilterInterpreter.ToNode(RelationPredicates.Mark(PredicateNormalizer.Normalize(condition), relations.Navigation));
-            var rows = new[] { (Reference: qualifier ?? dialect.Quote(configuration.TableName), Configuration: configuration) }.Concat(context?.Rows ?? []).ToList();
-            var around = new SqlRenderContext
-            {
-                Enclosing = member => $"{Row(member).Reference}.{dialect.Quote(EnclosingColumn(member).Name)}",
-                EnclosingColumn = EnclosingColumn,
-                Set = _ => throw new NotSupportedException("A condition of a related row does not reach the queried set."),
-                SetComparison = (_, _) => throw new NotSupportedException("A condition of a related row does not reach the queried set."),
-                Rows = rows,
-            };
-            return Render(dialect, target, FilterInterpreter.Interpret(lambda), parameters, relations, alias, around);
-
-            (string Reference, RelationalEntityConfiguration Configuration) Row(ParameterMember member) =>
-                rows[lambda.Parameters.FindIndex(parameter => parameter.Id == member.Parameter) - 1];
-
-            RelationalColumn EnclosingColumn(ParameterMember member) =>
-                Row(member).Configuration.ColumnFor(member.Path)
-                ?? throw new NotSupportedException($"'{Row(member).Configuration.EntityType.Name}' has no mapped member '{member.Path}'.");
-        }
 
         // ------------------------------------------------------------ what the store computes
 

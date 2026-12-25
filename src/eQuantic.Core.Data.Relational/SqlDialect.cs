@@ -19,7 +19,7 @@ public abstract class SqlDialect
             .Ship("ToLower", (column, _) => $"LOWER({column})")
             .Ship("ToUpper", (column, _) => $"UPPER({column})")
             .Ship("Trim", (column, _) => $"TRIM({column})")
-            .Ship("Like", (column, arguments) => $"{column} LIKE {arguments[0]}")
+            .Ship("Like", (column, arguments) => $"{column} LIKE {arguments[0]}", arguments: 1)
             .Ship("IsNullOrEmpty", (column, _) => $"({column} IS NULL OR {column} = '')")
             .Ship("Year", (column, _) => $"EXTRACT(YEAR FROM {column})")
             .Ship("Month", (column, _) => $"EXTRACT(MONTH FROM {column})")
@@ -213,16 +213,25 @@ public abstract class SqlDialect
     /// <param name="parts">The rendered texts.</param>
     internal virtual string Concatenated(IReadOnlyList<string> parts) => $"({string.Join(" || ", parts)})";
 
-    /// <summary>Whether a text has a part the store reads or computes too.</summary>
+    /// <summary>
+    ///     Whether a text has a part the store reads or computes too. A comparison may pad the shorter side with spaces, so the
+    ///     text has to be as long as the part before one is made.
+    /// </summary>
     /// <param name="text">The rendered text.</param>
     /// <param name="match">Where the part has to be.</param>
     /// <param name="part">The rendered part.</param>
     internal virtual string HasPart(string text, TextMatch match, string part) => match switch
     {
-        TextMatch.StartsWith => $"LEFT({text}, {TextLength(part)}) = {part}",
-        TextMatch.EndsWith => $"RIGHT({text}, {TextLength(part)}) = {part}",
+        TextMatch.StartsWith => LongEnough(text, part, $"LEFT({text}, {TextLength(part)}) = {part}"),
+        TextMatch.EndsWith => LongEnough(text, part, $"RIGHT({text}, {TextLength(part)}) = {part}"),
         _ => $"POSITION({part} IN {text}) > 0",
     };
+
+    /// <summary>A test of a text's part, where the store pads what it compares: only of a text as long as the part.</summary>
+    /// <param name="text">The rendered text.</param>
+    /// <param name="part">The rendered part.</param>
+    /// <param name="test">The test.</param>
+    internal virtual string LongEnough(string text, string part, string test) => $"({TextLength(text)} >= {TextLength(part)} AND {test})";
 
     /// <summary>What a function computes, as C# computes it.</summary>
     /// <param name="call">The function and its arguments.</param>

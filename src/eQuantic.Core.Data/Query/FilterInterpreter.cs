@@ -43,8 +43,8 @@ public static partial class FilterInterpreter
     {
         // Transform to the structured node model: closures/captured variables and any parameter-free sub-tree are
         // folded to constants, so the visitor below deals only with parameter-rooted members and literal values.
-        var lambda = ToNode(predicate);
-        return Visit(lambda.Body);
+        // A row the lambda does not declare is one around it, never the one tested.
+        return Interpret(ToNode(predicate));
     }
 
     /// <summary>
@@ -57,7 +57,15 @@ public static partial class FilterInterpreter
 
     /// <summary>Interprets a node-model predicate body (or one of its conjuncts/branches) into the filter model.</summary>
     /// <param name="body">The predicate body node.</param>
-    public static QueryFilter Interpret(ExpressionNode body) => Visit(body);
+    /// <exception cref="NotSupportedException">It reads two rows, and nothing here says which one is tested.</exception>
+    public static QueryFilter Interpret(ExpressionNode body)
+    {
+        var rows = new Dictionary<int, ParameterNode>();
+        Free(body, [], rows);
+        return rows.Count > 1
+            ? throw new NotSupportedException($"A test that reads '{string.Join("' and '", rows.Values.Select(row => row.Name))}' compares two rows, and only one is read here.")
+            : Visit(body);
+    }
 
     /// <summary>
     ///     Interprets a lambda in its own scope: its parameter's members are the tested row's columns, and a member

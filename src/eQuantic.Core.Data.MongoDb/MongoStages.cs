@@ -27,12 +27,12 @@ internal static class MongoStages
     /// <summary>The stored field a member selector over <paramref name="type" /> names (untyped).</summary>
     public static string FieldName(Type type, LambdaExpression selector) =>
         (string)typeof(MongoStages).GetMethod(nameof(FieldName), 1, [typeof(LambdaExpression)])!
-            .MakeGenericMethod(type).Invoke(null, [selector])!;
+            .MakeGenericMethod(type).Invoke(null, BindingFlags.DoNotWrapExceptions, null, [selector], null)!;
 
     /// <summary>The stored field a member selector over <paramref name="type" /> names, and how the driver writes it.</summary>
     public static (string Name, IBsonSerializer Serializer) Field(Type type, LambdaExpression selector) =>
         ((string, IBsonSerializer))typeof(MongoStages).GetMethod(nameof(Rendered), BindingFlags.NonPublic | BindingFlags.Static)!
-            .MakeGenericMethod(type).Invoke(null, [selector])!;
+            .MakeGenericMethod(type).Invoke(null, BindingFlags.DoNotWrapExceptions, null, [selector], null)!;
 
     private static (string Name, IBsonSerializer Serializer) Rendered<T>(LambdaExpression selector)
     {
@@ -47,7 +47,7 @@ internal static class MongoStages
     /// <summary>Renders a predicate over <paramref name="type" /> as a <c>$match</c> filter document (untyped).</summary>
     public static BsonDocument Filter(Type type, LambdaExpression predicate) =>
         (BsonDocument)typeof(MongoStages).GetMethod(nameof(Filter), 1, [typeof(LambdaExpression)])!
-            .MakeGenericMethod(type).Invoke(null, [predicate])!;
+            .MakeGenericMethod(type).Invoke(null, BindingFlags.DoNotWrapExceptions, null, [predicate], null)!;
 
     /// <summary>Whether every sort places nulls where MongoDB already puts them (first ascending, last descending).</summary>
     public static bool NaturalNulls(IReadOnlyList<MemorySort> sorts) =>
@@ -153,7 +153,7 @@ internal static class MongoStages
     /// </summary>
     public static Expression Append(Type elementType, IQueryProvider provider, Expression source, IEnumerable<BsonDocument> stages) =>
         (Expression)typeof(MongoStages).GetMethod(nameof(AppendTo), BindingFlags.NonPublic | BindingFlags.Static)!
-            .MakeGenericMethod(elementType).Invoke(null, [provider, source, stages])!;
+            .MakeGenericMethod(elementType).Invoke(null, BindingFlags.DoNotWrapExceptions, null, [provider, source, stages], null)!;
 
     private static Expression AppendTo<T>(IQueryProvider provider, Expression source, IEnumerable<BsonDocument> stages) =>
         Append(provider.CreateQuery<T>(source), stages).Expression;

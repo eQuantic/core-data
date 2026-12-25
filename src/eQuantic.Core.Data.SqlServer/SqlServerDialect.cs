@@ -469,7 +469,17 @@ public class SqlServerDialect : SqlDialect
 
         string Part(string field) => $"DATEPART({field}, {call[0]})";
 
-        string First(string text) => $"PATINDEX({call.Bind($"%[^{WhiteSpace.All}]%")}, ({text} + N'.') COLLATE {ByCharacter})";
+        // The first character that is none of the letters, a mark that is none of them standing at the end. A pattern has no
+        // way to write a closing bracket in a set, so one is read as another of the letters, or as no character there is.
+        string First(string text)
+        {
+            var bracket = call.Letters.Contains(']');
+            var others = call.Letters.Replace("]", string.Empty);
+            var stand = others.Length > 0 ? others[0] : '\uffff';
+            var set = (others.Contains('-') ? "-" : string.Empty) + (others.Length > 0 ? others.Replace("-", string.Empty) : stand.ToString());
+            var end = (char)Enumerable.Range('0', char.MaxValue - '0').First(mark => !call.Letters.Contains((char)mark));
+            return $"PATINDEX({call.Bind($"%[^{set}]%")}, ({(bracket ? $"REPLACE({text}, N']', {call.Bind(stand.ToString())})" : text)} + N'{end}') COLLATE {ByCharacter})";
+        }
 
         string TrimmedStart(string text) => $"SUBSTRING({text}, {First(text)}, 2147483647)";
 

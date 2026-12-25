@@ -495,6 +495,10 @@ public sealed class PostgreSqlDialect : SqlDialect
     };
 
     /// <inheritdoc />
+    /// <remarks>Nothing is padded here.</remarks>
+    internal override string LongEnough(string text, string part, string test) => test;
+
+    /// <inheritdoc />
     internal override string IsBlank(string text, Func<object?, string> bind) => $"BTRIM({text}, {bind(WhiteSpace.All)}) = ''";
 
     /// <inheritdoc />
@@ -507,11 +511,11 @@ public sealed class PostgreSqlDialect : SqlDialect
         switch (call.Function)
         {
             case ValueFunction.Trim:
-                return $"BTRIM({call[0]}, {call.Bind(WhiteSpace.All)})";
+                return $"BTRIM({call[0]}, {call.Bind(call.Letters)})";
             case ValueFunction.TrimStart:
-                return $"LTRIM({call[0]}, {call.Bind(WhiteSpace.All)})";
+                return $"LTRIM({call[0]}, {call.Bind(call.Letters)})";
             case ValueFunction.TrimEnd:
-                return $"RTRIM({call[0]}, {call.Bind(WhiteSpace.All)})";
+                return $"RTRIM({call[0]}, {call.Bind(call.Letters)})";
             case ValueFunction.Year:
                 return Part("YEAR");
             case ValueFunction.Month:
