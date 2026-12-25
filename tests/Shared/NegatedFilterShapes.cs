@@ -289,11 +289,15 @@ public static class NegatedFilterShapes
     ];
 
     /// <summary>
-    ///     Two members' <c>HasValue</c> compared, apart from the others: MongoDB's driver holds a member the document does not have
-    ///     unequal to null, so it answers wrong there.
+    ///     <c>HasValue</c> as a value of its own, compared or chosen by, apart from the others: MongoDB's driver holds a member the
+    ///     document does not have unequal to null, so it answers wrong there.
     /// </summary>
-    public static IEnumerable<NegatedCase> ComparedPresence() =>
-        [Case("member.HasValue == other.HasValue", x => x.Weight.HasValue == x.Fragile.HasValue)];
+    public static IEnumerable<NegatedCase> ComputedPresence() =>
+    [
+        Case("member.HasValue == other.HasValue", x => x.Weight.HasValue == x.Fragile.HasValue),
+        Case("(label.HasValue ? label.Value : v) >= w", x => (x.Grade.HasValue ? x.Grade.Value : ParcelGrade.High) >= ParcelGrade.Mid),
+        Case("(label.HasValue ? label.Value : v) == w", x => (x.Grade.HasValue ? x.Grade.Value : ParcelGrade.High) == ParcelGrade.High),
+    ];
 
     /// <summary>
     ///     The functions and the order of a text, which the relational engines translate. A function answers null for a null

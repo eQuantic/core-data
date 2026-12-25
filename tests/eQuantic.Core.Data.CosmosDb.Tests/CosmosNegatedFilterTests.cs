@@ -75,7 +75,7 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
 
     /// <summary>Every shape Cosmos DB takes.</summary>
     public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql(), .. NegatedFilterShapes.Nullables(),
-        .. NegatedFilterShapes.ComparedPresence()];
+        .. NegatedFilterShapes.ComputedPresence()];
 
     [Test]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] NegatedCase negated, [Values] bool absent)
@@ -210,6 +210,22 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
         Assert.That(await aggregates.MinAsync(x => x.Weight!.Value, Weighed()), Is.EqualTo(3));
         Assert.That(await aggregates.MaxAsync(x => x.Weight ?? 9, All()), Is.EqualTo(9));
         Assert.That(await aggregates.AverageAsync(x => x.Weight ?? 0, All()), Is.EqualTo(rows.Average(x => x.Weight ?? 0)).Within(0.0001));
+    }
+
+    /// <remarks>The labels' text orders High, Low, Mid, and has no arithmetic: a default does not turn it into the enum's value.</remarks>
+    [Test]
+    public async Task An_aggregate_of_an_enum_with_a_default_compares_its_values([Values] bool absent)
+    {
+        var partition = await ReadingAsync(absent);
+        var aggregates = (IAggregateReadRepository<Parcel>)Parcels;
+        QueryOptions<Parcel> All() => new QueryOptions<Parcel>().Where(x => x.Category == partition);
+
+        Assert.That(await aggregates.MinAsync(x => x.Grade ?? ParcelGrade.High, All()), Is.EqualTo(ParcelGrade.Low));
+        Assert.That(await aggregates.MaxAsync(x => x.Grade ?? ParcelGrade.Mid, All()), Is.EqualTo(ParcelGrade.High));
+        Assert.That(await aggregates.MaxAsync(x => (int)(x.Grade ?? ParcelGrade.Mid), All()), Is.EqualTo((int)ParcelGrade.High));
+        Assert.That(await aggregates.MinAsync(x => x.Grade.HasValue ? x.Grade.Value : ParcelGrade.High, All()), Is.EqualTo(ParcelGrade.Low));
+        Assert.ThrowsAsync<NotSupportedException>(() => Parcels.SumAsync(x => (int)(x.Grade ?? ParcelGrade.Low), All()));
+        Assert.ThrowsAsync<NotSupportedException>(() => aggregates.AverageAsync(x => (int)(x.Grade ?? ParcelGrade.Low), All()));
     }
 
     /// <summary>A date compares by an operator of its own, which a number does not.</summary>

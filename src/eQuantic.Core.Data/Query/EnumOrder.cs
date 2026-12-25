@@ -75,8 +75,9 @@ public static class EnumOrder
     }
 
     /// <summary>
-    ///     The enum a selector reads when its body is a member (or a conversion of one, <c>x =&gt; (int)x.Priority</c>) whose
-    ///     enum the store keeps as its labels; <c>null</c> otherwise.
+    ///     The enum a selector reads when its body is a member (or a conversion of one, <c>x =&gt; (int)x.Priority</c>, or one
+    ///     with a default, <c>x =&gt; x.Priority ?? Priority.Low</c>) whose enum the store keeps as its labels; <c>null</c>
+    ///     otherwise.
     /// </summary>
     /// <param name="selector">A member selector.</param>
     /// <param name="isLabelEnum">Whether the store keeps an enum (nullable unwrapped) as its labels.</param>
@@ -89,8 +90,15 @@ public static class EnumOrder
         }
 
         var type = Nullable.GetUnderlyingType(body.Type) ?? body.Type;
-        return body is MemberExpression && type.IsEnum && isLabelEnum(type) ? type : null;
+        return HoldsLabel(body) && type.IsEnum && isLabelEnum(type) ? type : null;
     }
+
+    /// <summary>
+    ///     Whether an enum's expression answers what the store keeps, a label: a member, or a choice between members and values
+    ///     (<c>x.Priority ?? Priority.Low</c>, <c>x.Priority.HasValue ? x.Priority.Value : Priority.Low</c>).
+    /// </summary>
+    private static bool HoldsLabel(Expression expression) =>
+        expression is MemberExpression or BinaryExpression { NodeType: ExpressionType.Coalesce } or ConditionalExpression;
 
     /// <summary>
     ///     What a minimum or a maximum over a member stored as labels answers, from the member's value: the member itself
@@ -252,17 +260,14 @@ public static class EnumOrder
         }
 
         /// <summary>
-        ///     The member a side reads, or the member with its default (<c>x.Priority ?? Priority.Low</c>), when the store keeps its
-        ///     enum as labels; the compiler's conversions are stripped.
+        ///     The member a side reads, or the choice it makes (<c>x.Priority ?? Priority.Low</c>), when the store keeps its enum as
+        ///     labels; the compiler's conversions are stripped.
         /// </summary>
         private Expression? Member(Expression side)
         {
             var unwrapped = Unwrap(side);
             var type = Nullable.GetUnderlyingType(unwrapped.Type) ?? unwrapped.Type;
-            return unwrapped is MemberExpression or BinaryExpression { NodeType: ExpressionType.Coalesce } && type.IsEnum && isLabelEnum(type)
-                   && unwrapped.ReadsParameter()
-                ? unwrapped
-                : null;
+            return HoldsLabel(unwrapped) && type.IsEnum && isLabelEnum(type) && unwrapped.ReadsParameter() ? unwrapped : null;
         }
 
         /// <summary>The value of a side that reads no parameter.</summary>
