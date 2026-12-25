@@ -162,6 +162,28 @@ public abstract class NegatedFilterContract
             NegatedFilterShapes.Rows().Where(x => !(x.Name == "beta" && x.Kind == 1))), Is.Null);
     }
 
+    /// <summary>The filter an include carries, and the global one of the entity it loads, which joins it.</summary>
+    [Test]
+    public async Task An_include_that_negates_loads_the_related_rows_without_a_value([Values] bool global)
+    {
+        var newScope = await SeededAsync(services =>
+        {
+            if (global)
+            {
+                services.AddSingleton(new QueryFilters().For<ParcelItem>(_ => (Expression<Func<ParcelItem, bool>>)(i => !(i.Count == 1 && i.Label == "a"))));
+            }
+        });
+        using var scope = newScope();
+        var options = global
+            ? new QueryOptions<Parcel>().Include(x => x.Items)
+            : new QueryOptions<Parcel>().Include(x => x.Items, items => items.Where(i => !(i.Count == 1 && i.Label == "a")));
+
+        var rows = await Parcels(scope).GetAllAsync(options);
+
+        Assert.That(rows.SelectMany(row => row.Items ?? []).Select(item => item.Id), Is.EquivalentTo(
+            NegatedFilterShapes.Rows().SelectMany(row => row.Items!).Where(i => !(i.Count == 1 && i.Label == "a")).Select(item => item.Id)));
+    }
+
     // ---------------------------------------------------------------- writes
 
     /// <summary>A few of the shapes the reads test: a write by a filter renders it the same way.</summary>

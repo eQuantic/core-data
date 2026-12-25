@@ -111,6 +111,18 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
         Assert.That(wrong, Is.Empty, $"{wrong.Count} of 150 differ:\n{string.Join("\n", wrong.Take(10))}");
     }
 
+    [Test]
+    public async Task An_include_that_negates_loads_the_related_documents_without_a_value([Values] bool absent)
+    {
+        var partition = await ReadingAsync(absent);
+
+        var rows = await Parcels.GetAllAsync(new QueryOptions<Parcel>().Where(x => x.Category == partition)
+            .Include(x => x.Items, items => items.Where(i => !(i.Count == 1 && i.Label == "a"))));
+
+        Assert.That(rows.SelectMany(row => row.Items ?? []).Select(item => item.Id), Is.EquivalentTo(
+            NegatedFilterShapes.Rows(partition).SelectMany(row => row.Items!).Where(i => !(i.Count == 1 && i.Label == "a")).Select(item => item.Id)));
+    }
+
     /// <summary>A few of the shapes the reads test: the filter of an update is each patch's condition too.</summary>
     public static IEnumerable<NegatedCase> Written() => Shapes().Where(shape => shape.Text
         is "!(a && b)" or "!(a || b)" or "!list.Contains(member)" or "!member.StartsWith(v)" or "!(member > v && b)" or "x.Items.All(a && b)"
