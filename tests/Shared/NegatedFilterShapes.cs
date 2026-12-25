@@ -201,8 +201,8 @@ public static class NegatedFilterShapes
         Case("x.Items.Any(!list.Contains(member))", x => x.Items!.Any(i => !Listed.Contains(i.Label))),
     ];
 
-    /// <summary>The shapes the relational engines refuse without the client-side opt-in: two members of a row, and <c>HasValue</c>.</summary>
-    public static IEnumerable<NegatedCase> OutsideSql() =>
+    /// <summary>The shapes that compare a member with another one of its row, either of which may be null, and <c>HasValue</c>.</summary>
+    public static IEnumerable<NegatedCase> AgainstAnotherMember() =>
     [
         Case("!(member.HasValue && b)", x => !(x.Weight.HasValue && x.Kind == 1)),
         Case("!(a == other)", x => !(x.Name == x.Alias)),
@@ -213,7 +213,7 @@ public static class NegatedFilterShapes
     ];
 
     /// <summary>
-    ///     The shapes over a cast that drops a fraction, which no store makes as C# does: a comparison of the column in its
+    ///     The shapes over a cast that drops a fraction, which a store's own cast may round: a comparison of the column in its
     ///     place would answer for 2.9 as if it were not 2.
     /// </summary>
     public static IEnumerable<NegatedCase> OverALossyCast() =>

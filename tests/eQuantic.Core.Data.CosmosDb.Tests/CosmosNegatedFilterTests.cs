@@ -73,7 +73,7 @@ public sealed class CosmosNegatedFilterTests : CosmosIntegrationTest
     }
 
     /// <summary>Every shape Cosmos DB takes.</summary>
-    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql()];
+    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.AgainstAnotherMember()];
 
     [Test]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] NegatedCase negated, [Values] bool absent)

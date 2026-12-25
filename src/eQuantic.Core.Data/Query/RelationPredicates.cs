@@ -76,8 +76,23 @@ public sealed class RelationPredicate
     /// <summary>The navigation crossed.</summary>
     public RelationNavigation Navigation { get; }
 
-    /// <summary>The condition a related row has to meet (over <see cref="RelationNavigation.Target" />), or <c>null</c> for any row.</summary>
+    /// <summary>
+    ///     The condition a related row has to meet (over <see cref="RelationNavigation.Target" />), or <c>null</c> for any row.
+    ///     One that reads the entity's own members too has the entity as its second parameter (<see cref="ReadsOwner" />), and
+    ///     the rows around that one, when the entity is itself a related row, as the ones after it.
+    /// </summary>
     public LambdaExpression? Condition { get; }
+
+    /// <summary>
+    ///     Whether the condition compares the related row with the entity's own members (<c>x.Customer.City == x.City</c>), so
+    ///     that only a statement holding both rows can run it.
+    /// </summary>
+    public bool ReadsOwner => Condition is { Parameters.Count: > 1 };
+
+    /// <summary>The refusal of a test that needs both rows, on an engine that reads the related keys first.</summary>
+    internal NotSupportedException NeedsBothRows() =>
+        new($"'{Text}' compares a related row with the entity's own members; this store reads the related rows first, so a relation " +
+            "predicate tests them against values only.");
 
     /// <summary>Whether the test is that no such row exists.</summary>
     public bool Negated { get; }
@@ -112,8 +127,9 @@ public delegate Task<IReadOnlyCollection<object?>> RelatedKeysReader(Type entity
 ///         <item>a missing reference: <c>x.Container == null</c> (no related row — the foreign key unset, or naming no row),
 ///         <c>x.Container != null</c>.</item>
 ///     </list>
-///     A test that mixes the related row with the entity's own members, or uses a collection navigation otherwise than
-///     through <c>Any</c>/<c>All</c>, is refused with the reason.
+///     A test that mixes the related row with the entity's own members (<see cref="RelationPredicate.ReadsOwner" />) runs only
+///     where one statement holds both; one that uses a collection navigation otherwise than through <c>Any</c>/<c>All</c> is
+///     refused with the reason.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class RelationPredicates
@@ -138,7 +154,7 @@ public static class RelationPredicates
     public static IReadOnlyList<RelationPredicate> Find(LambdaExpression predicate, Func<Type, PropertyInfo, RelationNavigation?> navigations)
     {
         var found = new List<RelationPredicate>();
-        new Rewriter(predicate.Parameters[0], navigations, (relation, _) =>
+        new Rewriter(predicate.Parameters, navigations, (relation, _) =>
         {
             found.Add(relation);
             return null;
@@ -180,7 +196,7 @@ public static class RelationPredicates
     public static LambdaExpression Mark(LambdaExpression predicate, Func<Type, PropertyInfo, RelationNavigation?> navigations)
     {
         var replaced = false;
-        var body = new Rewriter(predicate.Parameters[0], navigations, (relation, ownerKey) =>
+        var body = new Rewriter(predicate.Parameters, navigations, (relation, ownerKey) =>
         {
             replaced = true;
             Expression exists = Expression.Call(typeof(RelationPredicates).GetMethod(nameof(RelatedRowExists))!,
@@ -224,12 +240,17 @@ public static class RelationPredicates
         var read = new List<IReadOnlyCollection<object?>>(relations.Count);
         foreach (var relation in relations)
         {
+            if (relation.ReadsOwner)
+            {
+                throw relation.NeedsBothRows();
+            }
+
             read.Add(await keys(relation.Navigation.Target, relation.Condition, relation.Navigation.TargetKey, cancellationToken)
                 .ConfigureAwait(false));
         }
 
         var next = 0;
-        var body = new Rewriter(predicate.Parameters[0], navigations, (relation, ownerKey) => In(relation, ownerKey, read[next++]))
+        var body = new Rewriter(predicate.Parameters, navigations, (relation, ownerKey) => In(relation, ownerKey, read[next++]))
             .Visit(predicate.Body);
         return Expression.Lambda(predicate.Type, body, predicate.Parameters);
     }
@@ -318,9 +339,12 @@ public static class RelationPredicates
     ///     Walks a predicate's boolean structure and hands each relation test it meets to <c>replace</c> with the
     ///     expression of the owner's key; what <c>replace</c> answers takes the test's place (<c>null</c> leaves it).
     /// </summary>
-    private sealed class Rewriter(ParameterExpression root, Func<Type, PropertyInfo, RelationNavigation?> navigations,
+    private sealed class Rewriter(IReadOnlyList<ParameterExpression> rows, Func<Type, PropertyInfo, RelationNavigation?> navigations,
         Func<RelationPredicate, Expression, Expression?> replace)
     {
+        /// <summary>The entity's row; the ones after it are those around it, when the predicate is itself a relation's condition.</summary>
+        private readonly ParameterExpression root = rows[0];
+
         public Expression Visit(Expression node)
         {
             switch (node)
@@ -373,19 +397,14 @@ public static class RelationPredicates
             var condition = call.Arguments.Count > 1
                 ? Condition(call.Arguments[1], $"{first.Navigation.Member.Name}.{call.Method.Name}")
                 : null;
-            if (condition is not null && condition.Body.ReadsParameter(root))
-            {
-                throw new NotSupportedException(
-                    $"'{atom}' compares the related rows with the entity's own members; a relation predicate tests the related rows " +
-                    "against values only.");
-            }
-
             if (all)
             {
                 condition = condition is null
                     ? throw new NotSupportedException($"'{atom}': All needs a condition.")
                     : Expression.Lambda(Expression.Not(condition.Body), condition.Parameters);
             }
+
+            condition = condition is null ? null : Over(condition.Body, condition.Parameters[0], atom);
 
             var ownerKey = OwnerKey(chain, first);
             return (new RelationPredicate(first.Navigation, condition, all, atom.ToString()), ownerKey);
@@ -419,15 +438,13 @@ public static class RelationPredicates
         private (RelationPredicate Relation, Expression OwnerKey)? ReferenceTest(Expression atom)
         {
             var chains = new List<List<MemberExpression>>();
-            var own = false;
-            new ChainCollector(root, chains, () => own = true).Visit(atom);
+            new ChainCollector(root, chains).Visit(atom);
 
             (List<MemberExpression> Chain, (int Index, RelationNavigation Navigation) First)? crossing = null;
             foreach (var chain in chains)
             {
                 if (FirstNavigation(chain) is not { } first)
                 {
-                    own = true;
                     continue;
                 }
 
@@ -457,18 +474,30 @@ public static class RelationPredicates
                 return null;
             }
 
-            if (own)
-            {
-                throw new NotSupportedException(
-                    $"'{atom}' compares a related row with the entity's own members; a relation predicate tests the related row against values only.");
-            }
-
             var navigation = relation.First.Navigation;
             var target = Expression.Parameter(navigation.Target, "related");
             var prefix = relation.Chain[relation.First.Index];
             var body = new PrefixReplacer(prefix, target).Visit(atom);
-            return (new RelationPredicate(navigation, Expression.Lambda(body, target), false, atom.ToString()),
+            return (new RelationPredicate(navigation, Over(body, target, atom), false, atom.ToString()),
                 OwnerKey(relation.Chain, relation.First));
+        }
+
+        /// <summary>
+        ///     A condition of the related row, with every row around it as a parameter too when it reads one of them, the
+        ///     nearest first. A row of any other query has no name in the statement that runs the condition.
+        /// </summary>
+        private LambdaExpression Over(Expression body, ParameterExpression related, Expression atom)
+        {
+            var read = new RowsRead([related]);
+            read.Visit(body);
+            if (read.Found.Count == 0)
+            {
+                return Expression.Lambda(body, related);
+            }
+
+            return read.Found.All(rows.Contains)
+                ? Expression.Lambda(body, [related, .. rows])
+                : throw new NotSupportedException($"'{atom}' compares a related row with a row of another set, which no statement here reads.");
         }
 
         /// <summary>The owner's key: the owner of the navigation (the root, or what the chain reached before it), then its key.</summary>
@@ -512,7 +541,7 @@ public static class RelationPredicates
     }
 
     /// <summary>Collects the member chains rooted at the parameter, and notes a bare use of it.</summary>
-    private sealed class ChainCollector(ParameterExpression root, List<List<MemberExpression>> chains, Action bare) : ExpressionVisitor
+    private sealed class ChainCollector(ParameterExpression root, List<List<MemberExpression>> chains) : ExpressionVisitor
     {
         protected override Expression VisitMember(MemberExpression node)
         {
@@ -531,16 +560,6 @@ public static class RelationPredicates
             }
 
             return base.VisitMember(node);
-        }
-
-        protected override Expression VisitParameter(ParameterExpression node)
-        {
-            if (node == root)
-            {
-                bare();
-            }
-
-            return node;
         }
     }
 
@@ -601,6 +620,30 @@ public static class RelationPredicates
             }
 
             return changed ? visited.Update(visited.Object, arguments) : visited;
+        }
+    }
+
+    /// <summary>Collects the parameters an expression reads that nothing inside it declares.</summary>
+    private sealed class RowsRead(IEnumerable<ParameterExpression> declared) : ExpressionVisitor
+    {
+        private readonly HashSet<ParameterExpression> _declared = [.. declared];
+
+        public HashSet<ParameterExpression> Found { get; } = [];
+
+        protected override Expression VisitLambda<T>(Expression<T> node)
+        {
+            _declared.UnionWith(node.Parameters);
+            return base.VisitLambda(node);
+        }
+
+        protected override Expression VisitParameter(ParameterExpression node)
+        {
+            if (!_declared.Contains(node))
+            {
+                Found.Add(node);
+            }
+
+            return node;
         }
     }
 

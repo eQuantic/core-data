@@ -1,7 +1,9 @@
 using System.Data.Common;
+using System.Globalization;
+using MySqlConnector;
 using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Relational;
-using MySqlConnector;
+using eQuantic.Core.Data.Relational.Translation;
 
 namespace eQuantic.Core.Data.MySql;
 
@@ -213,6 +215,98 @@ public class MySqlDialect : SqlDialect
             _ => throw new NotSupportedException($"No MySQL type mapping for '{underlying.Name}'."),
         };
     }
+
+    /// <inheritdoc />
+    internal override string Truncated(string value) => $"TRUNCATE({value}, 0)";
+
+    /// <inheritdoc />
+    internal override string Whole(string value, Type type) => $"CAST({value} AS signed)";
+
+    /// <inheritdoc />
+    /// <remarks><c>/</c> keeps the fraction, whatever it divides.</remarks>
+    internal override string DividedWhole(string dividend, string divisor) => $"({dividend} DIV {divisor})";
+
+    /// <inheritdoc />
+    internal override string Remainder(string dividend, string divisor, bool floating) => $"({dividend} % {divisor})";
+
+    /// <inheritdoc />
+    /// <remarks>A collation that pads (<c>utf8mb4_general_ci</c>) finds a text of spaces equal to an empty one.</remarks>
+    internal override string IsEmpty(string text) => $"({text} = '' AND CHAR_LENGTH({text}) = 0)";
+
+    /// <inheritdoc />
+    internal override string IsBlank(string text, Func<object?, string> bind) =>
+        $"CONVERT({text} USING utf8mb4) NOT REGEXP {bind($"[^{SqlFunction.WhiteSpace}]")}";
+
+    private static readonly string Leading = $"^[{SqlFunction.WhiteSpace}]+";
+    private static readonly string Trailing = $"[{SqlFunction.WhiteSpace}]+$";
+
+    /// <inheritdoc />
+    /// <remarks>Left to <c>CONCAT</c> to write: a cast would give it the connection's collation, to be at odds with the column's.</remarks>
+    internal override string WholeText(string value) => value;
+
+    /// <inheritdoc />
+    internal override string Concatenated(IReadOnlyList<string> parts) => $"CONCAT({string.Join(", ", parts)})";
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     <c>TRIM</c> takes off spaces alone, so the rest of what is white space to C# goes by a regular expression. A double
+    ///     is rounded to the even neighbour by the server itself; a decimal, away from zero.
+    /// </remarks>
+    internal override string Compute(SqlFunction call)
+    {
+        switch (call.Function)
+        {
+            case ValueFunction.Trim:
+                return $"SUBSTRING({call[0]}, {FirstKept()}, {Left($"{Leading}|{Trailing}")})";
+            case ValueFunction.TrimStart:
+                return $"SUBSTRING({call[0]}, {FirstKept()})";
+            case ValueFunction.TrimEnd:
+                return $"LEFT({call[0]}, {Left(Trailing)})";
+            case ValueFunction.Year:
+                return $"YEAR({call[0]})";
+            case ValueFunction.Month:
+                return $"MONTH({call[0]})";
+            case ValueFunction.Day:
+                return $"DAYOFMONTH({call[0]})";
+            case ValueFunction.Hour:
+                return $"HOUR({call[0]})";
+            case ValueFunction.Minute:
+                return $"MINUTE({call[0]})";
+            case ValueFunction.Second:
+                return $"SECOND({call[0]})";
+            case ValueFunction.DayOfYear:
+                return $"DAYOFYEAR({call[0]})";
+            case ValueFunction.DayOfWeek:
+                return $"(DAYOFWEEK({call[0]}) - 1)";
+            case ValueFunction.Date:
+                return $"CAST(DATE({call[0]}) AS datetime(6))";
+            case ValueFunction.AddMonths:
+                return $"DATE_ADD({call[0]}, INTERVAL {call.Known(1)?.ToString(CultureInfo.InvariantCulture) ?? call[1]} MONTH)";
+            case ValueFunction.AddTicks:
+                return $"DATE_ADD({call[0]}, INTERVAL {(call.Known(1)!.Value / 10).ToString(CultureInfo.InvariantCulture)} MICROSECOND)";
+            case ValueFunction.AddDays:
+                return Later(86_400_000_000);
+            case ValueFunction.AddHours:
+                return Later(3_600_000_000);
+            case ValueFunction.AddMinutes:
+                return Later(60_000_000);
+            case ValueFunction.AddSeconds:
+                return Later(1_000_000);
+            default:
+                return base.Compute(call);
+        }
+
+        // The expression only counts, in a character set that has every white space; what is kept is cut from the text itself,
+        // which goes on comparing by its own collation.
+        string Left(string pattern) => $"CHAR_LENGTH(REGEXP_REPLACE(CONVERT({call[0]} USING utf8mb4), {call.Bind(pattern)}, ''))";
+
+        string FirstKept() => $"CHAR_LENGTH({call[0]}) - {Left(Leading)} + 1";
+
+        string Later(long microseconds) => $"DATE_ADD({call[0]}, INTERVAL CAST(ROUND({call[1]} * {microseconds}) AS signed) MICROSECOND)";
+    }
+
+    /// <inheritdoc />
+    internal override string RoundedToEven(string number, bool floating) => floating ? Rounded(number) : base.RoundedToEven(number, floating);
 
     /// <inheritdoc />
     public override object? BindValue(object? value) => value switch

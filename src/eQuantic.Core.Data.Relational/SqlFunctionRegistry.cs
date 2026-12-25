@@ -13,6 +13,8 @@ public sealed class SqlFunctionRegistry
     private readonly Dictionary<string, Func<string, IReadOnlyList<string>, string>> _renderers =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly HashSet<string> _shipped = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Registers (or replaces) a function translation.</summary>
     /// <param name="function">The marker method's name.</param>
     /// <param name="render">Renders the fragment from the quoted column and the bound argument markers.</param>
@@ -20,8 +22,24 @@ public sealed class SqlFunctionRegistry
     public SqlFunctionRegistry Map(string function, Func<string, IReadOnlyList<string>, string> render)
     {
         _renderers[function] = render;
+        _shipped.Remove(function);
         return this;
     }
+
+    /// <summary>Registers a translation the engine ships, which one the application maps to the name replaces.</summary>
+    /// <param name="function">The marker method's name.</param>
+    /// <param name="render">Renders the fragment from the quoted column and the bound argument markers.</param>
+    /// <returns>The same registry for chaining.</returns>
+    internal SqlFunctionRegistry Ship(string function, Func<string, IReadOnlyList<string>, string> render)
+    {
+        _renderers[function] = render;
+        _shipped.Add(function);
+        return this;
+    }
+
+    /// <summary>Whether the application mapped a translation to a name, which then computes the function instead of the engine.</summary>
+    /// <param name="function">The method's name.</param>
+    internal bool IsMapped(string function) => _renderers.ContainsKey(function) && !_shipped.Contains(function);
 
     /// <summary>Attempts to render a function; false sends the clause to the gated client-side residual.</summary>
     internal bool TryRender(string function, string column, IReadOnlyList<string> arguments, out string fragment)

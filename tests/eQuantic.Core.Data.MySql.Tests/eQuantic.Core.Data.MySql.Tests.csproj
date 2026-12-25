@@ -37,6 +37,8 @@
         <Compile Include="../Shared/CustomizationContract.cs" Link="Shared/CustomizationContract.cs" />
         <Compile Include="../Shared/NegatedFilterContract.cs" Link="Shared/NegatedFilterContract.cs" />
         <Compile Include="../Shared/NegatedFilterShapes.cs" Link="Shared/NegatedFilterShapes.cs" />
+        <Compile Include="../Shared/ComputedFilterContract.cs" Link="Shared/ComputedFilterContract.cs" />
+        <Compile Include="../Shared/ComputedFilterShapes.cs" Link="Shared/ComputedFilterShapes.cs" />
         <Compile Include="../Shared/IncludeFilterSuite.cs" Link="Shared/IncludeFilterSuite.cs" />
     </ItemGroup>
 

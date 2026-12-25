@@ -64,7 +64,8 @@ public abstract class NegatedFilterContract
 
     /// <summary>Every shape.</summary>
     public static IEnumerable<NegatedCase> Shapes() =>
-        [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.Functions()];
+        [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.Functions(),
+            .. NegatedFilterShapes.OverALossyCast(), .. NegatedFilterShapes.AgainstAnotherMember(), .. NegatedFilterShapes.ThroughValue()];
 
     [TestCaseSource(nameof(Shapes))]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does(NegatedCase negated)
@@ -123,20 +124,6 @@ public abstract class NegatedFilterContract
 
         var expected = customized.Customization(NegatedFilterShapes.Rows().AsQueryable()).ToList();
         Assert.That(NegatedFilterShapes.Difference(customized.Text, rows.Select(row => row.Id), expected), Is.Null);
-    }
-
-    [Test]
-    public async Task A_negated_test_of_a_lossy_cast_is_refused_and_runs_behind_the_opt_in(
-        [ValueSource(typeof(NegatedFilterShapes), nameof(NegatedFilterShapes.OverALossyCast))] NegatedCase negated)
-    {
-        using var scope = await ReadingAsync();
-        var expected = NegatedFilterShapes.Rows().Where(negated.InMemory).ToList();
-
-        Assert.ThrowsAsync<NotSupportedException>(() => Parcels(scope).GetFilteredAsync(negated.Filter));
-        Assert.ThrowsAsync<NotSupportedException>(() => Parcels(scope).DeleteManyAsync(negated.Filter), "a write has no opt-in");
-
-        var rows = await Parcels(scope).GetFilteredAsync(negated.Filter, new QueryOptions<Parcel>().AllowClientEvaluation());
-        Assert.That(NegatedFilterShapes.Difference(negated.Text, rows.Select(row => row.Id), expected), Is.Null);
     }
 
     [Test]

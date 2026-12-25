@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Relational.Translation;
 
@@ -20,6 +21,12 @@ internal sealed class SqlRenderContext
 
     /// <summary>Renders a scalar of such a set compared to a value, with what a null on either side answers.</summary>
     public required Func<SetComparisonFilter, NullAnswer, string> SetComparison { get; init; }
+
+    /// <summary>
+    ///     The rows around a related one, the nearest first, as the parameters after the first of a relation's condition name
+    ///     them (<see cref="RelationPredicate.Condition" />): how the statement calls each, and its mapping.
+    /// </summary>
+    public IReadOnlyList<(string Reference, RelationalEntityConfiguration Configuration)> Rows { get; init; } = [];
 }
 
 /// <summary>
@@ -56,6 +63,7 @@ internal static class SqlFilterRenderer
         List<object?> parameters, RelationalRelations? relations = null, string? qualifier = null,
         SqlRenderContext? context = null, bool answersNulls = true)
     {
+        var computed = new SqlValueRenderer(dialect, configuration, parameters, qualifier, relations, context);
         return Visit(filter, NullAnswer.Unknown);
 
         // What a null answers matters under a NOT alone, however deep: anywhere else unknown reads as false already.
@@ -76,9 +84,7 @@ internal static class SqlFilterRenderer
                 "NOT (" + Visit(operand, answersNulls ? NullAnswer.Fails : NullAnswer.Unknown) + ")",
             ConstantFilter known => known.Value ? "1 = 1" : "1 = 0",
             ComparisonFilter comparison => Comparison(comparison, nulls),
-            NegatedOrderFilter { Reversed: ComparisonFilter reversed } => Comparison(reversed, NullAnswer.Holds),
-            NegatedOrderFilter { Reversed: SetComparisonFilter reversed } => Within().SetComparison(reversed, NullAnswer.Holds),
-            NegatedOrderFilter { Reversed: FunctionFilter reversed } => Function(reversed, NullAnswer.Holds),
+            NegatedOrderFilter negated => Visit(negated.Reversed, NullAnswer.Holds),
             StringFilter text => Like(text, nulls),
             TextFilter text => Text(text, nulls),
             FunctionFilter { Function: RelationPredicates.RelatedRowExistsFunction, Arguments: [RelationPredicate relation] } exists =>
@@ -88,6 +94,10 @@ internal static class SqlFilterRenderer
             CollectionFilter collection => Membership(collection),
             TupleComparisonFilter tuple => dialect.TupleComparison(
                 tuple.Members.Select(Column).ToList(), tuple.Operator, tuple.Values.Select(Bind).ToList()),
+            ValueFilter values => Values(values, nulls),
+            ValueInFilter among => Among(among, nulls),
+            ValueTextFilter text => TextOf(text, nulls),
+            EmptyTextFilter text => Empty(text),
             SetFilter set => Within().Set(set),
             SetComparisonFilter setComparison => Within().SetComparison(setComparison, nulls),
             _ => throw new NotSupportedException($"Cannot render the filter '{node.GetType().Name}' to SQL."),
@@ -219,15 +229,192 @@ internal static class SqlFilterRenderer
             var owner = qualifier ?? dialect.Quote(configuration.TableName);
             var where = $"{alias}.{dialect.Quote(targetKey.Name)} = {owner}.{dialect.Quote(ColumnOf(ownerKey).Name)}";
 
-            var condition = RelationalRelations.And(relation.Condition, relations.Scope(navigation.Target));
-            if (condition is not null)
+            if (relation.ReadsOwner)
             {
-                var marked = RelationPredicates.Mark(PredicateNormalizer.Normalize(condition), relations.Navigation);
-                where += " AND " + Render(dialect, target, FilterInterpreter.Interpret(marked), parameters, relations, alias);
+                where += " AND " + Beside(relation.Condition!, target, alias);
+                if (relations.Scope(navigation.Target) is { } hidden)
+                {
+                    where += " AND " + Related(hidden, target, alias);
+                }
+            }
+            else if (RelationalRelations.And(relation.Condition, relations.Scope(navigation.Target)) is { } condition)
+            {
+                where += " AND " + Related(condition, target, alias);
             }
 
             return $"EXISTS (SELECT 1 FROM {dialect.Quote(target.TableName)} {alias} WHERE {where})";
         }
+
+        string Related(LambdaExpression condition, RelationalEntityConfiguration target, string alias) =>
+            Render(dialect, target, FilterInterpreter.Interpret(RelationPredicates.Mark(PredicateNormalizer.Normalize(condition), relations.Navigation)),
+                parameters, relations, alias);
+
+        // A condition of the related row and the ones it is related from: this row, which the subquery is inside of, then
+        // those around it.
+        string Beside(LambdaExpression condition, RelationalEntityConfiguration target, string alias)
+        {
+            var lambda = FilterInterpreter.ToNode(RelationPredicates.Mark(PredicateNormalizer.Normalize(condition), relations.Navigation));
+            var rows = new[] { (Reference: qualifier ?? dialect.Quote(configuration.TableName), Configuration: configuration) }.Concat(context?.Rows ?? []).ToList();
+            var around = new SqlRenderContext
+            {
+                Enclosing = member => $"{Row(member).Reference}.{dialect.Quote(EnclosingColumn(member).Name)}",
+                EnclosingColumn = EnclosingColumn,
+                Set = _ => throw new NotSupportedException("A condition of a related row does not reach the queried set."),
+                SetComparison = (_, _) => throw new NotSupportedException("A condition of a related row does not reach the queried set."),
+                Rows = rows,
+            };
+            return Render(dialect, target, FilterInterpreter.Interpret(lambda), parameters, relations, alias, around);
+
+            (string Reference, RelationalEntityConfiguration Configuration) Row(ParameterMember member) =>
+                rows[lambda.Parameters.FindIndex(parameter => parameter.Id == member.Parameter) - 1];
+
+            RelationalColumn EnclosingColumn(ParameterMember member) =>
+                Row(member).Configuration.ColumnFor(member.Path)
+                ?? throw new NotSupportedException($"'{Row(member).Configuration.EntityType.Name}' has no mapped member '{member.Path}'.");
+        }
+
+        // ------------------------------------------------------------ what the store computes
+
+        // Two values, each a column or computed from some.
+        string Values(ValueFilter values, NullAnswer nulls)
+        {
+            var (left, op, right) = (values.Left, values.Operator, values.Right);
+            if (!answersNulls && Former(left, op, right) is { } former)
+            {
+                return former;
+            }
+
+            if (OverColumn(values) is { } range)
+            {
+                return Visit(range, nulls);
+            }
+
+            if (left is ConstantValue)
+            {
+                (left, op, right) = (right, Flipped(op), left);
+            }
+
+            if (right is ConstantValue { Value: null })
+            {
+                var present = computed.Column(left)?.Sql ?? computed.Render(left);
+                return op switch
+                {
+                    ComparisonOperator.Equal => $"{present} IS NULL",
+                    ComparisonOperator.NotEqual => $"{present} IS NOT NULL",
+                    // C# answers false to any order with a null.
+                    _ => nulls == NullAnswer.Holds ? "1 = 1" : "1 = 0",
+                };
+            }
+
+            // Two columns compare as they are stored, when that is one form.
+            var (first, second) = (SqlValueRenderer.Native(left, right), SqlValueRenderer.Native(right, left));
+            if (computed.Column(first) is { } own && computed.Column(second) is { } other && !Dates(own.Column, other.Column))
+            {
+                SqlNulls.RequireComparable(dialect, own.Column, op, other.Column);
+                return Between((own.Sql, SqlNulls.CanBeNull(own.Column)), op, (other.Sql, SqlNulls.CanBeNull(other.Column)), nulls);
+            }
+
+            return Between((computed.Render(first), computed.CanBeNull(left)), op, (computed.Render(second), computed.CanBeNull(right)), nulls);
+        }
+
+        // Whether two columns hold dates in two forms (with the zone and without it), which compare by what they read as.
+        bool Dates(RelationalColumn left, RelationalColumn right) =>
+            left.StoredType is var one && right.StoredType is var two && SqlValueRenderer.IsDate(one) && SqlValueRenderer.IsDate(two)
+            && left.DateStorage?.WithoutZone != right.DateStorage?.WithoutZone;
+
+        // The form a function compared with a value had before the engine computed what it means: an index created then is
+        // still written in it.
+        string? Former(QueryValue left, ComparisonOperator op, QueryValue right) =>
+            left is FunctionValue { Method: { } method, Arguments: [ColumnValue column, ..], Constants: { } constants } && right is ConstantValue { Value: { } value }
+            && dialect.Functions.TryRender(method, Column(column.Path), constants.Select(Bind).ToList(), out var fragment)
+                ? $"{fragment} {Operator(op)} {Bind(value)}"
+                : null;
+
+        // A date computed from a column, as a range of the column itself. A column rounded to fewer digits than the range's
+        // end has would be compared with another moment, and one the application computes its own way means something else.
+        QueryFilter? OverColumn(ValueFilter values) =>
+            !computed.UsesMapping(values.Left) && !computed.UsesMapping(values.Right)
+            && DateRanges.Over(values, dialect.KeepsOffsets) is { } range && Bounds(range).All(Fits) ? range : null;
+
+        static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
+        {
+            ComparisonFilter bound => [bound],
+            NegatedOrderFilter negated => Bounds(negated.Reversed),
+            LogicalFilter logical => logical.Operands.SelectMany(Bounds),
+            _ => [],
+        };
+
+        bool Fits(ComparisonFilter bound)
+        {
+            var column = ColumnOf(bound.Member);
+            var ticks = bound.Value is DateTimeOffset moment ? moment.Ticks : ((DateTime)bound.Value!).Ticks;
+            var digits = column.DateStorage is { Precision: >= 0 and var precision } ? precision : 6;
+            return (column.Converter is null || column.DateStorage is not null) && ticks % (long)Math.Pow(10, 7 - digits) == 0;
+        }
+
+        string Among(ValueInFilter among, NullAnswer nulls)
+        {
+            var values = among.Values.Where(value => value is not null).ToList();
+            var hasNull = values.Count != among.Values.Count;
+            if (values.Count == 0)
+            {
+                return hasNull ? Values(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(null, typeof(object))), nulls) : dialect.FalseLiteral;
+            }
+
+            // Each year of a list is a range of its own, which an index serves.
+            var ranges = values.Select(value => OverColumn(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList();
+            if (ranges.All(range => range is not null))
+            {
+                var any = "(" + string.Join(" OR ", ranges.Select(range => Visit(range!, nulls))) + ")";
+                return hasNull ? $"({any} OR {computed.Render(among.Value)} IS NULL)" : any;
+            }
+
+            var sql = computed.Render(among.Value);
+            var list = $"{sql} IN ({string.Join(", ", values.Select(value => computed.Render(new ConstantValue(value, value!.GetType()))))})";
+            return hasNull ? $"({list} OR {sql} IS NULL)" : SqlNulls.Answered(list, nulls, (sql, computed.CanBeNull(among.Value)));
+        }
+
+        string TextOf(ValueTextFilter test, NullAnswer nulls)
+        {
+            var text = computed.Render(test.Text);
+            if (test.Part is ConstantValue { Value: string known })
+            {
+                var pattern = Bind(test.Match switch
+                {
+                    TextMatch.StartsWith => Escaped(known) + "%",
+                    TextMatch.EndsWith => "%" + Escaped(known),
+                    _ => "%" + Escaped(known) + "%",
+                });
+                return SqlNulls.Answered(test.IgnoresCase ? dialect.LikeIgnoringCase(text, pattern) : $"{text} LIKE {pattern} ESCAPE '!'",
+                    nulls, (text, computed.CanBeNull(test.Text)));
+            }
+
+            var part = computed.Render(test.Part);
+            return SqlNulls.Answered(test.IgnoresCase ? dialect.HasPart($"LOWER({text})", test.Match, $"LOWER({part})") : dialect.HasPart(text, test.Match, part),
+                nulls, (text, computed.CanBeNull(test.Text)), (part, computed.CanBeNull(test.Part)));
+        }
+
+        string Empty(EmptyTextFilter test)
+        {
+            if (test.Text is ColumnValue column && (dialect.Functions.IsMapped(test.Method) || (!answersNulls && !test.OrWhiteSpace))
+                && dialect.Functions.TryRender(test.Method, Column(column.Path), [], out var fragment))
+            {
+                return fragment;
+            }
+
+            var text = computed.Render(test.Text);
+            var empty = test.OrWhiteSpace ? dialect.IsBlank(text, Bind) : dialect.IsEmpty(text);
+            return computed.CanBeNull(test.Text) ? $"({text} IS NULL OR {empty})" : empty;
+        }
+
+        static ComparisonOperator Flipped(ComparisonOperator op) => op switch
+        {
+            ComparisonOperator.GreaterThan => ComparisonOperator.LessThan,
+            ComparisonOperator.GreaterThanOrEqual => ComparisonOperator.LessThanOrEqual,
+            ComparisonOperator.LessThan => ComparisonOperator.GreaterThan,
+            ComparisonOperator.LessThanOrEqual => ComparisonOperator.GreaterThanOrEqual,
+            _ => op,
+        };
 
         // Whether the member's list holds a value, or its map a key. A converter's column holds what the converter wrote,
         // never either. A text or a byte array is a sequence to C#, and one value to the store. A map or a list of objects

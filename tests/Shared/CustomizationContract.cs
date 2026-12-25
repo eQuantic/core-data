@@ -1351,8 +1351,8 @@ public abstract class CustomizationContract
         Assert.That(await db.Lines.SumAsync(line => (decimal)line.Quantity), Is.EqualTo(4_000_000_004m));
         Assert.That(await db.Lines.SumAsync(line => (double)line.Price * line.Quantity), Is.EqualTo(25_500_000_003d).Within(1e-3));
         Assert.That(await db.Lines.SumAsync(line => (double)line.Price / line.Packs), Is.EqualTo(13.5d).Within(1e-9));
-        Assert.CatchAsync<NotSupportedException>(() => aggregates.MaxAsync(line => (int)line.Price));
-        Assert.CatchAsync<NotSupportedException>(() => aggregates.MaxAsync(line => (long)(int)line.Price));
+        Assert.That(await aggregates.MaxAsync(line => (int)line.Price), Is.EqualTo(10));
+        Assert.That(await aggregates.MaxAsync(line => (long)(int)line.Price), Is.EqualTo(10L));
     }
 
     [Test]
@@ -1462,8 +1462,7 @@ public abstract class CustomizationContract
         await db.Lines.AddAsync(new PricedLine { Id = Guid.NewGuid(), Quantity = 2_000_000_000, Price = 2.5m });
         await db.CommitAsync();
         Assert.That(await db.Lines.SumAsync(line => (long)line.Quantity), Is.EqualTo(4_000_100_004L), "no int holds the sum");
-        Assert.CatchAsync<NotSupportedException>(() => db.Lines.SumAsync(line => (int)line.Price), "C# drops the cents of each row");
-        Assert.That(await db.Lines.SumAsync(line => (int)line.Price, new QueryOptions<PricedLine>().AllowClientEvaluation()), Is.EqualTo(7));
+        Assert.That(await db.Lines.SumAsync(line => (int)line.Price), Is.EqualTo(7), "the cents of each row are dropped before it is added");
         Func<IQueryable<CustomerOrder>, IQueryable<CustomerOrder>> busy =
             orders => orders.Where(order => order.Units >= orders.Average(n => (double)n.Units));
         AssertSame(await db.Orders.GetAllAsync(After(busy)), busy(seeded.AsQueryable()), ordered: false);

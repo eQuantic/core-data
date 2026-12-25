@@ -45,6 +45,9 @@ internal static class NodeEvaluation
     /// <param name="node">The node.</param>
     public static Expression ToExpression(ExpressionNode node) => new ToCasts().Visit(Serializer.ToExpression(node));
 
+    /// <summary>The type the calls a cast is carried as are declared by.</summary>
+    public static string CastFunctions { get; } = typeof(NumberCast).FullName!;
+
     /// <summary>Strips compiler-inserted conversions so a member/constant underneath is reached.</summary>
     public static ExpressionNode Unwrap(ExpressionNode node) => node switch
     {
