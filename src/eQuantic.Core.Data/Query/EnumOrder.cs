@@ -251,12 +251,18 @@ public static class EnumOrder
             }
         }
 
-        /// <summary>The member a side reads (its compiler-inserted conversions stripped) when the store keeps its enum as labels.</summary>
+        /// <summary>
+        ///     The member a side reads, or the member with its default (<c>x.Priority ?? Priority.Low</c>), when the store keeps its
+        ///     enum as labels; the compiler's conversions are stripped.
+        /// </summary>
         private Expression? Member(Expression side)
         {
             var unwrapped = Unwrap(side);
             var type = Nullable.GetUnderlyingType(unwrapped.Type) ?? unwrapped.Type;
-            return unwrapped is MemberExpression && type.IsEnum && isLabelEnum(type) && unwrapped.ReadsParameter() ? unwrapped : null;
+            return unwrapped is MemberExpression or BinaryExpression { NodeType: ExpressionType.Coalesce } && type.IsEnum && isLabelEnum(type)
+                   && unwrapped.ReadsParameter()
+                ? unwrapped
+                : null;
         }
 
         /// <summary>The value of a side that reads no parameter.</summary>

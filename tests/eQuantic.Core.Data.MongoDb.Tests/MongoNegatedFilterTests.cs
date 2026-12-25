@@ -57,7 +57,7 @@ public sealed class MongoNegatedFilterTests : MongoIntegrationTest
         scope.ServiceProvider.GetRequiredService<IAsyncRepository<Parcel, string>>();
 
     /// <summary>Every shape MongoDB takes.</summary>
-    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql(), .. NegatedFilterShapes.ThroughValue()];
+    public static IEnumerable<NegatedCase> Shapes() => [.. NegatedFilterShapes.Everywhere(), .. NegatedFilterShapes.AcrossARelation(), .. NegatedFilterShapes.OutsideSql(), .. NegatedFilterShapes.Nullables()];
 
     [Test]
     public async Task A_negated_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] NegatedCase negated, [Values] bool absent)
@@ -77,7 +77,7 @@ public sealed class MongoNegatedFilterTests : MongoIntegrationTest
         using var scope = await ReadingAsync(absent);
         var rows = NegatedFilterShapes.Rows();
         var wrong = new List<string>();
-        foreach (var negated in NegatedFilterShapes.Drawn(NegatedFilterShapes.Atoms, 300))
+        foreach (var negated in NegatedFilterShapes.Drawn(NegatedFilterShapes.DocumentAtoms, 300))
         {
             var found = await Parcels(scope).GetFilteredAsync(negated.Filter);
             if (NegatedFilterShapes.Difference(negated.Text, found.Select(row => row.Id), rows.Where(negated.InMemory)) is { } difference)
