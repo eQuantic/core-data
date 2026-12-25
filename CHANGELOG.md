@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.8.3](https://github.com/eQuantic/core-data/compare/v7.8.2...v7.8.3) (2026-12-25)
+
+### Bug Fixes
+
+* **query:** a condition over a group keeps the groups C# keeps when a key or an aggregate is null ([#60](https://github.com/eQuantic/core-data/issues/60)) ([cc1f6ee](https://github.com/eQuantic/core-data/commit/cc1f6ee75b1f5ad6e2ca144db3a6ccc78a01ee8f))
+
 ## [7.8.2](https://github.com/eQuantic/core-data/compare/v7.8.1...v7.8.2) (2026-12-25)
 
 ### Bug Fixes
