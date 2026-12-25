@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.8.1](https://github.com/eQuantic/core-data/compare/v7.8.0...v7.8.1) (2026-12-25)
+
+### Bug Fixes
+
+* **query:** a negated filter keeps the rows whose member is null ([#58](https://github.com/eQuantic/core-data/issues/58)) ([cd26200](https://github.com/eQuantic/core-data/commit/cd2620043eb5b77c2e90b2e548fd6448c3a9c5cd))
+
 ## [7.8.0](https://github.com/eQuantic/core-data/compare/v7.7.2...v7.8.0) (2026-12-25)
 
 ### Features
