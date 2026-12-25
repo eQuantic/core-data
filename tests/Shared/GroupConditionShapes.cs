@@ -31,6 +31,8 @@ public sealed class Load : IEntity<string>
 
     public decimal? Price { get; set; }
 
+    public float? Volume { get; set; }
+
     [Modeling.Facet(Length = 40)]
     public string? Note { get; set; }
 
@@ -99,7 +101,7 @@ public static class GroupConditionShapes
         void Add(string route, string? zone, LoadGrade? grade, bool? fragile, int? weight, string? note, int units) => rows.Add(new Load
         {
             Id = $"{route}-{rows.Count:D2}", Route = route, Zone = zone, Grade = grade, Fragile = fragile, Weight = weight,
-            Price = weight * 1.5m, Note = note, Units = units, Priority = (LoadPriority?)grade, SentAt = weight is { } hours ? Noon.AddHours(hours) : null,
+            Price = weight * 1.5m, Volume = weight * 0.5f, Note = note, Units = units, Priority = (LoadPriority?)grade, SentAt = weight is { } hours ? Noon.AddHours(hours) : null,
         });
 
         Add("none", null, null, null, null, null, 1);
@@ -165,6 +167,8 @@ public static class GroupConditionShapes
         Routes("average != null", g => g.Average(x => x.Weight) != null),
         Routes("!(max of a decimal > v)", g => !(g.Max(x => x.Price) > 4.5m)),
         Routes("average of a decimal != v", g => g.Average(x => x.Price) != 4.5m),
+        Routes("max of a float != v", g => g.Max(x => x.Volume) != 1.5f),
+        Routes("!(average of a float > v)", g => !(g.Average(x => x.Volume) > 1.5f)),
         Routes("max of a numbered enum <= v", g => g.Max(x => x.Priority) <= LoadPriority.Mid),
         Routes("!(max of a numbered enum <= v)", g => !(g.Max(x => x.Priority) <= LoadPriority.Mid)),
         Routes("max of a numbered enum != v", g => g.Max(x => x.Priority) != LoadPriority.Mid),
@@ -191,6 +195,8 @@ public static class GroupConditionShapes
         Routes("sum != null", g => g.Sum(x => x.Weight) != null),
         Routes("sum of a decimal == 0", g => g.Sum(x => x.Price) == 0m),
         Routes("!(sum of a decimal > v)", g => !(g.Sum(x => x.Price) > 4.5m)),
+        Routes("sum of a float == 0", g => g.Sum(x => x.Volume) == 0),
+        Routes("!(sum of a float > v)", g => !(g.Sum(x => x.Volume) > 1.5f)),
     ];
 
     /// <summary>What is never null: a count, and an aggregate of a member that is not.</summary>
@@ -317,13 +323,13 @@ public static class GroupConditionShapes
     {
         var found = await store.GroupByAsync(x => x.Route, g => new
         {
-            g.Key, Sum = g.Sum(x => x.Weight), Priced = g.Sum(x => x.Price), Units = g.Sum(x => x.Units),
+            g.Key, Sum = g.Sum(x => x.Weight), Priced = g.Sum(x => x.Price), Volume = g.Sum(x => x.Volume), Units = g.Sum(x => x.Units),
             Max = g.Max(x => x.Weight), Mean = g.Average(x => x.Weight),
         });
 
         var wanted = Rows().GroupBy(x => x.Route).Select(g => new
         {
-            g.Key, Sum = g.Sum(x => x.Weight), Priced = g.Sum(x => x.Price), Units = g.Sum(x => x.Units),
+            g.Key, Sum = g.Sum(x => x.Weight), Priced = g.Sum(x => x.Price), Volume = g.Sum(x => x.Volume), Units = g.Sum(x => x.Units),
             Max = g.Max(x => x.Weight), Mean = g.Average(x => x.Weight),
         });
         Assert.That(found, Is.EquivalentTo(wanted));

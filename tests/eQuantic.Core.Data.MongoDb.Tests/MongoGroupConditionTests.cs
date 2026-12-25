@@ -46,7 +46,7 @@ public sealed class MongoGroupConditionTests : MongoIntegrationTest
             foreach (var member in new[]
                      {
                          nameof(Load.Zone), nameof(Load.Grade), nameof(Load.Priority), nameof(Load.SentAt), nameof(Load.Fragile), nameof(Load.Weight),
-                         nameof(Load.Price), nameof(Load.Note),
+                         nameof(Load.Price), nameof(Load.Volume), nameof(Load.Note),
                      })
             {
                 var written = await documents.UpdateManyAsync(new BsonDocument(member, BsonNull.Value), new BsonDocument("$unset", new BsonDocument(member, "")));
