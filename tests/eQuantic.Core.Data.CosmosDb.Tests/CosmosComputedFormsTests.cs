@@ -17,6 +17,11 @@ public interface IPaid
     DateTime? PaidAt { get; }
 }
 
+public interface IDecked
+{
+    int Decks { get; }
+}
+
 /// <summary>What an object of the document's may be read as.</summary>
 public struct Span
 {
@@ -114,7 +119,7 @@ public class Voyage : IEntity<string>, IPaid
 }
 
 /// <summary>A voyage of another type, whose documents share the container.</summary>
-public sealed class Cruise : Voyage
+public sealed class Cruise : Voyage, IDecked
 {
     public DateTime Boards { get; set; }
 
@@ -352,7 +357,6 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Case("the Count of a list of a type with its own", x => x.Notes!.Count() * 2 > 3),
         Case("the Count of a set, and of a list that never changes", x => x.Ports.Count * 2 > 3 && x.Gates.Count > 1),
         Case("the Count of a list in a list", x => x.Grid.Any(row => row.Count > 1)),
-        Case("the Count of a list in no list", x => new int[0].Contains((x.Flags ?? x.Crew!.ToList()).Count) || x.Total > 3, x => x.Total > 3),
         Case("a list's Count beside a function the SDK has", x => x.Stops.Count > x.Id.IndexOf("3")),
         Case("a text's Count()", x => x.Last!.Port!.Count() * 2 > 8, x => x.Last?.Port?.Length * 2 > 8),
         Case("a member of an interface", x => ((IPaid)x).PaidAt!.Value.Date == Midnight, x => x.PaidAt?.Date == Midnight),
@@ -524,7 +528,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
                      (x => (x as Cruise)!.Boards.Second == 59, "c0"), (x => ((Cruise)x).Decks * 2 > 3, "c2 c3"), (x => ((Cruise)x).Decks > 2, "c3"),
                      (x => ((Cruise)x).Decks * 0.1m == 0.3m && ((Cruise)x).Boards > Midnight, "c3"),
                      // A voyage has no decks: it meets neither the test nor its negation, so that no write takes it.
-                     (x => !(((Cruise)x).Decks * 2 > 3), "c0 c1"), (x => !(((Cruise)x).Decks > 2), "c0 c1 c2"), (x => !(((Cruise)x).Boards > Midnight), "c0 c1"), (x => ((Cruise)x).Boards != Midnight, "c0 c2 c3"),
+                     (x => !(((Cruise)x).Decks * 2 > 3), "c0 c1"), (x => ((IDecked)x).Decks + ((Cruise)x).Decks > 3, "c2 c3"), (x => !(((Cruise)x).Decks > 2), "c0 c1 c2"), (x => !(((Cruise)x).Boards > Midnight), "c0 c1"), (x => ((Cruise)x).Boards != Midnight, "c0 c2 c3"),
                      (x => ((Cruise)x).Docks.HasValue ? ((Cruise)x).Docks!.Value.Year == 2026 : ((Cruise)x).Decks == 2, "c1 c2"), (x => ((Cruise)x).Docks!.Value.AddDays(1) > Midnight.AddYears(1), "c3"),
                      (x => ((Span)x.Period!).From > Midnight, ""), (x => ((Cruise)x).Note > Midnight, "c1 c2 c3"), (x => ((Cruise)x).Note.Year == 2026, "c0 c1 c2 c3"),
                  })
@@ -542,7 +546,8 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
                  {
                      (x => x.Rank * 2 > 3, "'Rank' is a field"), (x => !(x.Rank * 2 > 3), "'Rank' is a field"), (x => x.Photo!.Length > 100, "does not hold as an array"),
                      (x => x.Seats!.Count > 1, "does not hold as an array"), (x => !(x.Seats!.Count * 2 > 3), "does not hold as an array"), (x => x.Notes!.Count * 2 > 3, "call Count()"),
-                     (x => x.Seats!.Keys.Count > 1, "call Count()"), (x => x.Note!.Length > ((Cruise)x).Note.Year, "Test each apart"),
+                     (x => x.Seats!.Keys.Count > 1, "call Count()"), (x => x.Seats!.ToList().Count > 1, "call Count()"), (x => x.Photo!.ToList().Count > 1, "call Count()"),
+                     (x => new int[0].Contains((x.Flags ?? x.Crew!.ToList()).Count), "call Count()"), (x => x.Note!.Length > ((Cruise)x).Note.Year, "Test each apart"),
                  })
         {
             Assert.That(() => Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition)),

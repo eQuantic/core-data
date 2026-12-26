@@ -215,7 +215,8 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
             var read = own is null || (own.DeclaringType != node.Member.DeclaringType && own.DeclaringType!.IsAssignableFrom(node.Member.DeclaringType)) ? node.Member : own;
             if (!_read.TryAdd(key, read))
             {
-                if (_read[key].DeclaringType != read.DeclaringType)
+                // The same one, where an interface names it.
+                if (_read[key].DeclaringType != read.DeclaringType && _read[key].DeclaringType!.IsClass && read.DeclaringType!.IsClass)
                 {
                     throw new NotSupportedException($"A test on Cosmos DB reads one member named '{key.Path}', and '{node}' is another of that name. Test each apart.");
                 }
@@ -292,8 +293,9 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
             forms is not null && CosmosStoredForms.Walked(list.Type) is { } element && Uncast(list) switch
             {
                 MemberExpression { Member: var member } => !ValueInterpreter.IsCollection(member.DeclaringType) && forms.IsList(member),
-                // One of a list of lists.
-                var other => forms.IsList(other.Type),
+                // One of a list of lists; what is made of a member says nothing of how a document holds it.
+                ParameterExpression or IndexExpression or BinaryExpression { NodeType: ExpressionType.ArrayIndex } or MethodCallExpression { Method.Name: "get_Item" } => forms.IsList(Uncast(list).Type),
+                _ => false,
             }
                 ? Expression.Call(typeof(Enumerable), nameof(Enumerable.Count), [element], Visit(list))
                 : throw Refused(node, "the SDK reads it as a member of the list, which a document does not hold; call Count()");

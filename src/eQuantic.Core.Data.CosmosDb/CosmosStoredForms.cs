@@ -135,9 +135,10 @@ internal sealed class CosmosStoredForms
             // A serializer of the application's types alone is not asked with a sample of ours, and a list may refuse to be empty.
         }
 
-        // Of .NET's own it is known; of the application's, nothing says.
-        return !asked.IsArray && !ValueInterpreter.IsCollection(asked) ? ' '
-            : Walked(asked) is { IsGenericType: true } pair && pair.GetGenericTypeDefinition() == typeof(KeyValuePair<,>) ? '{' : '[';
+        // Pairs are an object, and of .NET's own lists it is known; of the application's, nothing says.
+        return Walked(asked) is { IsGenericType: true } pair && pair.GetGenericTypeDefinition() == typeof(KeyValuePair<,>) ? '{'
+            : asked.IsArray || ValueInterpreter.IsCollection(asked) ? '['
+            : ' ';
     });
 
     /// <summary>An empty one of a type that can be walked; <c>null</c> where nothing says how to make it.</summary>
