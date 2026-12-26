@@ -97,9 +97,10 @@ public sealed class MongoMigrationFailoverTests
     private static async Task<int?> AttemptAsync(MongoTestDatabase db)
     {
         using var scope = db.NewScope();
+        using var limit = new CancellationTokenSource(4 * Patience);
         try
         {
-            return await scope.ServiceProvider.GetRequiredService<IMigrationRunner>().RunAsync();
+            return await scope.ServiceProvider.GetRequiredService<IMigrationRunner>().RunAsync(limit.Token);
         }
         catch (MongoException exception)
         {
@@ -155,9 +156,10 @@ public sealed class MongoMigrationFailoverTests
         var database = await NewVouchersAsync();
         await _lagging.LagAsync();
         var history = new MongoMigrationHistory(database);
+        using var limit = new CancellationTokenSource(Patience);
 
-        Assert.That(() => history.EnsureCreatedAsync(), Throws.InstanceOf<MongoServerException>().And.Matches<MongoServerException>(StoppedWaiting));
-        Assert.That(() => history.RecordAsync(new AppliedMigration("20261226000001_Recorded", "Recorded", DateTime.UtcNow, DateTime.UtcNow)),
+        Assert.That(() => history.EnsureCreatedAsync(limit.Token), Throws.InstanceOf<MongoServerException>().And.Matches<MongoServerException>(StoppedWaiting));
+        Assert.That(() => history.RecordAsync(new AppliedMigration("20261226000001_Recorded", "Recorded", DateTime.UtcNow, DateTime.UtcNow), limit.Token),
             Throws.InstanceOf<MongoServerException>().And.Matches<MongoServerException>(StoppedWaiting));
     }
 
@@ -192,7 +194,7 @@ public sealed class MongoMigrationFailoverTests
             })
             .For<Voucher>(voucher => voucher.RenameCollection("vouchers", "slips")), limit.Token);
 
-        Assert.That(() => run.WaitAsync(TimeSpan.FromSeconds(30)), Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(() => run.WaitAsync(Patience), Throws.InstanceOf<OperationCanceledException>());
     }
 
     [Test]
@@ -219,11 +221,13 @@ public sealed class MongoMigrationFailoverTests
         return database;
     }
 
-    private static Task ApplyAsync(IMongoDatabase database, Action<IMigrationBuilder> steps, CancellationToken cancellationToken = default)
+    private static async Task ApplyAsync(IMongoDatabase database, Action<IMigrationBuilder> steps, CancellationToken cancellationToken = default)
     {
         var builder = new MigrationBuilder();
         steps(builder);
-        return new MongoMigrationExecutor(database).ApplyAsync(builder.Operations, cancellationToken);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(Patience);
+        await new MongoMigrationExecutor(database).ApplyAsync(builder.Operations, limit.Token);
     }
 
     /// <summary>Whether the server made the write and stopped waiting for a majority after the client's <c>wtimeout</c>.</summary>
@@ -235,4 +239,7 @@ public sealed class MongoMigrationFailoverTests
     };
 
     private const int WriteConcernFailed = 64;
+
+    /// <summary>How long a run may take before its test gives it up: one that waits for a majority with no limit never ends.</summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 }
