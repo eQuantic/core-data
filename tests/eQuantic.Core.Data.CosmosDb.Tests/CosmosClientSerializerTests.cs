@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using eQuantic.Core.Data.CosmosDb.Extensions;
 using eQuantic.Core.Data.CosmosDb.Repository;
@@ -35,6 +36,14 @@ public sealed class Signal : IEntity<string>
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public DayOfWeek? Until { get; set; }
 
+    /// <summary>As a text, and not the one of <see cref="Day" />.</summary>
+    [JsonConverter(typeof(InitialsConverter))]
+    public DayOfWeek Short { get; set; }
+
+    public DateTime NotedAt { get; set; }
+
+    public DateTime? KeptAt { get; set; }
+
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
@@ -46,6 +55,29 @@ public enum Urgency
 {
     Low,
     High,
+}
+
+/// <summary>The three first letters of a day.</summary>
+public sealed class InitialsConverter : JsonConverter<DayOfWeek>
+{
+    public override DayOfWeek Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        var initials = reader.GetString()!;
+        return Enum.GetValues<DayOfWeek>().Single(day => day.ToString().StartsWith(initials, StringComparison.Ordinal));
+    }
+
+    public override void Write(Utf8JsonWriter writer, DayOfWeek value, JsonSerializerOptions options) => writer.WriteStringValue(value.ToString()[..3]);
+}
+
+/// <summary>Every date in UTC, one that says no zone being of an office that is not where the machine is.</summary>
+public sealed class OfficeDateConverter : JsonConverter<DateTime>
+{
+    private static readonly TimeZoneInfo Office = TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata");
+
+    public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.GetDateTime();
+
+    public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) => writer.WriteStringValue(
+        value.Kind == DateTimeKind.Utc ? value : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(value, DateTimeKind.Unspecified), Office));
 }
 
 /// <summary>A filter that computes over documents another serializer writes than the provider's own over the suite's model.</summary>
@@ -84,6 +116,9 @@ public sealed class CosmosClientSerializerTests
             SeenAt = index % 3 == 0 ? null : Noon.AddHours(index % 4 - 1),
             Urgency = (Urgency)(index % 2),
             Day = (DayOfWeek)(index % 4),
+            Short = (DayOfWeek)(index % 3),
+            NotedAt = Noon.UtcDateTime.AddHours(index - 8),
+            KeptAt = index % 3 == 0 ? null : Noon.UtcDateTime.AddHours(index % 3 == 1 ? 0 : -5.5).AddMinutes(index / 3 * 30),
             Until = index % 3 == 0 ? null : (DayOfWeek)(index % 5),
             Raised = (index % 3) switch { 0 => null, 1 => Urgency.Low, _ => Urgency.High },
         }).ToList();
@@ -123,15 +158,39 @@ public sealed class CosmosClientSerializerTests
             (x => (x.Until ?? x.Day) == x.Day, x => (x.Until ?? x.Day) == x.Day),
             (x => (x.Weight > 1 ? x.SentAt == Noon : x.Weight * 2 == 2), x => x.Weight > 1 ? x.SentAt == Noon : x.Weight * 2 == 2));
 
-        foreach (var (filter, member) in new (Expression<Func<Signal, bool>>, string)[]
+        foreach (var (filter, named) in new (Expression<Func<Signal, bool>>, string)[]
                  {
                      (x => x.SentAt.AddDays(1) > Noon, nameof(Signal.SentAt)), (x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday, nameof(Signal.Until)),
                      (x => (x.Weight > 1 ? x.Day : DayOfWeek.Monday) == DayOfWeek.Monday, nameof(Signal.Day)), (x => (x.Until ?? x.Day) > x.Day, nameof(Signal.Until)),
+                     (x => x.Day == x.Short, nameof(Signal.Day)), (x => x.Day != x.Short, nameof(Signal.Day)), (x => (x.Until ?? x.Short) == x.Day, "a choice between"),
                  })
         {
             var refusal = Assert.CatchAsync<NotSupportedException>(() => signals.GetFilteredAsync(filter, new QueryOptions<Signal>().Where(x => x.Category == partition)), filter.ToString());
-            Assert.That(refusal!.Message, Does.Contain($"'{member}'"), filter.ToString());
+            Assert.That(refusal!.Message, Does.Contain(named).And.Contain("Cosmos DB has no exact expression"), filter.ToString());
         }
+    }
+
+    /// <summary>A date of the application's is what the serializer would write of it, whether a filter computes from the member or not.</summary>
+    [Test]
+    public async Task A_date_is_the_one_a_serializer_that_moves_it_writes([Values] DateTimeKind kind)
+    {
+        var (signals, partition, rows, scope) = await ReadingAsync((options, model) =>
+        {
+            var json = CosmosEntitySerializer.BuildOptions(model);
+            json.Converters.Add(new OfficeDateConverter());
+            options.Serializer = new CosmosEntitySerializer(json);
+        }, _ => { });
+        await using var _ = scope;
+        var value = DateTime.SpecifyKind(Noon.UtcDateTime, kind);
+        var written = kind == DateTimeKind.Utc ? value : Noon.UtcDateTime.AddHours(-5.5);
+        DateTime[] some = [value, value.AddMinutes(30)];
+        DateTime[] same = [written, written.AddMinutes(30)];
+
+        await AnswersAsync(signals, partition, rows,
+            (x => x.NotedAt >= value, x => x.NotedAt >= written), (x => x.KeptAt == value.AddMinutes(30), x => x.KeptAt == written.AddMinutes(30)), (x => some.Contains(x.KeptAt!.Value), x => x.KeptAt is { } kept && same.Contains(kept)),
+            (x => x.NotedAt.AddHours(1) >= value, x => x.NotedAt.AddHours(1) >= written), (x => x.NotedAt.AddHours(x.Weight) >= value, x => x.NotedAt.AddHours(x.Weight) >= written),
+            (x => (x.KeptAt ?? x.NotedAt) < value, x => (x.KeptAt ?? x.NotedAt) < written), (x => (x.KeptAt ?? value) >= x.NotedAt, x => (x.KeptAt ?? written) >= x.NotedAt),
+            (x => x.NotedAt.Date == value.Date, x => x.NotedAt.Date == Noon.UtcDateTime.Date));
     }
 
     /// <summary>A client the application made without a serializer writes with the SDK's own, which is asked what it writes.</summary>

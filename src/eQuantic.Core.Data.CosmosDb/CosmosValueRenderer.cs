@@ -41,8 +41,15 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     /// <param name="Nullable">Whether it may answer null, or undefined.</param>
     /// <param name="Simple">Whether it is short and computes nothing, and so may be written more than once.</param>
     /// <param name="Form">What it answers, as a document holds it.</param>
-    private readonly record struct Term(string Sql, bool Nullable = false, bool Simple = false, CosmosStoredForm Form = CosmosStoredForm.Value)
+    /// <param name="Converter">The converter the member alone is given, where it is one of <see cref="CosmosStoredForm.OfTheMember" />.</param>
+    private readonly record struct Term(string Sql, bool Nullable = false, bool Simple = false, CosmosStoredForm Form = CosmosStoredForm.Value, string? Converter = null)
     {
+        /// <summary>Whether a document holds the two alike.</summary>
+        public bool IsAs(Term other) => Form == other.Form && Converter == other.Converter;
+
+        /// <summary>Another text for a value held as this one is.</summary>
+        public Term As(string sql, bool nullable, bool simple = false) => this with { Sql = sql, Nullable = nullable, Simple = simple };
+
         /// <summary>Whether it is a text or a number to compute with, or a date.</summary>
         public bool Computes => Form is CosmosStoredForm.Value or CosmosStoredForm.Date or CosmosStoredForm.UtcDate;
     }
@@ -126,11 +133,15 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             : DateRanges.Over(values, keepsOffsets: true, (_, date) => date);
 
     /// <summary>
-    ///     What a date of the application's is beside a member: the moment it is where the member is kept in UTC, and its clock
-    ///     beside any other, which is compared by the clock its text starts with.
+    ///     What a date of the application's is beside a member: the moment it is where the member is kept in UTC, and beside any
+    ///     other, which is compared by the clock its text starts with, the clock the serializer would write of it.
     /// </summary>
-    private Func<DateTime, DateTime>? Beside(QueryValue source) => source is ConstantValue ? null
-        : Kept(source)?.Term.Form == CosmosStoredForm.UtcDate ? OwnDates.Moment : OwnDates.Clock;
+    private Func<DateTime, DateTime>? Beside(QueryValue source) => source is ConstantValue ? null : Kept(source)?.Term.Form switch
+    {
+        CosmosStoredForm.UtcDate => OwnDates.Moment,
+        CosmosStoredForm.Date => forms.Clock,
+        _ => OwnDates.Clock,
+    };
 
     private Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
         values.SelectMany(OwnDates.Sources).Any(source => Beside(source) == OwnDates.Moment) ? OwnDates.Moment : OwnDates.Clock;
@@ -225,7 +236,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         var stored = Kept(values.Left) ?? Kept(values.Right);
         var moments = IsMoment(values.Left.Type) || IsMoment(values.Right.Type);
         var (left, right) = (Comparable(values.Left, stored, moments), Comparable(values.Right, stored, moments));
-        if (left.Form != right.Form || (EnumOrder.IsOrdered(values.Operator) && left.Form is CosmosStoredForm.Label or CosmosStoredForm.Other or CosmosStoredForm.OfTheMember))
+        if (!left.IsAs(right) || (EnumOrder.IsOrdered(values.Operator) && left.Form is CosmosStoredForm.Label or CosmosStoredForm.Other or CosmosStoredForm.OfTheMember))
         {
             throw Unsupported($"'{stored?.Property.Name}' here, which a document does not hold as the value it reads as");
         }
@@ -292,10 +303,10 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     ///     clock, its fraction without trailing zeros, and then <c>Z</c>, an offset, or nothing. Texts sort as their clocks do,
     ///     but for one: <c>Z</c> sorts after a fraction, so <c>10:00:00Z</c> follows <c>10:00:00.5Z</c>.
     /// </summary>
-    private static string Bounded(Stored date, ComparisonOperator op, object value, bool definite, bool holdsForNull)
+    private string Bounded(Stored date, ComparisonOperator op, object value, bool definite, bool holdsForNull)
     {
         var (member, utc) = (date.Term.Sql, date.Term.Form == CosmosStoredForm.UtcDate);
-        var moment = utc ? DateStorageRules.ToUtc(value, precision: -1)!.Value : (DateTime)value;
+        var moment = utc ? DateStorageRules.ToUtc(value, precision: -1)!.Value : forms.Clock((DateTime)value);
         if (holdsForNull && date.Term.Nullable)
         {
             return $"(NOT {Bounded(date, Reversed(op), value, definite: true, holdsForNull: false)})";
@@ -385,7 +396,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return Default(Value(defaulted.Value, stored), Value(defaulted.Other, stored), defaulted.Type);
             case ConditionalValue conditional:
                 var (whenTrue, otherwise) = (Value(conditional.WhenTrue, stored), Value(conditional.Otherwise, stored));
-                return new Term($"({Test(conditional.Test, definite: false)} ? {whenTrue.Sql} : {otherwise.Sql})", whenTrue.Nullable || otherwise.Nullable, Form: Either(whenTrue, otherwise));
+                return Either(whenTrue, otherwise).As($"({Test(conditional.Test, definite: false)} ? {whenTrue.Sql} : {otherwise.Sql})", whenTrue.Nullable || otherwise.Nullable);
             case ArithmeticValue arithmetic:
                 return Arithmetic(arithmetic);
             case FunctionValue function:
@@ -410,25 +421,25 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             : unwrapped == typeof(bool) ? "IS_BOOL({0})"
             : unwrapped.IsEnum || ValueInterpreter.IsNumber(unwrapped) ? "IS_NUMBER({0})"
             : "IS_STRING({0})";
-        return new Term(Bind(value, sql => $"({string.Format(CultureInfo.InvariantCulture, there, sql)} ? {sql} : {other.Sql})"), other.Nullable, Form: Either(value, other));
+        return Either(value, other).As(Bind(value, sql => $"({string.Format(CultureInfo.InvariantCulture, there, sql)} ? {sql} : {other.Sql})"), other.Nullable);
     }
 
-    /// <summary>What either of two values is, as a document holds it.</summary>
-    private static CosmosStoredForm Either(Term one, Term other)
+    /// <summary>The one of two values that says how a document holds either.</summary>
+    private static Term Either(Term one, Term other)
     {
-        if (one.Form == other.Form || other.Sql == "null")
+        if (one.IsAs(other) || other.Sql == "null")
         {
-            return one.Form;
+            return one;
         }
 
         if (one.Sql == "null")
         {
-            return other.Form;
+            return other;
         }
 
         // Beside a date, a value is a clock: a date without what follows it.
         return one.Computes && other.Computes
-            ? one.Form == CosmosStoredForm.Date || other.Form == CosmosStoredForm.Date ? CosmosStoredForm.Date : CosmosStoredForm.UtcDate
+            ? one.Form == CosmosStoredForm.Date || (other.Form != CosmosStoredForm.Date && one.Form == CosmosStoredForm.UtcDate) ? one : other
             : throw Unsupported("a choice between a value and one a document does not hold as the value it reads as");
     }
 
@@ -782,7 +793,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             step = access.Expression is UnaryExpression { NodeType: ExpressionType.Convert, Operand: var unwrapped } ? unwrapped : access.Expression;
         }
 
-        return new Stored(new Term(CosmosMarker.Member(index), nullable, Simple: true, forms.Of(property)), property);
+        return new Stored(new Term(CosmosMarker.Member(index), nullable, Simple: true, forms.Of(property), forms.ConverterOf(property)), property);
     }
 
     /// <summary>A member by its path, read through a nullable as the SDK names it.</summary>
@@ -800,7 +811,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         switch (value)
         {
             case null:
-                return new Term("null", Nullable: true, Simple: true, stored is { Term.Computes: false } absent ? absent.Term.Form : CosmosStoredForm.Value);
+                return (stored is { Term.Computes: false } absent ? absent.Term : default).As("null", nullable: true, simple: true);
             case var _ when stored is { Term.Form: CosmosStoredForm.OfTheMember } own:
                 throw Unsupported($"'{own.Property.Name}' beside a value here: a converter of its own writes it. Give the converter to its type");
             case var _ when stored is { Term.Computes: false } member:

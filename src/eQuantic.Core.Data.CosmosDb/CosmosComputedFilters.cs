@@ -64,6 +64,20 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         return node.Update(Visit(node.Object), arguments);
     }
 
+    /// <summary>What a projection reads of a document, a test inside it may read too.</summary>
+    protected override Expression VisitLambda<T>(Expression<T> node)
+    {
+        _enclosing.AddRange(node.Parameters);
+        try
+        {
+            return base.VisitLambda(node);
+        }
+        finally
+        {
+            _enclosing.RemoveRange(_enclosing.Count - node.Parameters.Count, node.Parameters.Count);
+        }
+    }
+
     private LambdaExpression Predicate(LambdaExpression predicate)
     {
         _enclosing.Add(predicate.Parameters[0]);
@@ -96,16 +110,19 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
 
     private Expression? Computed(Expression test, bool definite)
     {
-        var row = _enclosing[^1];
-        if (_forms is null || !test.ReadsParameter(row))
+        // The innermost document a test reads is the one it is a test of: x.Stops.Any(stop => stop.Quantity > 2 && x.LeftAt.Year == 2026).
+        var depth = _enclosing.FindLastIndex(parameter => test.ReadsParameter(parameter));
+        if (_forms is null || depth < 0)
         {
             return null;
         }
 
+        var row = _enclosing[depth];
+
         QueryFilter filter;
         try
         {
-            filter = FilterInterpreter.Interpret(test, new ValueScope(row, _enclosing.Take(_enclosing.Count - 1).Select((outer, index) => (outer, index)).ToDictionary(pair => pair.outer, pair => pair.index)));
+            filter = FilterInterpreter.Interpret(test, new ValueScope(row, _enclosing.Take(depth).Select((outer, index) => (outer, index)).ToDictionary(pair => pair.outer, pair => pair.index)));
         }
         catch (NotSupportedException)
         {

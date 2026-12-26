@@ -270,6 +270,8 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Case("any embedded date after the document's", x => x.Stops.Any(stop => stop.At > x.LeftAt)),
         Case("any embedded date equal to the document's", x => x.Stops.Any(stop => stop.At == x.LeftAt)),
         Case("no embedded date until one of the document's that may be null", x => !x.Stops.Any(stop => stop.At <= x.ArrivedAt)),
+        Case("an embedded clause beside a year of the document's", x => x.Stops.Any(stop => stop.Quantity > 2 && x.LeftAt.Year == 2026)),
+        Case("an embedded clause beside a date of the document's", x => x.Stops.Any(stop => stop.Quantity > 1 && x.LeftAt < Midnight.AddMilliseconds(500))),
         Case("an embedded value computed", x => x.Last!.Price * 2 > x.Last.Quantity, x => x.Last is { } last && last.Price * 2 > last.Quantity),
         Case("an embedded text computed", x => x.Last!.Port!.Trim() == "faro", x => x.Last?.Port?.Trim() == "faro"),
         Case("an embedded date's year", x => x.Last!.At.Year == 2026, x => x.Last?.At.Year == 2026),
@@ -357,6 +359,19 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
             var refusal = Assert.CatchAsync<NotSupportedException>(() => Voyages.GetFilteredAsync(filter, options), filter.ToString());
             Assert.That(refusal!.Message, Does.Contain($"'{member}'").And.Contain("Cosmos DB has no exact expression"), filter.ToString());
         }
+    }
+
+    [Test]
+    public async Task A_projection_counts_the_embedded_ones_a_test_beside_the_document_finds()
+    {
+        var (partition, rows) = await ReadingAsync();
+
+        var found = (await Voyages.GetMappedAsync(x => new { x.Id, Dear = x.Stops.Count(stop => stop.Price * stop.Quantity > x.Total), Leaves = x.Stops.Any(stop => stop.At == x.LeftAt) },
+            new QueryOptions<Voyage>().Where(x => x.Category == partition))).ToList();
+
+        Assert.That(found.OrderBy(row => row.Id), Is.EqualTo(rows.OrderBy(row => row.Id)
+            .Select(x => new { x.Id, Dear = x.Stops.Count(stop => stop.Price * stop.Quantity > x.Total), Leaves = x.Stops.Any(stop => stop.At == x.LeftAt) })));
+        Assert.That(found.Any(row => row.Dear > 0) && found.Any(row => row.Leaves));
     }
 
     [Test]

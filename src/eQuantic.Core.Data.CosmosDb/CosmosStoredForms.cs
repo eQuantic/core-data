@@ -48,6 +48,7 @@ internal sealed class CosmosStoredForms
     private readonly CosmosSerializer _serializer;
     private readonly ConcurrentDictionary<Type, CosmosStoredForm> _types = new();
     private readonly ConcurrentDictionary<PropertyInfo, CosmosStoredForm> _members = new();
+    private readonly ConcurrentDictionary<PropertyInfo, string?> _converters = new();
 
     private CosmosStoredForms(CosmosSerializer serializer) => _serializer = serializer;
 
@@ -57,8 +58,31 @@ internal sealed class CosmosStoredForms
     /// <summary>What a document holds for a member.</summary>
     public CosmosStoredForm Of(PropertyInfo member) => _members.GetOrAdd(member, property =>
         _serializer is CosmosEntitySerializer && DateStorageRules.For(property) is not null && DateStorageRules.IsDate(property.PropertyType) ? CosmosStoredForm.UtcDate
-        : property.GetCustomAttributes(inherit: true).Any(attribute => attribute.GetType().Name is "JsonConverterAttribute" or "JsonNumberHandlingAttribute") ? CosmosStoredForm.OfTheMember
+        : ConverterOf(property) is not null ? CosmosStoredForm.OfTheMember
         : Of(Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType));
+
+    /// <summary>The converter a member alone is given, with what it is given; <c>null</c> for a member written as its type is.</summary>
+    public string? ConverterOf(PropertyInfo member) => _converters.GetOrAdd(member, static property => string.Concat(property.GetCustomAttributesData()
+        .Where(attribute => attribute.AttributeType.Name is "JsonConverterAttribute" or "JsonNumberHandlingAttribute").Select(attribute => attribute.ToString())) is { Length: > 0 } converter
+        ? converter
+        : null);
+
+    /// <summary>The clock a document holds for a date of the application's, which a serializer that keeps every date in UTC moves.</summary>
+    public DateTime Clock(DateTime date)
+    {
+        // The form of a date is found with one in UTC, which is therefore written as it is.
+        if (date.Kind == DateTimeKind.Utc)
+        {
+            return date;
+        }
+
+        var fraction = date.Ticks % TimeSpan.TicksPerSecond;
+        using var written = JsonDocument.Parse(Json(date.AddTicks(-fraction)));
+        return written.RootElement.ValueKind == JsonValueKind.String && written.RootElement.GetString() is { Length: >= 19 } text
+               && DateTime.TryParseExact(text.AsSpan(0, 19), "yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var clock)
+            ? clock.AddTicks(fraction)
+            : OwnDates.Clock(date);
+    }
 
     /// <summary>A value as the serializer writes it, which a comparison with a member names.</summary>
     public string Json(object value) => (string)Written.MakeGenericMethod(value.GetType()).Invoke(this, [value])!;

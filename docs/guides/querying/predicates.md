@@ -82,6 +82,10 @@ x => x.Legs.Any(leg => leg.Distance > x.Quantity)   // a related row beside the 
 is false for a null `Discount`, and its negation true. Where C# would throw over a null (`x.Name.Length`,
 `x.ShippedAt.Value.Year`), the value is null too. Text added to a null is the text.
 
+**A division by zero** is not what C# makes of it, for a `double` neither: it fails the query on PostgreSQL, SQL Server and
+MongoDB, and is a null on MySQL, MariaDB and Cosmos DB. Where a divisor may be zero, choose before dividing, which every store
+does in that order: `x.Volume != 0 ? x.Weight / x.Volume > 5 : false`.
+
 **The same answer on every store.** A database's own function often means something else, so each is written for C#'s
 meaning: a half rounds to the even neighbour, `Trim()` takes off every white space C# knows and not spaces alone, a
 trailing space counts in `Length`, a day added is 24 hours across a change to summer time. The parts of a date are read
