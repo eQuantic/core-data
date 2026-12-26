@@ -220,6 +220,47 @@ a compare-and-set of the same row, so a sequence could hand a number out twice a
 held in two places at once. Choose it only when every writer of a row reaches the keyspace through one
 data center (or the cluster has one).
 
+## Migrations
+
+**A migration waits longer than a query.** A loaded cluster can take longer over a schema change than
+the 12 seconds the driver waits for an answer, and a client that stops waiting stops nothing: the
+cluster goes on and makes the change. So each statement of a migration has a timeout of its own, **2
+minutes**, whatever read timeout the session was built with. Register the options to change it:
+
+```csharp
+services.AddSingleton(new CassandraMigrationOptions { StatementTimeout = TimeSpan.FromMinutes(5) });
+```
+
+It covers the steps, the history and the other schema changes the provider makes: the keyspace
+`AddCassandraSession` creates, and the tables of the named locks and the sequences. In a `Run` step, execute
+the statement on the context. One executed on its `Session` waits only as long as the session does for a
+query:
+
+```csharp
+.Run((context, ct) => context.AsCassandra().ExecuteAsync("DROP INDEX IF EXISTS orders_note_search"));
+```
+
+**Each statement is sent once.** By default the driver sends a statement whose answer was lost to the next
+node, while the first may still be at work on it, and two nodes that create the same table give it two
+ids, of which the cluster keeps one. A migration's statement is not sent again, and the run fails without
+recording the migration:
+
+- with `OperationTimedOutException` when its timeout runs out;
+- with `SocketException` when the connection closes first. A node that answers nothing at all, not even
+  the driver's heartbeat, is given up this way, before the 2 minutes are over.
+
+A failure that a node answers is retried as the session's retry policy says.
+
+**Then run it again.** A step whose change the cluster made after all is found made:
+
+- `EnsureCollection`, `Index` and `DropCollection` say `IF NOT EXISTS` or `IF EXISTS`.
+- `AddField`, `DropField` and `RenameField` are an `ALTER TABLE`, which the cluster refuses when the
+  change is already there. The provider then reads the table's columns, and the step passes when they are
+  as it would leave them: the column there with the type the model declares, the column gone, or the old
+  name gone and the new one there. Any other refusal stands.
+- `Update` sets the same values again.
+- A `Run` step runs whole again: write it so that it can.
+
 ## Named locks
 
 A named lock is a **lease**: a row in the `equantic_locks` table (created on first use), taken with
@@ -235,4 +276,5 @@ seconds — see [Named locks](../writing/locks.md).
 services.AddCassandraSession(keyspace, contactPoints, port);
 services.AddCassandraRepositories(model => { /* entities */ });
 services.AddCassandraMigrations(assemblies);
+services.AddSingleton(new CassandraMigrationOptions { StatementTimeout = TimeSpan.FromMinutes(5) });   // optional
 ```

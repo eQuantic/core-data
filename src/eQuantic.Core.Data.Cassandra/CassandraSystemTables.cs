@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using eQuantic.Core.Data.Cassandra.Migration;
 using global::Cassandra;
 
 namespace eQuantic.Core.Data.Cassandra;
@@ -16,11 +17,12 @@ internal static class CassandraSystemTables
     /// <param name="session">The session, bound to the keyspace.</param>
     /// <param name="table">The table's name.</param>
     /// <param name="columns">Its column definitions, primary key included (<c>name text PRIMARY KEY, value bigint</c>).</param>
-    public static async Task EnsureAsync(ISession session, string table, string columns)
+    /// <param name="options">How a schema change runs, or <c>null</c> for the defaults.</param>
+    public static async Task EnsureAsync(ISession session, string table, string columns, CassandraMigrationOptions? options)
     {
         var tables = Ensured.GetOrCreateValue(session);
-        var ensure = tables.GetOrAdd(table, _ => new Lazy<Task>(() => session.ExecuteAsync(new SimpleStatement(
-            $"CREATE TABLE IF NOT EXISTS {table} ({columns})"))));
+        var ensure = tables.GetOrAdd(table, _ => new Lazy<Task>(() => CassandraMigrationStatements.ExecuteAsync(session, options,
+            $"CREATE TABLE IF NOT EXISTS {table} ({columns})")));
         try
         {
             await ensure.Value.ConfigureAwait(false);

@@ -16,9 +16,9 @@ public sealed class CassandraMigrationTests : CassandraIntegrationTest
     {
         using var db = NewDatabase(typeof(SchemaSetupMigration).Assembly);
 
-        // The setup migration, and the two probes, which declare nothing unless a test arms them.
+        // The setup migration, and the three probes, which declare nothing unless a test arms them.
         var applied = await db.Resolve<IMigrationRunner>().RunAsync();
-        Assert.That(applied, Is.EqualTo(3));
+        Assert.That(applied, Is.EqualTo(4));
 
         var tables = await TableNames(db);
         Assert.That(tables, Does.Contain("accounts"));
@@ -26,7 +26,7 @@ public sealed class CassandraMigrationTests : CassandraIntegrationTest
 
         var recorded = (await db.Session.ExecuteAsync(new SimpleStatement("SELECT id, title FROM schema_migrations")))
             .Select(row => row.GetValue<string>("title")).ToList();
-        Assert.That(recorded, Is.EquivalentTo(new[] { "Cassandra schema setup", "Baseline that changes data", "Race" }));
+        Assert.That(recorded, Is.EquivalentTo(new[] { "Cassandra schema setup", "Baseline that changes data", "Race", "Late answers" }));
     }
 
     [Test]
@@ -44,7 +44,7 @@ public sealed class CassandraMigrationTests : CassandraIntegrationTest
         using var db = NewDatabase(typeof(SchemaSetupMigration).Assembly);
         var runner = db.Resolve<IMigrationRunner>();
 
-        Assert.That(await runner.RunAsync(), Is.EqualTo(3), "the setup migration, and the two empty probes");
+        Assert.That(await runner.RunAsync(), Is.EqualTo(4), "the setup migration, and the three empty probes");
         Assert.That(await runner.RunAsync(), Is.EqualTo(0), "already recorded — nothing to re-apply");
     }
 
