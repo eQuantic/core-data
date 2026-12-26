@@ -308,6 +308,29 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Assert.That(rows.Any(computed.InMemory) && !rows.All(computed.InMemory), "a filter that every row meets, or none, proves nothing");
     }
 
+    /// <summary>A member declared with <c>[DateStorage]</c> is a moment, and so is what is compared with it, on whichever side it is written.</summary>
+    [Test]
+    public async Task A_value_beside_a_date_kept_in_UTC_is_one_moment_wherever_it_is_written([Values] DateTimeKind kind)
+    {
+        var (partition, rows) = await ReadingAsync();
+        var value = DateTime.SpecifyKind(Midnight, kind);
+        var moment = kind == DateTimeKind.Local ? value.ToUniversalTime() : Midnight;
+        var last = value.AddDays(1);
+        DateTime[] values = [value];
+        foreach (var (filter, expected) in new (Expression<Func<Voyage, bool>>, Func<Voyage, bool>)[]
+                 {
+                     (x => x.PaidAt >= value, x => x.PaidAt >= moment),
+                     (x => (x.PaidAt ?? value) > x.LeftAt, x => (x.PaidAt ?? moment) > x.LeftAt), (x => x.LeftAt < (x.PaidAt ?? value), x => (x.PaidAt ?? moment) > x.LeftAt),
+                     (x => values.Contains(x.PaidAt ?? value), x => (x.PaidAt ?? moment) == moment),
+                     (x => (x.PaidAt ?? value).AddDays(x.Total - x.Total) >= value, x => (x.PaidAt ?? moment) >= moment),
+                     (x => x.PaidAt!.Value.Date == value, x => x.PaidAt?.Date == Midnight), (x => x.PaidAt!.Value.AddDays(1) >= last, x => x.PaidAt >= moment),
+                 })
+        {
+            var found = await Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition));
+            Assert.That(found.Select(row => row.Id).Order(), Is.EqualTo(rows.Where(expected).Select(row => row.Id).Order()).And.Not.Empty, filter.ToString());
+        }
+    }
+
     /// <summary>A span of time is a text that does not sort as it does (<c>"1.00:00:00"</c> is before <c>"23:00:00"</c>), and neither does an identifier.</summary>
     [Test]
     public async Task What_a_document_does_not_hold_as_it_reads_is_neither_ordered_nor_computed_with()

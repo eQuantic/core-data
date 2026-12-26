@@ -66,8 +66,10 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
     {
         if (!Read.TryGetValue(absent, out var partition))
         {
-            await SeedAsync(Partition, absent);
-            Read[absent] = partition = Partition;
+            // One test may read both.
+            partition = $"{Partition}-{(absent ? "absent" : "null")}";
+            await SeedAsync(partition, absent);
+            Read[absent] = partition;
         }
 
         return partition;
@@ -103,6 +105,20 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
         {
             var found = await Shipments.GetFilteredAsync(filter.Filter, new QueryOptions<Shipment>().Where(x => x.Category == partition));
             Assert.That(ComputedFilterShapes.Difference(filter.Text, found.Select(row => row.Id), rows.Where(filter.InMemory)), Is.Null);
+        }
+    }
+
+    /// <summary>A date is compared by its clock here, whatever its kind, beside the member and beside what is computed from it.</summary>
+    [Test]
+    public async Task A_date_beside_a_computed_one_is_what_it_is_beside_the_member_itself([Values] DateTimeKind kind, [Values] bool absent)
+    {
+        // A plain x.ShippedAt == null leaves out the documents without the member, so it is asked of those that have it.
+        var (partition, whole) = (await ReadingAsync(absent), await ReadingAsync(absent: false));
+        foreach (var (text, computed, plain) in ComputedFilterShapes.BesideAValue(kind))
+        {
+            var expected = (await Shipments.GetFilteredAsync(Within(whole, plain))).ToList();
+            Assert.That(expected, Has.Count.InRange(1, ComputedFilterShapes.Rows().Count - 1), $"{text}: what no row, or every row, passes proves nothing");
+            Assert.That(ComputedFilterShapes.Difference(text, (await Shipments.GetFilteredAsync(Within(partition, computed))).Select(row => row.Id), expected), Is.Null);
         }
     }
 
