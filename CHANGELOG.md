@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.9.0](https://github.com/eQuantic/core-data/compare/v7.8.3...v7.9.0) (2026-12-26)
+
+### Features
+
+* **query:** a filter computes in the store, with the answers C# gives ([#61](https://github.com/eQuantic/core-data/issues/61)) ([e811c76](https://github.com/eQuantic/core-data/commit/e811c76188db6576a07647b605332375d72a4863))
+
 ## [7.8.3](https://github.com/eQuantic/core-data/compare/v7.8.2...v7.8.3) (2026-12-25)
 
 ### Bug Fixes
