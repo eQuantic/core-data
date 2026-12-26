@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace eQuantic.Core.Data.Query;
 
@@ -16,12 +18,16 @@ internal static class DateRanges
     ///     Whether the store keeps a <see cref="DateTimeOffset" /> at the offset it was written with, whose year and day are then
     ///     no range of instants.
     /// </param>
-    public static QueryFilter? Over(ValueFilter filter, bool keepsOffsets) =>
-        filter.Right is ConstantValue right ? Over(filter.Left, filter.Operator, right.Value, keepsOffsets)
-        : filter.Left is ConstantValue left ? Over(filter.Right, Flip(filter.Operator), left.Value, keepsOffsets)
+    /// <param name="beside">
+    ///     What a date of the application's is beside the member of the given path. Where the store compares moments, one of the
+    ///     machine's own zone is its moment in UTC: a span taken off its clock is an hour away across a change to summer time.
+    /// </param>
+    public static QueryFilter? Over(ValueFilter filter, bool keepsOffsets, Func<string, DateTime, DateTime> beside) =>
+        filter.Right is ConstantValue right ? Over(filter.Left, filter.Operator, right.Value, keepsOffsets, beside)
+        : filter.Left is ConstantValue left ? Over(filter.Right, Flip(filter.Operator), left.Value, keepsOffsets, beside)
         : null;
 
-    private static QueryFilter? Over(QueryValue computed, ComparisonOperator op, object? value, bool keepsOffsets)
+    private static QueryFilter? Over(QueryValue computed, ComparisonOperator op, object? value, bool keepsOffsets, Func<string, DateTime, DateTime> beside)
     {
         if (computed is not FunctionValue { Arguments: [var date, ..] } function || (keepsOffsets && Dated(date) == typeof(DateTimeOffset) && function.Function != ValueFunction.AddTicks))
         {
@@ -38,7 +44,7 @@ internal static class DateRanges
             case ValueFunction.AddTicks:
                 return value switch
                 {
-                    DateTime moment => Bound(function, op, moment),
+                    DateTime moment => Bound(function, op, moment, beside),
                     DateTimeOffset moment => Bound(function, op, moment),
                     _ => null,
                 };
@@ -77,24 +83,32 @@ internal static class DateRanges
     }
 
     /// <summary>The bound asked of the member, moved back by what moves the member; <c>null</c> when it is not a member moved by known spans.</summary>
-    private static ComparisonFilter? Bound(QueryValue date, ComparisonOperator op, object bound)
+    private static ComparisonFilter? Bound(QueryValue date, ComparisonOperator op, object bound, Func<string, DateTime, DateTime>? beside = null)
     {
+        var spans = new List<long>();
         while (date is FunctionValue { Function: ValueFunction.AddTicks, Arguments: [var moved, ConstantValue { Value: long ticks }] })
         {
-            try
-            {
-                bound = bound is DateTimeOffset moment ? moment.AddTicks(-ticks) : ((DateTime)bound).AddTicks(-ticks);
-            }
-            catch (ArgumentOutOfRangeException)
-            {
-                // Beyond the dates C# has: the store computes it.
-                return null;
-            }
-
+            spans.Add(ticks);
             date = moved;
         }
 
-        return date is ColumnValue member ? new ComparisonFilter(member.Path, op, bound) : null;
+        if (date is not ColumnValue member)
+        {
+            return null;
+        }
+
+        try
+        {
+            // Each in its own type: a choice between the two is a DateTimeOffset, which a DateTime becomes in the machine's own zone.
+            return new ComparisonFilter(member.Path, op, bound is DateTimeOffset moment
+                ? spans.Aggregate(moment, (each, ticks) => each.AddTicks(-ticks))
+                : (object)spans.Aggregate(beside is null ? (DateTime)bound : beside(member.Path, (DateTime)bound), (each, ticks) => each.AddTicks(-ticks)));
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            // Beyond the dates C# has: the store computes it.
+            return null;
+        }
     }
 
     private static Type Dated(QueryValue date) => Nullable.GetUnderlyingType(date.Type) ?? date.Type;

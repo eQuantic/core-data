@@ -159,6 +159,12 @@ public abstract class SqlDialect
     /// </summary>
     internal virtual bool KeepsOffsets => false;
 
+    /// <summary>
+    ///     Whether a <see cref="DateTime" /> of the machine's own zone is compared with a column as the moment it is (PostgreSQL's
+    ///     <c>timestamptz</c>), and not by its clock. A column declared with a date storage compares moments on every engine.
+    /// </summary>
+    internal virtual bool ComparesMoments => false;
+
     /// <summary>A date column as what a value is computed from: the UTC wall time, whatever the session's time zone.</summary>
     /// <param name="sql">The column, as the statement names it.</param>
     /// <param name="column">The column.</param>

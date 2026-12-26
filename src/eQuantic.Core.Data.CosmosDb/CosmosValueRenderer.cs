@@ -113,7 +113,10 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     /// <summary>A date computed from a member and compared with a value, asked of the member itself.</summary>
     private QueryFilter? Ranged(ValueFilter values) =>
-        DateRanges.Over(values, keepsOffsets: Kept(values.Left)?.Term.Form != CosmosStoredForm.UtcDate && Kept(values.Right)?.Term.Form != CosmosStoredForm.UtcDate);
+        (Kept(values.Left) ?? Kept(values.Right))?.Term.Form == CosmosStoredForm.UtcDate
+            // A member declared with a date storage holds moments; any other is compared by the clock its text starts with.
+            ? DateRanges.Over(values, keepsOffsets: false, (_, date) => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date)
+            : DateRanges.Over(values, keepsOffsets: true, (_, date) => date);
 
     private string Among(ValueInFilter among, bool definite)
     {

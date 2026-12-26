@@ -224,6 +224,9 @@ internal sealed class MongoStoredValueSerializationProvider : IBsonSerialization
     }
 }
 
+/// <summary>The serializer of a date declared with <see cref="DateStorageAttribute" />: a BSON date, in UTC.</summary>
+internal interface IMongoDateStorageSerializer : IMongoStoredValueSerializer;
+
 /// <summary>
 ///     Stores a date declared with <see cref="DateStorageAttribute" /> as the BSON date it is (milliseconds, UTC): the
 ///     member's value converted to UTC and rounded to the declared precision before it is written, and read back as
@@ -232,7 +235,7 @@ internal sealed class MongoStoredValueSerializationProvider : IBsonSerialization
 /// </summary>
 /// <typeparam name="TMember">The member's type: <c>DateTime</c>, <c>DateTimeOffset</c> or either nullable.</typeparam>
 internal sealed class MongoDateStorageSerializer<TMember>(DateStorageAttribute declaration) : SerializerBase<TMember>,
-    IMongoStoredValueSerializer
+    IMongoDateStorageSerializer
 {
     public override TMember Deserialize(BsonDeserializationContext context, BsonDeserializationArgs args)
     {

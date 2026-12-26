@@ -40,6 +40,9 @@ jobs:
         # its suite instead of skipping it. Windows runners have no Linux containers, so they skip.
         env:
           EQUANTIC_TESTS_REQUIRE_DATABASES: ${{ runner.os == 'Linux' }}
+          # In UTC a date of the machine's own zone is any other one, and no test tells them apart. New York changes to
+          # summer time too, which an hour lost on the way shows.
+          TZ: America/New_York
         run: dotnet test eQuantic.Core.Data.sln -c Release --no-build --logger "console;verbosity=minimal"
 
   pack:

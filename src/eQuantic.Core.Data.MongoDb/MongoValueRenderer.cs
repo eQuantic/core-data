@@ -30,7 +30,7 @@ internal sealed class MongoValueRenderer(Type document)
 
     private BsonDocument? Ranged(QueryFilter filter) => filter switch
     {
-        ValueFilter values => DateRanges.Over(values, keepsOffsets: false) is { } range ? Range(range) : null,
+        ValueFilter values => DateRanges.Over(values, keepsOffsets: false, Beside) is { } range ? Range(range) : null,
         // Each year of a list is a range of its own.
         ValueInFilter { Values: { Count: > 0 } values } among when values.All(value => value is not null) =>
             values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList() is var ranges
@@ -38,6 +38,21 @@ internal sealed class MongoValueRenderer(Type document)
                 ? new BsonDocument("$or", new BsonArray(ranges))
                 : null,
         _ => null,
+    };
+
+    private DateTime Beside(string member, DateTime date) => Moment(date, Field(member).Serializer);
+
+    /// <summary>
+    ///     A date of the application's as the moment the serializer of a member takes it for. The member's own digits, and whether it
+    ///     keeps days alone, are of what it holds and not of what is compared with a date computed from it.
+    /// </summary>
+    private static DateTime Moment(DateTime date, IBsonSerializer? serializer) => serializer switch
+    {
+        INullableSerializer nullable => Moment(date, nullable.ValueSerializer),
+        DateTimeSerializer { DateOnly: true } => OwnDates.Clock(date),
+        IMongoDateStorageSerializer when date.Kind == DateTimeKind.Unspecified => OwnDates.Clock(date),
+        // The driver takes one of no kind for one of the machine's own zone.
+        _ => date.ToUniversalTime(),
     };
 
     private BsonDocument? Range(QueryFilter range)
@@ -48,7 +63,7 @@ internal sealed class MongoValueRenderer(Type document)
                 var (field, serializer) = Field(bound.Member);
                 // The server keeps milliseconds: a bound between two of them would be another moment.
                 return Ticks(bound.Value) % TimeSpan.TicksPerMillisecond == 0 && Representation(serializer) == BsonType.DateTime
-                    ? new BsonDocument(field, new BsonDocument(Operator(bound.Operator), Serialized(serializer, bound.Value)))
+                    ? new BsonDocument(field, new BsonDocument(Operator(bound.Operator), Constant(bound.Value, null)))
                     : null;
             case NegatedOrderFilter { Reversed: ComparisonFilter reversed }:
                 return Range(reversed) is { } holds
@@ -105,7 +120,7 @@ internal sealed class MongoValueRenderer(Type document)
                 return Compare(Value(Native(values.Left), dates), CanBeNull(values.Left), values.Operator,
                     Value(Native(values.Right), dates), CanBeNull(values.Right), holdsForNull);
             case ValueInFilter among:
-                return Call("$in", Present(Value(among.Value), CanBeNull(among.Value)), new BsonArray(among.Values.Select(value => Constant(value, null))));
+                return Call("$in", Present(Value(among.Value), CanBeNull(among.Value)), new BsonArray(among.Values.Select(value => Constant(value, DateSerializer(among.Value)))));
             case ValueTextFilter text:
                 return Matches(text);
             case EmptyTextFilter { OrWhiteSpace: true } blank:
@@ -399,6 +414,7 @@ internal sealed class MongoValueRenderer(Type document)
     private static BsonType Representation(IBsonSerializer serializer) => serializer switch
     {
         IRepresentationConfigurable configurable => configurable.Representation,
+        IMongoDateStorageSerializer => BsonType.DateTime,
         INullableSerializer nullable => Representation(nullable.ValueSerializer),
         IChildSerializerConfigurable child => Representation(child.ChildSerializer),
         _ => BsonType.Undefined,
@@ -464,8 +480,7 @@ internal sealed class MongoValueRenderer(Type document)
     private static BsonValue Constant(object? value, IBsonSerializer? dates) => value switch
     {
         null => BsonNull.Value,
-        DateTime or DateTimeOffset when dates is not null && Unwrapped(dates.ValueType) == value.GetType() => dates.ToBsonValue(value),
-        DateTime date => new BsonDateTime(date),
+        DateTime date => new BsonDateTime(Moment(date, dates)),
         DateTimeOffset moment => new BsonDateTime(moment.UtcDateTime),
         string text => Literal(text),
         Enum member => BsonValue.Create(Convert.ChangeType(member, Enum.GetUnderlyingType(member.GetType()), System.Globalization.CultureInfo.InvariantCulture)),
