@@ -55,13 +55,33 @@ internal sealed class MongoValueRenderer(Type document)
         DateTimeSerializer { DateOnly: true } => OwnDates.Clock,
         IMongoDateStorageSerializer => OwnDates.Moment,
         DateTimeSerializer => ByTheDriver,
-        // One of the application's own may write the clock of a date for its moment, whatever digits of it that one keeps. A date in
-        // UTC is both.
-        _ => date => date.Kind != DateTimeKind.Utc && Serialized(serializer, date) is BsonDateTime written
-                     && (written.ToUniversalTime() - OwnDates.Clock(date)).Duration() <= TimeSpan.FromMinutes(1)
-            ? OwnDates.Clock(date)
-            : ByTheDriver(date),
+        _ => date => Written(serializer, date),
     };
+
+    /// <summary>
+    ///     A date as a serializer of the application's own takes it: moved from its clock as far as the serializer moves it, with
+    ///     the digits that one leaves out. A date in UTC is the moment it says.
+    /// </summary>
+    private static DateTime Written(IBsonSerializer serializer, DateTime date)
+    {
+        if (date.Kind == DateTimeKind.Utc || date == DateTime.MinValue || date == DateTime.MaxValue
+            || Moved(date) is not { } moved || Moved(date.Date) is not { } midnight)
+        {
+            return ByTheDriver(date);
+        }
+
+        // One that keeps days alone moves a date back to where its day starts, besides.
+        return OwnDates.Clock(date).Add(moved == midnight - date.TimeOfDay ? midnight : Offset(moved));
+
+        TimeSpan? Moved(DateTime from) => Serialized(serializer, from) is BsonDateTime written ? written.ToUniversalTime() - OwnDates.Clock(from) : null;
+
+        // Zones are quarters of an hour apart: what is left of one is the seconds the serializer does not keep.
+        static TimeSpan Offset(TimeSpan moved)
+        {
+            var quarters = TimeSpan.FromMinutes(15 * Math.Round(moved.TotalMinutes / 15));
+            return (moved - quarters).Duration() <= TimeSpan.FromMinutes(1) ? quarters : moved;
+        }
+    }
 
     private BsonDocument? Range(QueryFilter range)
     {
