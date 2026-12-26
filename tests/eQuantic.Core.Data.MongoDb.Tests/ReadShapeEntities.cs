@@ -160,4 +160,7 @@ public sealed class ShapeInvoiceLine
 
     [BsonRepresentation(BsonType.String)]
     public double Written { get; set; }
+
+    [BsonRepresentation(BsonType.Decimal128, AllowTruncation = true)]
+    public double Exact { get; set; }
 }

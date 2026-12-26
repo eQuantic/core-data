@@ -176,7 +176,8 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
         foreach (var (local, utc) in new[] { (moment, moment.AddTicks(TimeSpan.TicksPerHour)), (moment.AddTicks(TimeSpan.TicksPerHour), moment) })
         {
             var (own, other) = (DateTime.SpecifyKind(local, DateTimeKind.Utc).ToLocalTime(), DateTime.SpecifyKind(utc, DateTimeKind.Utc));
-            foreach (var filter in new Expression<Func<Shipment, bool>>[] { x => x.PlacedAt >= own && x.PlacedAt >= other, x => x.PlacedAt >= other && x.PlacedAt >= own })
+            var unmarked = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+            foreach (var filter in new Expression<Func<Shipment, bool>>[] { x => x.PlacedAt >= own && x.PlacedAt >= other, x => x.PlacedAt >= other && x.PlacedAt >= own, x => x.PlacedAt.Year >= 2000 && x.PlacedAt >= unmarked && x.PlacedAt >= own })
             {
                 var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Where(Within(filter)).AllowFiltering());
 

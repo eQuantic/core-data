@@ -1413,7 +1413,10 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             return (false, default!);
         }
 
-        var sql = $"SELECT {_dialect.Selected(aggregate(value), selector.Body.Type)} FROM {From(plan)}" + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
+        var rows = $" FROM {From(plan)}" + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
+        var sql = _dialect.Aggregates(value)
+            ? $"SELECT {_dialect.Selected(aggregate(value), selector.Body.Type)}{rows}"
+            : $"SELECT {_dialect.Selected(aggregate("v.n"), selector.Body.Type)} FROM (SELECT {value} AS n{rows}) AS v";
         return (true, await ScalarAsync(sql, plan.Parameters, convert, cancellationToken).ConfigureAwait(false));
     }
 

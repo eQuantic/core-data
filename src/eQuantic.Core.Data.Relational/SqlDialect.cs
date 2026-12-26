@@ -162,17 +162,26 @@ public abstract class SqlDialect
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type C# gives it.</param>
     /// <param name="casts">Whether a double cast to a float is computed with.</param>
-    /// <param name="alone">Whether the statement takes no subquery there: in an aggregate, an index's predicate or a check.</param>
+    /// <param name="alone">Whether the statement takes no subquery there: in an index's predicate or a check.</param>
     internal virtual string InItsDigits(string value, Type type, bool casts, bool alone) => value;
 
     /// <summary>Whether an aggregate takes a subquery in what it is of.</summary>
     internal virtual bool AggregatesSubqueries => true;
+
+    /// <summary>Whether an aggregate takes <paramref name="value" /> as it is written, or has to read it from a subquery that computes it.</summary>
+    internal bool Aggregates(string value) => AggregatesSubqueries || !value.Contains("(SELECT ", StringComparison.Ordinal);
 
     /// <summary>
     ///     How long a number is written again where a statement needs it more than once. A longer one, computed of many, is computed
     ///     in a subquery of its own, or each step of it would multiply the statement.
     /// </summary>
     internal const int LongestWrittenAgain = 1000;
+
+    /// <summary>
+    ///     The same where a statement takes no subquery. Past it a number is written once, by its half: one past the largest float is
+    ///     past it still, but one past twice as much, or on PostgreSQL below the smallest, fails the statement.
+    /// </summary>
+    internal const int LongestWrittenAlone = 8000;
 
     /// <summary>A sum as C# makes it: floats are added as doubles, which keeps the digits of a small one beside a large one.</summary>
     /// <param name="value">The rendered number.</param>

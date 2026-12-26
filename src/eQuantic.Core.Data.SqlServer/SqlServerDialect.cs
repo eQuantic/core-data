@@ -267,8 +267,13 @@ public class SqlServerDialect : SqlDialect
     private const double Infinite = 1E150;
 
     /// <inheritdoc />
-    internal override object? Compared(object? value) =>
-        value is float number && float.IsInfinity(number) ? Math.CopySign(Infinite, number) : base.Compared(value);
+    /// <remarks>The server takes no infinity: beside a double the largest one stands for it.</remarks>
+    internal override object? Compared(object? value) => value switch
+    {
+        float number when float.IsInfinity(number) => Math.CopySign(Infinite, number),
+        double number when double.IsInfinity(number) => Math.CopySign(double.MaxValue, number),
+        _ => base.Compared(value),
+    };
 
     /// <inheritdoc />
     internal override object? Computed(object value) => Compared(value);
@@ -362,8 +367,7 @@ public class SqlServerDialect : SqlDialect
     /// </remarks>
     internal override string InItsDigits(string value, Type type, bool casts, bool alone) =>
         !casts || (Nullable.GetUnderlyingType(type) ?? type) != typeof(float) ? value
-        : value.Length <= LongestWrittenAgain ? Single(value)
-        // Written once, by its half: one past the largest float is past it still, and one past twice as much fails the statement.
+        : value.Length <= (alone ? LongestWrittenAlone : LongestWrittenAgain) ? Single(value)
         : alone ? $"(CAST(CAST({value} * 5E-1 AS real) AS float) * 2E0)"
         // The optimizer writes a subquery's value wherever its name is, but for one it aggregates.
         : $"(SELECT {Single("r.n")} FROM (SELECT MAX(q.m) AS n FROM (VALUES ({value})) AS q(m)) AS r)";

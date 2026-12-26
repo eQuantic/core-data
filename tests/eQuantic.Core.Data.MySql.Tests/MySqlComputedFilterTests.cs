@@ -11,6 +11,9 @@ namespace eQuantic.Core.Data.MySql.Tests;
 /// <summary>What a filter that computes answers, whichever of the two the server is.</summary>
 public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
 {
+    /// <summary>The largest float stands for one past it in a long computation, which is written once.</summary>
+    protected override bool KeepsInfinity => false;
+
     /// <summary>The database opened last, again, with the connection saying what its dates are.</summary>
     protected abstract IServiceScope Reopened(MySqlDateTimeKind kind);
 

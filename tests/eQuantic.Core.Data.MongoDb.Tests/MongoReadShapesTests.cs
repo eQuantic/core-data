@@ -171,7 +171,7 @@ public sealed class MongoReadShapesTests : MongoIntegrationTest
         var invoices = new[] { 2.9, 2.5, double.NaN }.Select(weight =>
         {
             var invoice = new ShapeInvoice { Name = $"w{weight}" };
-            invoice.Lines.Add(new ShapeInvoiceLine { ShapeInvoiceId = invoice.Id, Weight = weight, Volume = weight == 2.5 ? null : weight, Written = weight });
+            invoice.Lines.Add(new ShapeInvoiceLine { ShapeInvoiceId = invoice.Id, Weight = weight, Volume = weight == 2.5 ? null : weight, Written = weight, Exact = double.IsNaN(weight) ? 0 : weight });
             return invoice;
         }).ToArray();
         invoices[0].Last = invoices[0].Lines[0];
@@ -203,6 +203,7 @@ public sealed class MongoReadShapesTests : MongoIntegrationTest
         // As many as an application has, and a number held as its text, which is not ordered as it is.
         var many = Enumerable.Range(0, 5000).Select(each => each + 0.9f).ToArray();
         Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => many.Contains((float)line.Weight)))).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => (float)line.Exact == 2.9f))).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
         Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => (float)line.Written == 2.5f))).Select(x => x.Name), Is.EqualTo(new[] { invoices[1].Name }));
     }
 

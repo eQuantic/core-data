@@ -63,6 +63,9 @@ public abstract class ComputedFilterContract
     /// <summary>What the engine under test is known not to compute as C# does, by the shape's name; each is refused.</summary>
     protected virtual IReadOnlySet<string> Refused => new HashSet<string>();
 
+    /// <summary>Whether what is computed again from a float past the largest one is infinite still, as C#'s is.</summary>
+    protected virtual bool KeepsInfinity => true;
+
     // ---------------------------------------------------------------- reads
 
     /// <summary>Every shape.</summary>
@@ -135,6 +138,12 @@ public abstract class ComputedFilterContract
         var seeded = new QueryOptions<Shipment>().Where(x => x.Code != "extreme");
         Assert.That(await Shipments(scope).SumAsync(chain, seeded), Is.EqualTo(InMemory().Sum(chain.Compile())).Within(0.01f));
         Assert.That(await ((IAggregateReadRepository<Shipment>)Shipments(scope)).MaxAsync(chain, seeded), Is.EqualTo(InMemory().Max(chain.Compile())));
+        // A row past the largest float fails no other.
+        var greatest = await ((IAggregateReadRepository<Shipment>)Shipments(scope)).MaxAsync(chain);
+        Assert.That(KeepsInfinity ? float.IsPositiveInfinity(greatest) : greatest > 1e38f, $"{greatest}");
+        var most = InMemory().Max(chain.Compile());
+        Assert.That((await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(rows => rows.Where(row =>
+            row.Code != "extreme" && rows.Where(other => other.Code != "extreme").Max(x => (((((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 1f) * 0.9f) - 0.25f) * 1.2f) + 3f) * 0.3f) == most)))).Count(), Is.EqualTo(InMemory().Count));
     }
 
     /// <summary>Nor does a check, whose values are written in it.</summary>
@@ -178,6 +187,7 @@ public abstract class ComputedFilterContract
             Assert.That(found.Count(), Is.EqualTo(InMemory().Count));
         }
 
+        Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Weight < double.PositiveInfinity && x.Weight > double.NegativeInfinity)).Count(), Is.EqualTo(InMemory().Count));
         Assert.That(await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(
             rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) != 2.9f))), Is.Empty);
     }

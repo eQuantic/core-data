@@ -12,12 +12,11 @@ namespace eQuantic.Core.Data.Query;
 ///     scalar of a set is compared without it.
 /// </summary>
 /// <param name="covers">Which of the doubles that are cast.</param>
-/// <param name="hasInfinities">Whether what reads the expression takes an infinity. Where it may not, what compares with one is known.</param>
-internal sealed class SingleCasts(Func<Expression, bool> covers, bool hasInfinities) : ExpressionVisitor
+internal sealed class SingleCasts(Func<Expression, bool> covers) : ExpressionVisitor
 {
     /// <summary>Those the queried set answers: <c>(float)orders.Max(order =&gt; order.Weight)</c>.</summary>
     public static readonly SingleCasts OfSets = new(number =>
-        (number is MemberExpression { Expression: { } row } ? row : number) is MethodCallExpression { Method: { IsStatic: true } method } && method.DeclaringType == typeof(Queryable), hasInfinities: false);
+        (number is MemberExpression { Expression: { } row } ? row : number) is MethodCallExpression { Method: { IsStatic: true } method } && method.DeclaringType == typeof(Queryable));
 
     protected override Expression VisitBinary(BinaryExpression node)
     {
@@ -50,7 +49,7 @@ internal sealed class SingleCasts(Func<Expression, bool> covers, bool hasInfinit
     private Expression? Ranged(Expression side, ExpressionType comparison, Expression other) =>
         other is ConstantExpression { Value: var value } && Number(side) is { } number ? Ranged(number, comparison, value) : null;
 
-    private Expression? Ranged(Expression number, ExpressionType comparison, object? value)
+    private static Expression? Ranged(Expression number, ExpressionType comparison, object? value)
     {
         if (value is null)
         {
@@ -73,18 +72,13 @@ internal sealed class SingleCasts(Func<Expression, bool> covers, bool hasInfinit
         };
 
         Expression? Asked(ComparisonOperator op) => SingleRange.Of<Expression>(op, value, hasInfinities: true,
-            (ordered, bound) => double.IsInfinity(bound) && !hasInfinities ? Known(ordered) : Expression.MakeBinary(ordered switch
+            (ordered, bound) => Expression.MakeBinary(ordered switch
             {
                 ComparisonOperator.GreaterThan => ExpressionType.GreaterThan,
                 ComparisonOperator.GreaterThanOrEqual => ExpressionType.GreaterThanOrEqual,
                 ComparisonOperator.LessThan => ExpressionType.LessThan,
                 _ => ExpressionType.LessThanOrEqual,
             }, number, Expression.Constant(bound, number.Type)), Expression.AndAlso);
-
-        // No number is past an infinity, and every one is up to it.
-        Expression Known(ComparisonOperator ordered) => ordered is ComparisonOperator.GreaterThan or ComparisonOperator.LessThan ? Expression.Constant(false)
-            : Nullable.GetUnderlyingType(number.Type) is null ? Expression.Constant(true)
-            : Expression.NotEqual(number, Expression.Constant(null, number.Type));
     }
 
     /// <summary>The double a float is cast from; <c>null</c> for anything else.</summary>

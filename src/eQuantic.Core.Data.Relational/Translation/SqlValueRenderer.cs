@@ -20,7 +20,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
     /// <param name="parameters">The statement's bound values, appended to.</param>
     /// <param name="qualifier">What the statement calls the row, or null to leave its columns unqualified.</param>
     public static string Render(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryValue value,
-        List<object?> parameters, string? qualifier = null) => new SqlValueRenderer(dialect, configuration, parameters, qualifier, alone: !dialect.AggregatesSubqueries).Render(value);
+        List<object?> parameters, string? qualifier = null) => new SqlValueRenderer(dialect, configuration, parameters, qualifier).Render(value);
 
     /// <summary>Renders a value.</summary>
     public string Render(QueryValue value)

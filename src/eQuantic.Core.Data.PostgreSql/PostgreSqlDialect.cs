@@ -183,8 +183,7 @@ public sealed class PostgreSqlDialect : SqlDialect
     /// <remarks>Two floats are computed as floats, and one that was cast from a double as the double it is held as.</remarks>
     internal override string InItsDigits(string value, Type type, bool casts, bool alone) =>
         !casts || (Nullable.GetUnderlyingType(type) ?? type) != typeof(float) ? value
-        : value.Length <= LongestWrittenAgain ? Single(value)
-        // Written once, by its half: one past the largest float is past it still. One past twice as much, or below the smallest, fails the statement.
+        : value.Length <= (alone ? LongestWrittenAlone : LongestWrittenAgain) ? Single(value)
         : alone ? $"(({value} * 0.5)::real::float8 * 2)"
         // The planner writes a subquery's value wherever its name is, but for one that has an OFFSET.
         : $"(SELECT {Single("r.n")} FROM (SELECT {value} AS n OFFSET 0) AS r)";
