@@ -299,9 +299,9 @@ internal static class SqlFilterRenderer
                 return Visit(range, nulls);
             }
 
-            if ((computed.DateOf(left) ?? computed.DateOf(right)) is { } dated)
+            if (computed.IsMoment(left) || computed.IsMoment(right))
             {
-                (left, right) = (SqlValueRenderer.Taken(dated, left), SqlValueRenderer.Taken(dated, right));
+                (left, right) = (OwnDates.Read(left, Moment), OwnDates.Read(right, Moment));
                 values = new ValueFilter(left, op, right);
             }
 
@@ -363,8 +363,10 @@ internal static class SqlFilterRenderer
             && DateRanges.Over(values, dialect.KeepsOffsets, (member, date) => Taken(ColumnOf(member), date)) is { } range && Bounds(range).All(Fits) ? range : null;
 
         // A date of the application's as the column itself is compared with it.
-        DateTime Taken(RelationalColumn column, DateTime date) =>
-            date.Kind == DateTimeKind.Local && (dialect.ComparesMoments || column.DateStorage is not null) ? date.ToUniversalTime() : date;
+        DateTime Taken(RelationalColumn column, DateTime date) => dialect.ComparesMoments || column.DateStorage is not null ? Moment(date) : date;
+
+        // One of no kind is in UTC already, as the columns are.
+        static DateTime Moment(DateTime date) => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
 
         static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
         {
@@ -404,9 +406,9 @@ internal static class SqlFilterRenderer
                 return hasNull ? $"({any} OR {computed.Render(among.Value)} IS NULL)" : any;
             }
 
-            var dated = computed.DateOf(among.Value);
-            var sql = computed.Render(SqlValueRenderer.Taken(dated, among.Value));
-            var list = $"{sql} IN ({string.Join(", ", values.Select(value => computed.Render(SqlValueRenderer.Taken(dated, new ConstantValue(value, value!.GetType())))))})";
+            Func<DateTime, DateTime> taken = computed.IsMoment(among.Value) ? Moment : date => date;
+            var sql = computed.Render(OwnDates.Read(among.Value, taken));
+            var list = $"{sql} IN ({string.Join(", ", values.Select(value => computed.Render(OwnDates.Read(new ConstantValue(value, value!.GetType()), taken))))})";
             return hasNull ? $"({list} OR {sql} IS NULL)" : SqlNulls.Answered(list, nulls, (sql, computed.CanBeNull(among.Value)));
         }
 

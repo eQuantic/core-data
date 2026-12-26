@@ -5,6 +5,7 @@ using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization.Attributes;
 using MongoDB.Driver;
 
 namespace eQuantic.Core.Data.MongoDb.Tests;
@@ -85,6 +86,35 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
             var expected = (await Shipments(scope).GetFilteredAsync(plain)).ToList();
             Assert.That(expected, Has.Count.InRange(1, ComputedFilterShapes.Rows().Count - 1), $"{text}: what no row, or every row, passes proves nothing");
             Assert.That(ComputedFilterShapes.Difference(text, (await Shipments(scope).GetFilteredAsync(computed)).Select(row => row.Id), expected), Is.Null);
+        }
+    }
+
+    /// <summary>What a member keeps of a date is no rule for a value beside a date computed from it: that one keeps what it is given.</summary>
+    [Test]
+    public async Task A_value_beside_what_is_computed_from_a_date_kept_in_part_is_neither_rounded_nor_refused([Values] DateTimeKind kind)
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var shifts = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Shift, string>>();
+        var noon = new DateTime(2026, 7, 6, 12, 0, 0, DateTimeKind.Utc);
+        await shifts.AddRangeAsync([new Shift { Id = "a", Day = noon.Date, StartsAt = noon, Hours = 8 }, new Shift { Id = "b", Day = noon.Date.AddDays(1), StartsAt = noon.AddSeconds(1), Hours = 9 }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        // The moment of a start, half a second later; and a time of a day, which a member that keeps days alone reads by its clock.
+        var half = kind == DateTimeKind.Local ? noon.AddMilliseconds(500).ToLocalTime() : DateTime.SpecifyKind(noon.AddMilliseconds(500), kind);
+        var eight = new DateTime(2026, 7, 6, 8, 0, 0, kind);
+        DateTime[] halves = [half], times = [eight];
+
+        foreach (var (filter, expected) in new (Expression<Func<Shift, bool>>, string[])[]
+                 {
+                     (x => x.StartsAt.AddMilliseconds(500) >= half, ["a", "b"]), (x => x.StartsAt.AddMilliseconds(500) > half, ["b"]),
+                     (x => x.StartsAt.AddMilliseconds(500) == half, ["a"]), (x => x.StartsAt.AddMilliseconds(200) >= half, ["b"]),
+                     (x => x.StartsAt.AddSeconds(x.Hours - x.Hours + 0.5) == half, ["a"]), (x => halves.Contains(x.StartsAt.AddSeconds(x.Hours - x.Hours + 0.5)), ["a"]),
+                     (x => x.StartsAt.Year == 2026, ["a", "b"]),
+                     (x => x.Day.AddHours(8) <= eight, ["a"]), (x => x.Day.AddHours(5) > eight, ["b"]), (x => x.Day.AddHours(x.Hours) == eight, ["a"]),
+                     (x => times.Contains(x.Day.AddHours(x.Hours)), ["a"]),
+                 })
+        {
+            Assert.That((await shifts.GetFilteredAsync(filter)).Select(shift => shift.Id).Order(), Is.EqualTo(expected), filter.ToString());
         }
     }
 
@@ -202,4 +232,22 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         Assert.That(ComputedFilterShapes.Difference("the global filter", (await Shipments(scope).GetAllAsync()).Select(row => row.Id),
             ComputedFilterShapes.Related().Where(x => x.Total * x.Quantity > 20)), Is.Null);
     }
+}
+
+/// <summary>Dates kept in part: a day, and a start to the second.</summary>
+public sealed class Shift : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    [BsonDateTimeOptions(DateOnly = true)]
+    public DateTime Day { get; set; }
+
+    [Modeling.DateStorage(Precision = 0)]
+    public DateTime StartsAt { get; set; }
+
+    public int Hours { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
 }

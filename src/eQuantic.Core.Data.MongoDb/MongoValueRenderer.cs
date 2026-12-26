@@ -40,12 +40,20 @@ internal sealed class MongoValueRenderer(Type document)
         _ => null,
     };
 
-    /// <summary>A date of the application's as the moment the member's own serializer writes for it.</summary>
-    private DateTime Beside(string member, DateTime date) =>
-        // One the server has no digits for stays as it is, and is no bound.
-        date.Kind != DateTimeKind.Utc && date.Ticks % TimeSpan.TicksPerMillisecond == 0 && Serialized(Field(member).Serializer, date) is BsonDateTime written
-            ? written.ToUniversalTime()
-            : date;
+    private DateTime Beside(string member, DateTime date) => Moment(date, Field(member).Serializer);
+
+    /// <summary>
+    ///     A date of the application's as the moment the serializer of a member takes it for. The member's own digits, and whether it
+    ///     keeps days alone, are of what it holds and not of what is compared with a date computed from it.
+    /// </summary>
+    private static DateTime Moment(DateTime date, IBsonSerializer? serializer) => serializer switch
+    {
+        INullableSerializer nullable => Moment(date, nullable.ValueSerializer),
+        DateTimeSerializer { DateOnly: true } => OwnDates.Clock(date),
+        IMongoDateStorageSerializer when date.Kind == DateTimeKind.Unspecified => OwnDates.Clock(date),
+        // The driver takes one of no kind for one of the machine's own zone.
+        _ => date.ToUniversalTime(),
+    };
 
     private BsonDocument? Range(QueryFilter range)
     {
@@ -55,7 +63,7 @@ internal sealed class MongoValueRenderer(Type document)
                 var (field, serializer) = Field(bound.Member);
                 // The server keeps milliseconds: a bound between two of them would be another moment.
                 return Ticks(bound.Value) % TimeSpan.TicksPerMillisecond == 0 && Representation(serializer) == BsonType.DateTime
-                    ? new BsonDocument(field, new BsonDocument(Operator(bound.Operator), Serialized(serializer, bound.Value)))
+                    ? new BsonDocument(field, new BsonDocument(Operator(bound.Operator), Constant(bound.Value, null)))
                     : null;
             case NegatedOrderFilter { Reversed: ComparisonFilter reversed }:
                 return Range(reversed) is { } holds
@@ -406,6 +414,7 @@ internal sealed class MongoValueRenderer(Type document)
     private static BsonType Representation(IBsonSerializer serializer) => serializer switch
     {
         IRepresentationConfigurable configurable => configurable.Representation,
+        IMongoDateStorageSerializer => BsonType.DateTime,
         INullableSerializer nullable => Representation(nullable.ValueSerializer),
         IChildSerializerConfigurable child => Representation(child.ChildSerializer),
         _ => BsonType.Undefined,
@@ -471,8 +480,7 @@ internal sealed class MongoValueRenderer(Type document)
     private static BsonValue Constant(object? value, IBsonSerializer? dates) => value switch
     {
         null => BsonNull.Value,
-        DateTime or DateTimeOffset when dates is not null && Unwrapped(dates.ValueType) == value.GetType() => dates.ToBsonValue(value),
-        DateTime date => new BsonDateTime(date),
+        DateTime date => new BsonDateTime(Moment(date, dates)),
         DateTimeOffset moment => new BsonDateTime(moment.UtcDateTime),
         string text => Literal(text),
         Enum member => BsonValue.Create(Convert.ChangeType(member, Enum.GetUnderlyingType(member.GetType()), System.Globalization.CultureInfo.InvariantCulture)),

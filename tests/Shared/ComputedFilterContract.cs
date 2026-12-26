@@ -107,6 +107,19 @@ public abstract class ComputedFilterContract
     }
 
     [Test]
+    public async Task A_comparison_between_a_declared_date_and_a_plain_one_is_the_same_from_either_side([Values] DateTimeKind kind)
+    {
+        using var scope = (await SeededAsync(declare: shipment => shipment.DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)))();
+        var value = new DateTime(2026, 3, 8, 1, 30, 0, kind);
+
+        var found = (await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt ?? value) > x.PlacedAt)).ToList();
+        var swapped = await Shipments(scope).GetFilteredAsync(x => x.PlacedAt < (x.ShippedAt ?? value));
+
+        Assert.That(found, Has.Count.InRange(1, InMemory().Count - 1));
+        Assert.That(ComputedFilterShapes.Difference("the sides swapped", swapped.Select(row => row.Id), found), Is.Null);
+    }
+
+    [Test]
     public async Task Any_combination_of_computed_filters_answers_as_LINQ_to_Objects_does()
     {
         using var scope = await ReadingAsync();
