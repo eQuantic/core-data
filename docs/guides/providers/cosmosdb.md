@@ -185,6 +185,10 @@ else, such as a date's year to a property no document has. `Explain` shows the q
   the texts: dates within one second, or written with different offsets, may come out of order.
 - **Numbers** are doubles in Cosmos DB. What is computed from decimals is rounded to the 15 digits a double keeps, so
   `x.Fee + 0.2m == 0.3m` finds a fee of 0.1, and what is computed from floats is rounded to a float, as C# rounds it.
+  A `float` member is compared as the range of numbers that read as that `float`, whatever digits its document holds (`0.1` or
+  `0.10000000149011612`), which its index serves. JSON has no infinity: a `float` computed past the largest one is held as `1E150`,
+  which is past any other, and what is computed from that one again is not C#'s. The emulator computes a named value again each time
+  it is used, so a chain of four or more `float` computations may time out there.
 - **`Count` of a list** in the document, and the `Length` of an array, count it as `Count()` does. A document without the list
   meets neither the test nor its negation, so no write takes it, unless the filter says what it counts for:
   `(x.Tags == null ? 0 : x.Tags.Count) == 0`.

@@ -269,6 +269,7 @@ internal sealed class SqlLevelRenderer<TEntity>
         string right;
         var rightNullable = false;
         RelationalColumn? compared = null;
+        var asked = filter.Operator;
         switch (filter.Value)
         {
             case SetScalar scalar:
@@ -295,11 +296,12 @@ internal sealed class SqlLevelRenderer<TEntity>
                 var among = satisfying.Count > 0 ? $"{left} IN ({string.Join(", ", satisfying)})" : _dialect.FalseLiteral;
                 return Answered(among, (left, leftNullable));
             default:
-                right = Bind(column is null ? filter.Value : SqlFilterRenderer.Stored(_dialect, _configuration, column, filter.Value));
+                (asked, var beside) = _dialect.Reached(asked, column is null ? filter.Value : SqlFilterRenderer.Stored(_dialect, _configuration, column, filter.Value));
+                right = Added(_dialect.Compared(beside));
                 break;
         }
 
-        var comparison = SqlNulls.Compare(left, leftNullable, filter.Operator, right, rightNullable);
+        var comparison = SqlNulls.Compare(left, leftNullable, asked, right, rightNullable);
         return Answered(comparison, (left, leftNullable), (right, rightNullable));
 
         // A side is a subquery: where a null makes the test false, one CASE says so without running it again.
@@ -360,17 +362,21 @@ internal sealed class SqlLevelRenderer<TEntity>
                     : null;
                 var value = dated is not null ? Quote(dated.Name) : SqlValueRenderer.Render(_dialect, _configuration, computed, _parameters);
 
-                var aggregate = scalar.Kind switch
+                var aggregate = _dialect.Aggregates(value)
+                    ? Aggregate(set, Of(value))
+                    : $"SELECT {Of("v.n")} FROM ({Derived(() => Aggregate(set, $"{value} AS n"))}) AS v";
+                return ($"({aggregate})", scalar.Kind != SetScalarKind.Sum, dated);
+
+                string Of(string number) => scalar.Kind switch
                 {
-                    SetScalarKind.Max => $"MAX({value})",
-                    SetScalarKind.Min => $"MIN({value})",
+                    SetScalarKind.Max => $"MAX({number})",
+                    SetScalarKind.Min => $"MIN({number})",
                     // C#'s Sum of no rows is zero, nullable or not; SQL's is NULL.
-                    SetScalarKind.Sum => $"COALESCE({_dialect.Sum(value, type)}, 0)",
+                    SetScalarKind.Sum => $"COALESCE({_dialect.Sum(number, type)}, 0)",
                     _ => Integral(type)
-                        ? $"AVG(CAST({value} AS {_dialect.SqlType(typeof(double))}))"
-                        : $"AVG({value})",
+                        ? $"AVG(CAST({number} AS {_dialect.SqlType(typeof(double))}))"
+                        : $"AVG({number})",
                 };
-                return ($"({Aggregate(set, aggregate)})", scalar.Kind != SetScalarKind.Sum, dated);
         }
     }
 
@@ -494,9 +500,11 @@ internal sealed class SqlLevelRenderer<TEntity>
 
     private string Quote(string identifier) => _dialect.Quote(identifier);
 
-    private string Bind(object? value)
+    private string Bind(object? value) => Added(_dialect.BindValue(value));
+
+    private string Added(object? bound)
     {
-        _parameters.Add(_dialect.BindValue(value));
+        _parameters.Add(bound);
         return "@p" + (_parameters.Count - 1);
     }
 

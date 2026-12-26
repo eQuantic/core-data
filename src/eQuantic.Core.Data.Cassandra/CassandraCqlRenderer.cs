@@ -98,13 +98,33 @@ internal static class CassandraCqlRenderer
     ///     The filters with every column named once among their equalities and <c>IN</c>s: CQL refuses a second one ("cannot be
     ///     restricted by more than one relation"), which an include makes when the related entity's global filter tests the
     ///     foreign key the parents' keys are already on. What is left is the values every one of them allows, and a
-    ///     <see cref="ConstantFilter" /> of <c>false</c> when there are none.
+    ///     <see cref="ConstantFilter" /> of <c>false</c> when there are none. Of two bounds on one side of a column, which it
+    ///     refuses as well, the tighter one is left.
     /// </summary>
     public static IReadOnlyList<QueryFilter> OncePerColumn(CassandraEntityConfiguration configuration, IReadOnlyList<QueryFilter> filters)
     {
         var merged = new List<QueryFilter>();
-        foreach (var filter in filters)
+        foreach (var filter in filters.SelectMany(filter => Parts(filter, configuration)))
         {
+            // No value is above what is no number, or below it, where the server has it past every other.
+            if (filter is ComparisonFilter { Operator: not (ComparisonOperator.Equal or ComparisonOperator.NotEqual), Value: double.NaN or float.NaN })
+            {
+                return [new ConstantFilter(false)];
+            }
+
+            if (Bound(filter, configuration) is { } bound
+                && merged.FindIndex(earlier => Bound(earlier, configuration) is { } known && known.Column == bound.Column && known.IsLeast == bound.IsLeast
+                                               && known.Value.GetType() == bound.Value.GetType()) is >= 0 and var beside)
+            {
+                var order = bound.Value.CompareTo(Bound(merged[beside], configuration)!.Value.Value) * (bound.IsLeast ? 1 : -1);
+                if (order > 0 || (order == 0 && filter is ComparisonFilter { Operator: ComparisonOperator.GreaterThan or ComparisonOperator.LessThan }))
+                {
+                    merged[beside] = filter;
+                }
+
+                continue;
+            }
+
             var index = Allowed(filter) is { } added
                 ? merged.FindIndex(earlier => Allowed(earlier) is { } known
                                               && CassandraEntityConfiguration.Same(configuration.ColumnFor(known.Member), configuration.ColumnFor(added.Member)))
@@ -135,6 +155,47 @@ internal static class CassandraCqlRenderer
         return merged;
     }
 
+    /// <summary>What a filter restricts, one column at a time: a date or a cast is a bound or two of its column.</summary>
+    private static IEnumerable<QueryFilter> Parts(QueryFilter filter, CassandraEntityConfiguration configuration) => filter switch
+    {
+        LogicalFilter { Operator: LogicalOperator.And } and => and.Operands.SelectMany(operand => Parts(operand, configuration)),
+        ValueFilter computed when Range(computed, configuration) is { } range => Parts(range, configuration),
+        _ => [filter],
+    };
+
+    /// <summary>
+    ///     The bound a comparison puts on one side of a column, in the form the column stores: a number or a date, which the server
+    ///     orders as C# does. One of the partition key is of its token, which it does not.
+    /// </summary>
+    private static (string Column, bool IsLeast, IComparable Value)? Bound(QueryFilter filter, CassandraEntityConfiguration configuration)
+    {
+        if (filter is not ComparisonFilter { Operator: var op and not (ComparisonOperator.Equal or ComparisonOperator.NotEqual), Value: not null } comparison
+            || configuration.ColumnFor(comparison.Member) is not { } column || configuration.PartitionKeys.Any(key => CassandraEntityConfiguration.Same(key, column)))
+        {
+            return null;
+        }
+
+        return Stored(configuration, column, comparison.Value) switch
+        {
+            // C# compares two dates by their clocks: one of no zone is in UTC, as the driver takes it.
+            DateTime date => (column, IsLeast(), Beside(comparison.Member, date)),
+            IComparable value and (sbyte or short or int or long or float or double or decimal or DateTimeOffset) => (column, IsLeast(), value),
+            _ => null,
+        };
+
+        bool IsLeast() => op is ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual;
+    }
+
+    /// <summary>
+    ///     A date computed from a column, or a double cast to a float, as a range of the column: all it computes that CQL can ask.
+    ///     Not of the partition key, whose ranges are of its token, which does not order as its values do.
+    /// </summary>
+    private static QueryFilter? Range(ValueFilter computed, CassandraEntityConfiguration configuration) =>
+        (SingleRange.Over(computed, _ => false, hasInfinities: true) ?? DateRanges.Over(computed, keepsOffsets: false, Beside)) is { } range
+        && !ReadsPartition(range, configuration)
+            ? range
+            : null;
+
     /// <summary>The values an equality or an <c>IN</c> allows its member, or <c>null</c> for any other filter.</summary>
     private static (string Member, IReadOnlyList<object?> Values)? Allowed(QueryFilter filter) => filter switch
     {
@@ -160,9 +221,7 @@ internal static class CassandraCqlRenderer
                     "Cassandra CQL has no OR across different columns in a WHERE; model the access pattern with the partition key.");
             case LogicalFilter { Operator: LogicalOperator.Not }:
                 throw new NotSupportedException("Cassandra CQL has no NOT in a WHERE.");
-            case ValueFilter computed when DateRanges.Over(computed, keepsOffsets: false, Beside) is { } range && !ReadsPartition(range, configuration):
-                // A date computed from a column, as a range of the column: the one thing it computes that CQL can ask. Not of
-                // the partition key, whose ranges are of its token, which does not order as the dates do.
+            case ValueFilter computed when Range(computed, configuration) is { } range:
                 Conjunction(range, configuration, clauses, values, ref requiresFiltering);
                 return;
             case ConstantFilter { Value: true }:

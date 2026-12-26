@@ -302,7 +302,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var plan = GatedPlan(options, null);
             if (plan.IsNative)
             {
-                var sql = $"SELECT {aggregate(column)} FROM {From(plan)}"
+                var sql = $"SELECT {_dialect.Selected(aggregate(column), column.StoredType)} FROM {From(plan)}"
                           + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
                 return await ScalarAsync(sql, plan.Parameters, result => convert(result, LabelEnumOf(column)), cancellationToken)
                     .ConfigureAwait(false);
@@ -371,9 +371,11 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             .ToList();
         EnumOrder.RefuseLabelAggregates(group, predicate, member => LabelEnumOf(_configuration.ColumnFor(member)));
 
-        var select = keys.Select(column => _dialect.Quote(column.Name))
+        var select = keys.Select(_dialect.Selected)
             .Concat(group.Bindings.OfType<GroupAggregateBinding>()
-                .Select(aggregate => AggregateSql(aggregate.Aggregate, aggregate.Member)))
+                .Select(aggregate => AggregateSql(aggregate.Aggregate, aggregate.Member) is var value && aggregate.Member is { } member
+                    ? _dialect.Selected(value, _configuration.ColumnFor(member)!.StoredType)
+                    : value))
             .ToList();
 
         var grouped = string.Join(", ", keys.Select(column => _dialect.Quote(column.Name)));
@@ -472,8 +474,9 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 };
             }
 
-            plan.Parameters.Add(_dialect.BindValue(comparison.Value));
-            return Answered($"{fragment} {ComparisonToken(comparison.Operator)} @p{plan.Parameters.Count - 1}", fragment);
+            var (asked, value) = _dialect.Reached(comparison.Operator, comparison.Value);
+            plan.Parameters.Add(_dialect.Compared(value));
+            return Answered($"{fragment} {ComparisonToken(asked)} @p{plan.Parameters.Count - 1}", fragment);
         }
 
         // A group always has a row, so only a member that can be null makes a key or an aggregate of it null. A count and a
@@ -739,7 +742,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         var selected = SelectedColumns(members, plan);
         var projector = RelationalMapCompiler.GetOrCompile(selector, selected)
                         ?? throw new NotSupportedException(DistinctMembersOnly);
-        var sql = $"SELECT DISTINCT {string.Join(", ", selected.Select(column => _dialect.Quote(column.Name)))}"
+        var sql = $"SELECT DISTINCT {_dialect.Selected(selected)}"
                   + $" FROM {From(plan)}"
                   + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
 
@@ -971,7 +974,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var relations = UnitOfWork.RelationsRead(ignoreFilters);
             var columns = related.Select(relations.Column).ToList();
             var subqueries = counted.Select((count, index) => CountSql(count, index, table, ignoreFilters, plan.Parameters))
-                .Concat(related.Select(member => relations.Value(_dialect, _configuration, member, plan.Parameters)))
+                .Concat(related.Select(member => relations.Value(_dialect, _configuration, member, plan.Parameters, (column, value) => _dialect.Selected(value, column.StoredType))))
                 // Each under a name of its own: PostgreSQL calls a subquery by the column it selects, which an ORDER BY of the
                 // entity's column of that name would then find twice.
                 .Select((subquery, index) => $"{subquery} AS {_dialect.Quote("eq_value" + index)}")
@@ -1258,7 +1261,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 "A read with ForUpdate locks its rows until the transaction ends: begin one with BeginTransactionAsync first.");
         }
 
-        var sql = $"SELECT {string.Join(", ", selected.Select(column => _dialect.Quote(column.Name)).Concat(extraColumns ?? []))}"
+        var sql = $"SELECT {string.Join(", ", selected.Select(_dialect.Selected).Concat(extraColumns ?? []))}"
                   + $" FROM {From(plan)}"
                   + (locking ? _dialect.RowLockTableHint(options!.SkipsLockedRows) : string.Empty);
         if (plan.Where.Length > 0)
@@ -1349,7 +1352,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             var plan = GatedPlan(options, null);
             if (plan.IsNative)
             {
-                var sql = $"SELECT {Sum(column, selector.Body.Type)} FROM {From(plan)}"
+                var sql = $"SELECT {_dialect.Selected(Sum(column, selector.Body.Type), selector.Body.Type)} FROM {From(plan)}"
                           + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
                 return await ScalarAsync(sql, plan.Parameters, Summed<TSum>, cancellationToken).ConfigureAwait(false);
             }
@@ -1411,7 +1414,10 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             return (false, default!);
         }
 
-        var sql = $"SELECT {aggregate(value)} FROM {From(plan)}" + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
+        var rows = $" FROM {From(plan)}" + (plan.Where.Length > 0 ? $" WHERE {plan.Where}" : string.Empty);
+        var sql = _dialect.Aggregates(value)
+            ? $"SELECT {_dialect.Selected(aggregate(value), selector.Body.Type)}{rows}"
+            : $"SELECT {_dialect.Selected(aggregate("v.n"), selector.Body.Type)} FROM (SELECT {value} AS n{rows}) AS v";
         return (true, await ScalarAsync(sql, plan.Parameters, convert, cancellationToken).ConfigureAwait(false));
     }
 

@@ -51,6 +51,12 @@ public sealed class Permit : IEntity<Guid>
 
     public decimal Amount { get; set; }
 
+    /// <summary>Unique among the permits whose score is more than a half, as a float has it.</summary>
+    [Facet(Length = 40)]
+    public string? Badge { get; set; }
+
+    public double Score { get; set; }
+
     public Guid GetKey() => Id;
 
     public void SetKey(Guid key) => Id = key;
@@ -63,6 +69,8 @@ public sealed class Permit : IEntity<Guid>
 internal static class FilteredIndexScenarios
 {
     private static readonly string[] Numbered = ["it's", "back\\slash"];
+
+    private static readonly double? Half = 0.5;
 
     internal static void Register(IServiceCollection services) =>
         services.AddRelationalModel(model => model.Entity<Permit>(permit => permit.Table("permits")));
@@ -77,6 +85,7 @@ internal static class FilteredIndexScenarios
     private static Task IndexAsync(IServiceScope scope) => ApplyAsync(scope, permit => permit
         .Index(x => x.Address, options => options.Unique().Named("ux_permits_open").Filtered(x => x.AcceptedAt == null && x.RevokedAt == null))
         .Index(x => x.Token, options => options.Unique().Named("ux_permits_token").Filtered(x => x.Token != null))
+        .Index(x => x.Badge, options => options.Unique().Named("ux_permits_badge").Filtered(x => (float)x.Score > Half))
         .Index(x => x.Number, options => options.Unique().Named("ux_permits_number")
             .Filtered(x => x.State == PermitState.Issued && Numbered.Contains(x.Kind)))
         .CompositeIndex(keys => keys.Ascending(x => x.Site).Descending(x => x.Floor),
@@ -137,11 +146,13 @@ internal static class FilteredIndexScenarios
             new Permit { Number = "7", State = PermitState.Issued, Kind = "IT'S" }, new Permit { Number = "7", State = PermitState.Issued, Kind = "it's" },
             new Permit { Site = "s", Floor = 1, Amount = 1.5m }, new Permit { Site = "s", Floor = 1, Amount = 1.4m },
             new Permit { Site = "s", Floor = 1, Amount = 1.6m },
-            new Permit { Site = "s", Amount = 2 }, new Permit { Site = "s", Amount = 2 }, new Permit { Amount = 2 }, new Permit { Amount = 2 });
+            new Permit { Site = "s", Amount = 2 }, new Permit { Site = "s", Amount = 2 }, new Permit { Amount = 2 }, new Permit { Amount = 2 },
+            new Permit { Badge = "b", Score = 0.5 }, new Permit { Badge = "b", Score = 0.500000001 }, new Permit { Badge = "b", Score = 0.6 });
 
         await RefusedAsync(newScope, "ux_permits_open", new Permit { Address = "a" });
         await RefusedAsync(newScope, "ux_permits_token", new Permit { Token = "t" });
         await RefusedAsync(newScope, "ux_permits_number", new Permit { Number = "7", State = PermitState.Issued, Kind = "back\\slash" });
+        await RefusedAsync(newScope, "ux_permits_badge", new Permit { Badge = "b", Score = 1e300 });
         await RefusedAsync(newScope, "ux_permits_place", new Permit { Site = "s", Floor = 1, Amount = 3 });
     }
 

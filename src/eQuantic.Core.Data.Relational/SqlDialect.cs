@@ -138,6 +138,67 @@ public abstract class SqlDialect
     /// <param name="to">The wider type.</param>
     internal virtual string Widened(string value, Type from, Type to) => $"CAST({value} AS {SqlType(to)})";
 
+    /// <summary>What a statement selects to read a number whole: a server may send one as a text of fewer digits than it has.</summary>
+    /// <param name="sql">The rendered number, or any other value.</param>
+    /// <param name="type">The type it has.</param>
+    internal virtual string Selected(string sql, Type type) => sql;
+
+    /// <summary>A column as a statement selects it to read it; it has no name of its own there, so a row is read by position.</summary>
+    /// <param name="column">The column.</param>
+    internal string Selected(RelationalColumn column) => Selected(Quote(column.Name), column.StoredType);
+
+    /// <summary>The columns of a row as a statement selects them to read them.</summary>
+    /// <param name="columns">The columns, in the order they are read.</param>
+    internal string Selected(IEnumerable<RelationalColumn> columns) => string.Join(", ", columns.Select(Selected));
+
+    /// <summary>
+    ///     Whether the server has a value, in a column or computed. One without <c>NaN</c> or infinity refuses it as a parameter, and
+    ///     nothing there equals it.
+    /// </summary>
+    /// <param name="value">A value in the form a column stores.</param>
+    internal virtual bool MayHold(object? value) => true;
+
+    /// <summary>
+    ///     A comparison with an infinity the store has not, as one with the largest double: every number is up to that one, and none is
+    ///     past it. Unequal to an infinity is every row, which no comparison says of a null: it stays as it is.
+    /// </summary>
+    /// <param name="comparison">The comparison.</param>
+    /// <param name="value">A value in the form a column stores.</param>
+    internal (ComparisonOperator Comparison, object? Value) Reached(ComparisonOperator comparison, object? value)
+    {
+        if (value is not double number || !double.IsInfinity(number) || comparison == ComparisonOperator.NotEqual || MayHold(value))
+        {
+            return (comparison, value);
+        }
+
+        var past = double.IsPositiveInfinity(number) ? ComparisonOperator.GreaterThan : ComparisonOperator.LessThan;
+        return (comparison switch
+        {
+            ComparisonOperator.LessThan or ComparisonOperator.LessThanOrEqual => past == ComparisonOperator.GreaterThan ? ComparisonOperator.LessThanOrEqual : past,
+            ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual => past == ComparisonOperator.LessThan ? ComparisonOperator.GreaterThanOrEqual : past,
+            _ => past,
+        }, Math.CopySign(double.MaxValue, number));
+    }
+
+    /// <summary>What two numbers make, in the digits C# keeps of it: an engine may compute two floats as doubles.</summary>
+    /// <param name="value">The rendered number.</param>
+    /// <param name="type">The type C# gives it.</param>
+    /// <param name="casts">Whether a double cast to a float is computed with.</param>
+    /// <param name="alone">Whether the statement takes no subquery there: in an index's predicate or a check.</param>
+    internal virtual string InItsDigits(string value, Type type, bool casts, bool alone) => value;
+
+    /// <summary>Whether an aggregate takes a subquery in what it is of.</summary>
+    internal virtual bool AggregatesSubqueries => true;
+
+    /// <summary>Whether an aggregate takes <paramref name="value" /> as it is written, or has to read it from a subquery that computes it.</summary>
+    internal bool Aggregates(string value) => AggregatesSubqueries || !value.Contains("(SELECT ", StringComparison.Ordinal);
+
+    /// <summary>
+    ///     How long a number is written again where a statement needs it more than once. A longer one, computed of many, is computed
+    ///     in a subquery of its own, or each step of it would multiply the statement.
+    /// </summary>
+    internal const int LongestWrittenAgain = 1000;
+
     /// <summary>A sum as C# makes it: floats are added as doubles, which keeps the digits of a small one beside a large one.</summary>
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type it has.</param>
@@ -169,6 +230,10 @@ public abstract class SqlDialect
     /// <param name="sql">The column, as the statement names it.</param>
     /// <param name="column">The column.</param>
     internal virtual string ComputedDate(string sql, RelationalColumn column) => sql;
+
+    /// <summary>A value a column is compared with, as the driver takes it: one no column holds may still be greater than all it does.</summary>
+    /// <param name="value">The value, in the form the column stores.</param>
+    internal virtual object? Compared(object? value) => BindValue(value);
 
     /// <summary>A constant as what a value is computed from, and compared with one, in the form <see cref="ComputedDate" /> gives a date.</summary>
     /// <param name="value">The constant.</param>
@@ -813,6 +878,10 @@ public abstract class SqlDialect
         _ => throw new NotSupportedException(
             $"Cannot inline a '{value.GetType().Name}' literal into DDL; simplify the filtered-index predicate."),
     };
+
+    /// <summary>A value as <see cref="Literal" /> wrote it in an earlier version, which an index created then still holds.</summary>
+    /// <param name="value">The value.</param>
+    internal virtual string FormerLiteral(object? value) => Literal(value);
 
     /// <summary>
     ///     Whether the dialect, having no array columns, stores a member that is a list of scalars

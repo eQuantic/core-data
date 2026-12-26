@@ -150,12 +150,16 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         return CosmosMarker.Create(sql, renderer.Members.Count > 0 ? renderer.Members : [row]);
     }
 
-    /// <summary>Whether a test is one the SDK is not to translate: it computes, or compares a date.</summary>
+    /// <summary>Whether a test is one the SDK is not to translate: it computes, or compares a date or a float.</summary>
     private bool Computes(QueryFilter filter, ParameterExpression row, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken) => filter switch
     {
         // x.Name.Equals(x.Alias, ignoring case): the SDK has STRINGEQUALS for it, and says what a null on either side answers.
         ValueFilter { Left: FunctionValue { Method: null, Arguments: [ColumnValue] }, Right: FunctionValue { Function: ValueFunction.Lower, Method: null, Arguments: [ColumnValue] } } => false,
         ValueFilter or ValueInFilter or ValueTextFilter or EmptyTextFilter => true,
+        // The SDK writes a float with the digits of a double (0.10000000149011612), where the serializer gave the document its own (0.1).
+        ComparisonFilter { Value: float single } comparison => float.IsFinite(single) && IsNumber(comparison.Member, row, taken),
+        InFilter among when among.Values.Any(value => value is float) =>
+            among.Values.All(value => value is null or float) && IsNumber(among.Member, row, taken),
         // The SDK compares a date as its text, and "10:00:00Z" is after "10:00:00.5Z" as one.
         ComparisonFilter { Value: DateTime or DateTimeOffset } comparison => IsText(comparison.Member, row, taken, ordered: true),
         InFilter among => among.Values.Any(value => value is DateTime or DateTimeOffset) && IsText(among.Member, row, taken, ordered: true),
@@ -239,6 +243,10 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     private bool IsText(string path, ParameterExpression row, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken, bool ordered) =>
         CosmosValueRenderer.Member(row, path, taken)?.Member is { } member
         && _forms!.Of(member) is var form && (form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (ordered && form == CosmosStoredForm.Label));
+
+    /// <summary>Whether a document holds a member as the number it is.</summary>
+    private bool IsNumber(string path, ParameterExpression row, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken) =>
+        CosmosValueRenderer.Member(row, path, taken)?.Member is { } member && _forms!.Of(member) == CosmosStoredForm.Value;
 
     /// <summary>Whether every function a test calls is one this engine knows, and everything it asks is one a document can be asked.</summary>
     private static bool IsKnown(QueryFilter filter) => filter switch
