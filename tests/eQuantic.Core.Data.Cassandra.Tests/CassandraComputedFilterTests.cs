@@ -166,6 +166,31 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
         }
     }
 
+    /// <summary>Of two bounds on one side the tighter one is sent, and what is no number bounds no value.</summary>
+    [Test]
+    public async Task Two_bounds_of_a_column_are_compared_as_the_server_reads_them()
+    {
+        using var scope = await ReadingAsync();
+        var rows = ComputedFilterShapes.Rows(Partition);
+        var moment = rows.Select(row => row.PlacedAt).Order().ElementAt(rows.Count / 2);
+        foreach (var (local, utc) in new[] { (moment, moment.AddTicks(TimeSpan.TicksPerHour)), (moment.AddTicks(TimeSpan.TicksPerHour), moment) })
+        {
+            var (own, other) = (DateTime.SpecifyKind(local, DateTimeKind.Utc).ToLocalTime(), DateTime.SpecifyKind(utc, DateTimeKind.Utc));
+            foreach (var filter in new Expression<Func<Shipment, bool>>[] { x => x.PlacedAt >= own && x.PlacedAt >= other, x => x.PlacedAt >= other && x.PlacedAt >= own })
+            {
+                var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Where(Within(filter)).AllowFiltering());
+
+                Assert.That(found.Select(row => row.Id), Is.EquivalentTo(rows.Where(row => row.PlacedAt >= moment.AddTicks(TimeSpan.TicksPerHour)).Select(row => row.Id)), filter.ToString());
+            }
+        }
+
+        var none = double.NaN;
+        foreach (var filter in new Expression<Func<Shipment, bool>>[] { x => x.Weight > none && x.Weight > 2, x => x.Weight < none, x => x.Weight > 2 && x.Weight <= none })
+        {
+            Assert.That(await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Where(Within(filter)).AllowFiltering()), Is.Empty, filter.ToString());
+        }
+    }
+
     /// <summary>A day of each month of three years.</summary>
     private static List<Departure> Departures() => Enumerable.Range(0, 36)
         .Select(month => new Departure { Id = $"d{month:D2}", Day = new DateTime(2025, 1, 15, 0, 0, 0, DateTimeKind.Utc).AddMonths(month) }).ToList();

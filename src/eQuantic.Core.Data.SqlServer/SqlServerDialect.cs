@@ -362,9 +362,14 @@ public class SqlServerDialect : SqlDialect
     /// </remarks>
     internal override string InItsDigits(string value, Type type, bool casts, bool alone) =>
         !casts || (Nullable.GetUnderlyingType(type) ?? type) != typeof(float) ? value
+        : value.Length <= LongestWrittenAgain ? Single(value)
+        // Written once, by its half: one past the largest float is past it still, and one past twice as much fails the statement.
+        : alone ? $"(CAST(CAST({value} * 5E-1 AS real) AS float) * 2E0)"
         // The optimizer writes a subquery's value wherever its name is, but for one it aggregates.
-        : value.Length > LongestWrittenAgain && !alone ? $"(SELECT {Single("r.n")} FROM (SELECT MAX(q.m) AS n FROM (VALUES ({value})) AS q(m)) AS r)"
-        : Single(value);
+        : $"(SELECT {Single("r.n")} FROM (SELECT MAX(q.m) AS n FROM (VALUES ({value})) AS q(m)) AS r)";
+
+    /// <inheritdoc />
+    internal override bool AggregatesSubqueries => false;
 
     /// <summary>The float a double is. The server has the largest one end where its digits do, and C# halfway to the next.</summary>
     private static string Single(string number) =>

@@ -171,9 +171,10 @@ public sealed class MongoReadShapesTests : MongoIntegrationTest
         var invoices = new[] { 2.9, 2.5, double.NaN }.Select(weight =>
         {
             var invoice = new ShapeInvoice { Name = $"w{weight}" };
-            invoice.Lines.Add(new ShapeInvoiceLine { ShapeInvoiceId = invoice.Id, Weight = weight, Volume = weight == 2.5 ? null : weight });
+            invoice.Lines.Add(new ShapeInvoiceLine { ShapeInvoiceId = invoice.Id, Weight = weight, Volume = weight == 2.5 ? null : weight, Written = weight });
             return invoice;
         }).ToArray();
+        invoices[0].Last = invoices[0].Lines[0];
         await Add(invoices);
         await Commit();
         double?[] some = [2.9000000953674316, null];
@@ -191,6 +192,18 @@ public sealed class MongoReadShapesTests : MongoIntegrationTest
             Assert.That(expected, Is.Not.Empty.And.Count.LessThan(invoices.Length));
             Assert.That(found.Select(x => x.Name), Is.EquivalentTo(expected), filter.ToString());
         }
+
+        // A part that is not there has no number.
+        float?[] none = [null, 7f];
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => (float?)x.Last!.Weight == null)).Count(), Is.EqualTo(2));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => none.Contains((float?)x.Last!.Weight))).Count(), Is.EqualTo(2));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => (float?)x.Last!.Weight != null)).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => (float)x.Last!.Weight == 2.9f)).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+
+        // As many as an application has, and a number held as its text, which is not ordered as it is.
+        var many = Enumerable.Range(0, 5000).Select(each => each + 0.9f).ToArray();
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => many.Contains((float)line.Weight)))).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => (float)line.Written == 2.5f))).Select(x => x.Name), Is.EqualTo(new[] { invoices[1].Name }));
     }
 
     [Test]

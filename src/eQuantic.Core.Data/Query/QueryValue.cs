@@ -20,8 +20,8 @@ internal sealed class ColumnValue(string path, Type type) : QueryValue(type)
     /// <summary>The member path.</summary>
     public string Path { get; } = path;
 
-    /// <summary>Whether the member takes a null, which <see cref="QueryValue.Type" /> does not say.</summary>
-    public bool TakesNull { get; } = !type.IsValueType || Nullable.GetUnderlyingType(type) is not null;
+    /// <summary>Whether a row may have none, which <see cref="QueryValue.Type" /> does not say: the member takes a null, or is of a part that may not be there.</summary>
+    public bool TakesNull { get; } = !type.IsValueType || Nullable.GetUnderlyingType(type) is not null || path.Contains('.', StringComparison.Ordinal);
 }
 
 /// <summary>A constant.</summary>

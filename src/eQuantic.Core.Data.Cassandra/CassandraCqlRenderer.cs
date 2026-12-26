@@ -106,9 +106,15 @@ internal static class CassandraCqlRenderer
         var merged = new List<QueryFilter>();
         foreach (var filter in filters.SelectMany(filter => Parts(filter, configuration)))
         {
+            // No value is above what is no number, or below it, where the server has it past every other.
+            if (filter is ComparisonFilter { Operator: not (ComparisonOperator.Equal or ComparisonOperator.NotEqual), Value: double.NaN or float.NaN })
+            {
+                return [new ConstantFilter(false)];
+            }
+
             if (Bound(filter, configuration) is { } bound
                 && merged.FindIndex(earlier => Bound(earlier, configuration) is { } known && known.Column == bound.Column && known.IsLeast == bound.IsLeast
-                                               && known.Value.GetType() == bound.Value.GetType()) is >= 0 and var beside)
+                                               && AreOrdered(known.Value, bound.Value)) is >= 0 and var beside)
             {
                 var order = bound.Value.CompareTo(Bound(merged[beside], configuration)!.Value.Value) * (bound.IsLeast ? 1 : -1);
                 if (order > 0 || (order == 0 && filter is ComparisonFilter { Operator: ComparisonOperator.GreaterThan or ComparisonOperator.LessThan }))
@@ -169,10 +175,19 @@ internal static class CassandraCqlRenderer
             return null;
         }
 
-        return Stored(configuration, column, comparison.Value) is IComparable value and (sbyte or short or int or long or float or double or decimal or DateTime or DateTimeOffset)
-            ? (column, op is ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual, value)
-            : null;
+        return Stored(configuration, column, comparison.Value) switch
+        {
+            DateTime date => (column, IsLeast(), Beside(comparison.Member, date)),
+            IComparable value and (sbyte or short or int or long or float or double or decimal or DateTimeOffset) => (column, IsLeast(), value),
+            _ => null,
+        };
+
+        bool IsLeast() => op is ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual;
     }
+
+    /// <summary>Whether two bounds are of one kind: C# compares two dates by their clocks, whichever zone each is of.</summary>
+    private static bool AreOrdered(IComparable left, IComparable right) =>
+        left.GetType() == right.GetType() && (left is not DateTime date || date.Kind == ((DateTime)right).Kind);
 
     /// <summary>
     ///     A date computed from a column, or a double cast to a float, as a range of the column: all it computes that CQL can ask.

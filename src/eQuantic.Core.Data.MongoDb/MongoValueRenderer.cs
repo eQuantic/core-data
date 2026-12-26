@@ -475,7 +475,7 @@ internal sealed class MongoValueRenderer(Type document)
     }
 
     /// <summary>How the driver writes a member of the document; <see cref="BsonType.Undefined" /> when it does not say.</summary>
-    private static BsonType Representation(IBsonSerializer serializer) => serializer switch
+    internal static BsonType Representation(IBsonSerializer serializer) => serializer switch
     {
         IRepresentationConfigurable configurable => configurable.Representation,
         IMongoDateStorageSerializer => BsonType.DateTime,

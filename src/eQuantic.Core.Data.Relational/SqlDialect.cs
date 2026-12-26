@@ -165,6 +165,9 @@ public abstract class SqlDialect
     /// <param name="alone">Whether the statement takes no subquery there: in an aggregate, an index's predicate or a check.</param>
     internal virtual string InItsDigits(string value, Type type, bool casts, bool alone) => value;
 
+    /// <summary>Whether an aggregate takes a subquery in what it is of.</summary>
+    internal virtual bool AggregatesSubqueries => true;
+
     /// <summary>
     ///     How long a number is written again where a statement needs it more than once. A longer one, computed of many, is computed
     ///     in a subquery of its own, or each step of it would multiply the statement.

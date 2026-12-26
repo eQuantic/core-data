@@ -1,3 +1,5 @@
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization.Attributes;
 using eQuantic.Core.Data.Repository;
 
 namespace eQuantic.Core.Data.MongoDb.Tests;
@@ -138,6 +140,8 @@ public sealed class ShapeInvoice : IEntity<string>
 
     public List<ShapeInvoiceLine> Lines { get; set; } = [];
 
+    public ShapeInvoiceLine? Last { get; set; }
+
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
@@ -153,4 +157,7 @@ public sealed class ShapeInvoiceLine
     public double Weight { get; set; }
 
     public double? Volume { get; set; }
+
+    [BsonRepresentation(BsonType.String)]
+    public double Written { get; set; }
 }

@@ -3,6 +3,7 @@ using System.Reflection;
 using eQuantic.Core.Data.Query;
 using eQuantic.Linq.Expressions;
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using MongoDB.Driver.Linq;
 
@@ -14,10 +15,13 @@ namespace eQuantic.Core.Data.MongoDb;
 ///     every other, keeps the fraction a cast drops, and has no rounding away from zero. A test that computes nothing stays
 ///     the driver's, and so does one this engine has no expression for.
 /// </summary>
-internal sealed class MongoComputedFilters : ExpressionVisitor
+internal sealed class MongoComputedFilters : System.Linq.Expressions.ExpressionVisitor
 {
     private static readonly MethodInfo Inject = typeof(LinqExtensions).GetMethods()
         .Single(method => method.Name == nameof(LinqExtensions.Inject) && method.GetParameters().Length == 1);
+
+    /// <summary>What the driver compares, whose doubles are ones the documents hold as doubles.</summary>
+    private static readonly SingleCasts Singles = new(number => new Doubles().Holds(number), hasInfinities: true);
 
     /// <summary>The methods that hand on the documents they are given, so that a predicate after them is still of a document.</summary>
     private static readonly HashSet<string> Passing =
@@ -29,7 +33,7 @@ internal sealed class MongoComputedFilters : ExpressionVisitor
     /// <summary>Rewrites a predicate over a document, or the predicates of a query of documents.</summary>
     /// <param name="expression">The predicate or the query, normalized.</param>
     /// <remarks>What is left to the driver, as an embedded list's predicate is, has a double cast to a float in it as a range.</remarks>
-    public static Expression Rewrite(Expression expression) => SingleCasts.All.Visit(OfDocuments(expression));
+    public static Expression Rewrite(Expression expression) => Singles.Visit(OfDocuments(expression));
 
     private static Expression OfDocuments(Expression expression) =>
         expression is LambdaExpression { Parameters.Count: 1 } predicate && predicate.ReturnType == typeof(bool)
@@ -47,6 +51,26 @@ internal sealed class MongoComputedFilters : ExpressionVisitor
 
         var rewritten = Predicate(predicate);
         return ReferenceEquals(rewritten, predicate) ? visited : visited.Update(visited.Object, [source, Expression.Quote(rewritten)]);
+    }
+
+    /// <summary>Reads whether every double of an expression is held as one: a text is not ordered as its number is.</summary>
+    private sealed class Doubles : System.Linq.Expressions.ExpressionVisitor
+    {
+        private bool _holds = true;
+
+        public bool Holds(Expression number)
+        {
+            Visit(number);
+            return _holds;
+        }
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            _holds &= (Nullable.GetUnderlyingType(node.Type) ?? node.Type) != typeof(double) || node.Expression is not { } owner || Nullable.GetUnderlyingType(owner.Type) is not null
+                      || BsonSerializer.LookupSerializer(owner.Type) is not IBsonDocumentSerializer document || !document.TryGetMemberSerializationInfo(node.Member.Name, out var held)
+                      || MongoValueRenderer.Representation(held.Serializer) == BsonType.Double;
+            return base.VisitMember(node);
+        }
     }
 
     private static bool IsOfDocuments(Expression source) => source switch

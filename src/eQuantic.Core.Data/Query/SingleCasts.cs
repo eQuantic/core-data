@@ -12,14 +12,12 @@ namespace eQuantic.Core.Data.Query;
 ///     scalar of a set is compared without it.
 /// </summary>
 /// <param name="covers">Which of the doubles that are cast.</param>
-internal sealed class SingleCasts(Func<Expression, bool> covers) : ExpressionVisitor
+/// <param name="hasInfinities">Whether what reads the expression takes an infinity. Where it may not, what compares with one is known.</param>
+internal sealed class SingleCasts(Func<Expression, bool> covers, bool hasInfinities) : ExpressionVisitor
 {
     /// <summary>Those the queried set answers: <c>(float)orders.Max(order =&gt; order.Weight)</c>.</summary>
     public static readonly SingleCasts OfSets = new(number =>
-        (number is MemberExpression { Expression: { } row } ? row : number) is MethodCallExpression { Method: { IsStatic: true } method } && method.DeclaringType == typeof(Queryable));
-
-    /// <summary>Every one.</summary>
-    public static readonly SingleCasts All = new(_ => true);
+        (number is MemberExpression { Expression: { } row } ? row : number) is MethodCallExpression { Method: { IsStatic: true } method } && method.DeclaringType == typeof(Queryable), hasInfinities: false);
 
     protected override Expression VisitBinary(BinaryExpression node)
     {
@@ -37,21 +35,28 @@ internal sealed class SingleCasts(Func<Expression, bool> covers) : ExpressionVis
             return visited;
         }
 
-        // One that has a value is none of a list's nulls.
-        var tests = values.Where(value => value is not null || Nullable.GetUnderlyingType(number.Type) is not null)
-            .Select(value => Ranged(number, ExpressionType.Equal, value)).ToList();
-        return tests.TrueForAll(each => each is not null) ? tests.Aggregate((Expression)Expression.Constant(false), (any, each) => any is ConstantExpression ? each! : Expression.OrElse(any, each!)) : visited;
+        var tests = values.Select(value => Ranged(number, ExpressionType.Equal, value)).ToList();
+        return tests.TrueForAll(each => each is not null) ? Any(tests!, 0, tests.Count) : visited;
     }
+
+    /// <summary>One of many tests, as deep as their logarithm: what reads the expression calls itself for each level.</summary>
+    private static Expression Any(List<Expression> tests, int start, int count) => count switch
+    {
+        0 => Expression.Constant(false),
+        1 => tests[start],
+        _ => Expression.OrElse(Any(tests, start, count / 2), Any(tests, start + (count / 2), count - (count / 2))),
+    };
 
     private Expression? Ranged(Expression side, ExpressionType comparison, Expression other) =>
         other is ConstantExpression { Value: var value } && Number(side) is { } number ? Ranged(number, comparison, value) : null;
 
-    private static Expression? Ranged(Expression number, ExpressionType comparison, object? value)
+    private Expression? Ranged(Expression number, ExpressionType comparison, object? value)
     {
         if (value is null)
         {
-            return comparison is ExpressionType.Equal or ExpressionType.NotEqual && Nullable.GetUnderlyingType(number.Type) is not null
-                ? Expression.MakeBinary(comparison, number, Expression.Constant(null, number.Type))
+            // One that takes no null is of a part that may not be there.
+            return comparison is ExpressionType.Equal or ExpressionType.NotEqual
+                ? Expression.MakeBinary(comparison, number.Type == typeof(double) ? Expression.Convert(number, typeof(double?)) : number, Expression.Constant(null, typeof(double?)))
                 : null;
         }
 
@@ -68,13 +73,18 @@ internal sealed class SingleCasts(Func<Expression, bool> covers) : ExpressionVis
         };
 
         Expression? Asked(ComparisonOperator op) => SingleRange.Of<Expression>(op, value, hasInfinities: true,
-            (ordered, bound) => Expression.MakeBinary(ordered switch
+            (ordered, bound) => double.IsInfinity(bound) && !hasInfinities ? Known(ordered) : Expression.MakeBinary(ordered switch
             {
                 ComparisonOperator.GreaterThan => ExpressionType.GreaterThan,
                 ComparisonOperator.GreaterThanOrEqual => ExpressionType.GreaterThanOrEqual,
                 ComparisonOperator.LessThan => ExpressionType.LessThan,
                 _ => ExpressionType.LessThanOrEqual,
             }, number, Expression.Constant(bound, number.Type)), Expression.AndAlso);
+
+        // No number is past an infinity, and every one is up to it.
+        Expression Known(ComparisonOperator ordered) => ordered is ComparisonOperator.GreaterThan or ComparisonOperator.LessThan ? Expression.Constant(false)
+            : Nullable.GetUnderlyingType(number.Type) is null ? Expression.Constant(true)
+            : Expression.NotEqual(number, Expression.Constant(null, number.Type));
     }
 
     /// <summary>The double a float is cast from; <c>null</c> for anything else.</summary>

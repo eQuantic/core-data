@@ -131,7 +131,7 @@ public abstract class ComputedFilterContract
         }
 
         // An aggregate takes no subquery on every engine.
-        Expression<Func<Shipment, float>> chain = x => (((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f;
+        Expression<Func<Shipment, float>> chain = x => (((((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 1f) * 0.9f) - 0.25f) * 1.2f) + 3f) * 0.3f;
         var seeded = new QueryOptions<Shipment>().Where(x => x.Code != "extreme");
         Assert.That(await Shipments(scope).SumAsync(chain, seeded), Is.EqualTo(InMemory().Sum(chain.Compile())).Within(0.01f));
         Assert.That(await ((IAggregateReadRepository<Shipment>)Shipments(scope)).MaxAsync(chain, seeded), Is.EqualTo(InMemory().Max(chain.Compile())));
@@ -169,6 +169,9 @@ public abstract class ComputedFilterContract
                      rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) == 2.9f),
                      rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) > 2.9),
                      rows => rows.Where(row => !((float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) != 2.9f)),
+                     rows => rows.Where(row => (float?)rows.Max(other => other.Weight) != null && (float?)rows.Where(other => other.Code == "none").Max(other => other.Volume) == null),
+                     rows => rows.Where(row => (float)rows.Max(other => other.Weight) <= float.PositiveInfinity && (float)rows.Max(other => other.Weight) > float.NegativeInfinity),
+                     rows => rows.Where(row => (float)rows.Max(other => other.Weight) != float.PositiveInfinity && (float?)rows.Max(other => other.Volume) < float.PositiveInfinity),
                  })
         {
             var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(customization));
