@@ -219,6 +219,8 @@ internal sealed class MongoValueRenderer(Type document)
                 return Unwrapped(widened.Type) switch
                 {
                     var type when type == typeof(decimal) => Call("$toDecimal", Value(widened.Operand)),
+                    // A whole number may have more digits than a float.
+                    var type when type == typeof(float) && ValueInterpreter.Integral(widened.Operand.Type) => Single(Call("$toDouble", Value(widened.Operand))),
                     var type when type == typeof(double) || type == typeof(float) => Call("$toDouble", Value(widened.Operand)),
                     _ => Value(widened.Operand),
                 };
@@ -229,7 +231,7 @@ internal sealed class MongoValueRenderer(Type document)
             case ConditionalValue conditional:
                 return Call("$cond", Test(conditional.Test), Value(conditional.WhenTrue), Value(conditional.Otherwise));
             case ArithmeticValue arithmetic:
-                return Computed(arithmetic);
+                return Unwrapped(arithmetic.Type) == typeof(float) ? Single(Computed(arithmetic)) : Computed(arithmetic);
             case FunctionValue function:
                 // The year of a date, and its day, are read off its own clock.
                 return Computed(OwnDates.OnItsClock(function, OwnDates.Clock));
@@ -237,6 +239,14 @@ internal sealed class MongoValueRenderer(Type document)
                 throw Unsupported(value.GetType().Name);
         }
     }
+
+    /// <summary>
+    ///     The float nearest to a number, as C# rounds what it computes from two: the server computes them as the doubles it holds.
+    ///     A float has 24 binary digits, and none below the 149th after the point.
+    /// </summary>
+    private BsonValue Single(BsonValue number) => Bind(number, value => Call("$cond", Call("$eq", value, 0), 0.0,
+        Bind(Call("$pow", 2, Call("$min", 149, Call("$subtract", 23, Call("$floor", Call("$log", Call("$abs", value), 2))))),
+            scale => Call("$divide", Call("$round", Call("$multiply", value, scale), 0), scale))));
 
     private BsonValue Computed(ArithmeticValue arithmetic)
     {

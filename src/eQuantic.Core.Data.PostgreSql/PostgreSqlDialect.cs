@@ -164,6 +164,8 @@ public sealed class PostgreSqlDialect : SqlDialect
             ? "'{}'"
             : "ARRAY[" + string.Join(", ", items.Cast<object?>().Select(item => Literal(BindValue(item)))) + "]",
         IEnumerable items and not string when AsArray(items) is { } array => Literal(array),
+        // A bare 0.1 is a decimal, which compares with a real as a double: with digits the real has not.
+        float single => $"'{single.ToString("R", global::System.Globalization.CultureInfo.InvariantCulture)}'::real",
         _ => base.Literal(value),
     };
 

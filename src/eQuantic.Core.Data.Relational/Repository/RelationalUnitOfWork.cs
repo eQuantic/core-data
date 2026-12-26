@@ -811,7 +811,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
                         ? string.Join(" AND ", configuration.Keys.Select(part => $"{Dialect.Quote(part.Name)} = {Bind(part.Read(write.Entity))}"))
                         : Dialect.LastGeneratedKeySql is { } generated ? $"{Dialect.Quote(key.Name)} = {generated}" : null;
                 command.CommandText = Dialect.InsertSql(Dialect.Quote(configuration.TableName), names, values,
-                    readBack.Select(column => Dialect.Quote(column.Name)).ToList(), keyPredicate);
+                    readBack.Select(Dialect.Selected).ToList(), keyPredicate);
                 returning = readBack.Count > 0;
                 break;
             }

@@ -185,6 +185,7 @@ else, such as a date's year to a property no document has. `Explain` shows the q
   the texts: dates within one second, or written with different offsets, may come out of order.
 - **Numbers** are doubles in Cosmos DB. What is computed from decimals is rounded to the 15 digits a double keeps, so
   `x.Fee + 0.2m == 0.3m` finds a fee of 0.1, and what is computed from floats is rounded to a float, as C# rounds it.
+  A `float` member is compared with the digits its document holds (`0.1`), which its index serves.
 - **`Count` of a list** in the document, and the `Length` of an array, count it as `Count()` does. A document without the list
   meets neither the test nor its negation, so no write takes it, unless the filter says what it counts for:
   `(x.Tags == null ? 0 : x.Tags.Count) == 0`.

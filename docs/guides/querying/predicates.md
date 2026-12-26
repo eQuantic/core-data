@@ -92,6 +92,10 @@ meaning: a half rounds to the even neighbour, `Trim()` takes off every white spa
 trailing space counts in `Length`, a day added is 24 hours across a change to summer time. The parts of a date are read
 in **UTC**, whatever the session's time zone.
 
+**A `float`** is computed, compared and read with the digits C# has of it: `x.Reading == 0.1f` finds what was saved as `0.1f`, and
+`x.Reading * 3f == 0.3f` answers as C# does. Beside a `double` (`x.Reading > 0.1`), the value is turned into the `float` that
+answers the same, so that the column's own index still serves it.
+
 **A date of yours** beside a computed one counts as it does beside the member itself. A `DateTime.Now` is the moment it is on
 PostgreSQL, MongoDB and Cassandra, and beside a member declared with `[DateStorage]` on every store; MySQL, MariaDB, SQL
 Server and Cosmos DB compare any other member with its clock. `DateTime.UtcNow` is the same on all of them. A day

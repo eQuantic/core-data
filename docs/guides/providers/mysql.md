@@ -37,6 +37,9 @@ truth lives.
   compares JSON numbers as doubles, so an integer too long for one is looked for in the column's text as
   well. A required list (or any JSON member) added to a table with rows takes its default as an
   expression, which MySQL accepts from 8.0.13.
+- A `float` is a `FLOAT` column, which both servers send as a text of six digits. Every read takes it as a `DOUBLE` instead
+  (`CAST(col AS double)`), so `1f / 3` comes back as it was saved. A `SELECT` of your own that lists such a column needs the
+  same. MySQL accepts the cast from 8.0.17.
 - Read shapes on both dialects: shaped includes ranked with `ROW_NUMBER()` (MySQL 8.0, MariaDB
   10.2 or later), relation counts as correlated subqueries, nulls placed by ordering on
   `CASE WHEN col IS NULL` (neither engine has `NULLS FIRST`), `LIMIT`/`OFFSET` pages without a count

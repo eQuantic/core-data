@@ -6,6 +6,7 @@ using eQuantic.Core.Data.Relational.Extensions;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Core.Data.Repository.Read;
+using eQuantic.Core.Data.Repository.Write;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace eQuantic.Core.Data.ComputedFilters.Contract;
@@ -89,6 +90,84 @@ public abstract class ComputedFilterContract
             var found = await Shipments(scope).GetFilteredAsync(filter.Filter);
             Assert.That(ComputedFilterShapes.Difference(filter.Text, found.Select(row => row.Id), rows.Where(filter.InMemory)), Is.Null);
         }
+    }
+
+    /// <summary>A server that writes a float as a text of six digits has it read as another one.</summary>
+    [Test]
+    public async Task A_float_is_read_as_it_was_written()
+    {
+        using var scope = await ReadingAsync();
+        var (rows, written) = (InMemory(), InMemory().ToDictionary(row => row.Id));
+
+        foreach (var row in await Shipments(scope).GetAllAsync())
+        {
+            Assert.That((row.Draft, row.Keel), Is.EqualTo((written[row.Id].Draft, written[row.Id].Keel)), $"{row.Id}, whole");
+        }
+
+        foreach (var row in await Shipments(scope).GetMappedAsync(x => new { x.Id, x.Draft, Deep = x.Keel }))
+        {
+            Assert.That((row.Draft, row.Deep), Is.EqualTo((written[row.Id].Draft, written[row.Id].Keel)), $"{row.Id}, mapped");
+        }
+
+        var one = await Shipments(scope).GetAsync(rows[4].Id);
+        Assert.That(one!.Draft, Is.EqualTo(1f / 3), "by its key");
+        Assert.That((await Shipments(scope).GetMappedAsync(x => x.Draft)).Distinct().Order(), Is.EqualTo(rows.Select(row => row.Draft).Distinct().Order()), "alone");
+        Assert.That((await Shipments(scope).GetPagedAsync(new PageRequest(1, 200), new QueryOptions<Shipment>().OrderBy(x => x.Id))).Items.Select(row => row.Draft), Is.EqualTo(rows.OrderBy(row => row.Id, StringComparer.Ordinal).Select(row => row.Draft)), "in a page");
+
+        // Not a digit less for what the store works out of them.
+        var (repository, third) = (Shipments(scope), 1f / 3);
+        var thirds = new QueryOptions<Shipment>().Where(x => x.Draft == third);
+        var aggregates = (IAggregateReadRepository<Shipment>)repository;
+        Assert.That(await aggregates.MaxAsync(x => x.Draft, thirds), Is.EqualTo(third), "the largest");
+        Assert.That(await aggregates.MinAsync(x => x.Draft * 1f, thirds), Is.EqualTo(third), "the smallest of what is computed");
+        Assert.That(await repository.SumAsync(x => x.Draft, new QueryOptions<Shipment>().Where(x => x.Id == rows[4].Id)), Is.EqualTo(third), "a sum");
+        Assert.That(await repository.SumAsync(x => x.Draft * 1f, new QueryOptions<Shipment>().Where(x => x.Id == rows[4].Id)), Is.EqualTo(third), "a sum of what is computed");
+        Assert.That(await ((IDistinctReadRepository<Shipment>)repository).GetDistinctAsync(x => x.Draft, options: thirds), Is.EqualTo(new[] { third }), "distinct");
+        var grouped = await ((IGroupedReadRepository<Shipment>)repository).GroupByAsync(x => x.Draft, g => new { g.Key, Most = g.Max(x => x.Draft), Count = g.Count() }, g => g.Max(x => x.Draft) == third);
+        Assert.That(grouped.Select(group => (group.Key, group.Most, group.Count)), Is.EqualTo(new[] { (third, third, rows.Count(row => row.Draft == third)) }), "in a group");
+
+        var unions = (IUnionQueryRunner)scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        var joined = await unions.UnionAsync(UnionQuery.All(
+            Union.Of<Shipment>().Where(x => x.Draft == third).Select(x => new Tolled { Toll = x.Draft }), Union.Of<Carrier>().Select(x => new Tolled { Toll = x.Toll })).OrderBy(row => row.Toll));
+        Assert.That(joined.Select(row => row.Toll).Distinct(), Is.EqualTo(new[] { third }), "in a union");
+    }
+
+    private sealed class Tolled
+    {
+        public float Toll { get; set; }
+    }
+
+    [Test]
+    public async Task A_float_of_a_related_row_is_read_as_it_was_written()
+    {
+        using var scope = await ReadingAsync();
+        var (third, large) = (1f / 3, 16_777_215f);
+
+        var included = (await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(nameof(Shipment.Carrier), nameof(Shipment.Legs)))).ToList();
+        Assert.That(included.Where(row => row.Carrier is not null).Select(row => row.Carrier!.Toll).Distinct(), Is.EqualTo(new[] { third }), "a reference");
+        Assert.That(included.SelectMany(row => row.Legs ?? []).Select(leg => leg.Toll).Distinct(), Is.EqualTo(new[] { large }), "a list");
+        var shaped = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(x => x.Legs, legs => legs.OrderBy(leg => leg.Id).Take(1)));
+        Assert.That(shaped.SelectMany(row => row.Legs ?? []).Select(leg => leg.Toll).Distinct(), Is.EqualTo(new[] { large }), "the first of a list");
+        Assert.That((await Shipments(scope).GetMappedAsync(x => new { x.CarrierId, x.Carrier!.Toll })).Where(row => row.CarrierId != null).Select(row => row.Toll).Distinct(), Is.EqualTo(new[] { third }), "mapped");
+    }
+
+    [Test]
+    public async Task A_float_a_write_answers_with_is_the_one_written()
+    {
+        using var scope = (await SeededAsync())();
+        var (repository, third) = (Shipments(scope), 1f / 3);
+        var row = InMemory()[0];
+
+        var kept = await ((IUpsertRepository<Shipment, string>)repository).UpsertAsync(new Shipment { Id = "new", Code = "n", Draft = third, Keel = 16_777_215f });
+        Assert.That((kept.Draft, kept.Keel), Is.EqualTo((third, 16_777_215f)), "an upsert");
+        var updated = await ((IReturningUpdateRepository<Shipment, string>)repository).UpdateAndGetAsync(x => x.Id == row.Id, x => new Shipment { Draft = x.Draft * 3f, Keel = third });
+        Assert.That(updated.Select(each => (each.Draft, each.Keel)), Is.EqualTo(new[] { (row.Draft * 3f, (float?)third) }), "an update");
+
+        // What is read is saved again as it was.
+        var read = await repository.GetAsync("new");
+        await repository.ModifyAsync(read!);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.That(await repository.CountAsync(new QueryOptions<Shipment>().Where(x => x.Id == "new" && x.Draft == third && x.Keel == 16_777_215f)), Is.EqualTo(1), "saved again");
     }
 
     /// <summary>With the machine in UTC, where CI once ran, a date of its own zone is any other one.</summary>
@@ -181,6 +260,38 @@ public abstract class ComputedFilterContract
             var refusal = Assert.CatchAsync(() => other.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync(), rule);
 
             Assert.That(refusal!.ToString(), Does.Contain(rule));
+        }
+    }
+
+    /// <summary>A rule has its number written in it, where a server may read <c>0.1</c> as a decimal, and <c>1E-05</c> as a double.</summary>
+    [Test]
+    public async Task A_rule_over_a_float_holds_a_row_as_it_is_written()
+    {
+        using var scope = (await SeededAsync(declare: shipment => shipment
+            .Check("ck_shipments_light", x => x.Code != "light" || x.Keel <= 0.1f)
+            .Check("ck_shipments_small", x => x.Code != "light" || x.Draft == 0.00001f)
+            .Check("ck_shipments_folded", x => x.Code != "light" || x.Keel * 0.7f == 0.1f * 0.7f || x.Keel == 0.2f)))();
+
+        Assert.That(await RefusalAsync(0.00001f, 0.1f), Is.Null, "a row that keeps them all");
+        Assert.That(await RefusalAsync(0.00001f, 0.2f), Does.Contain("ck_shipments_light"));
+        Assert.That(await RefusalAsync(0.00002f, 0.1f), Does.Contain("ck_shipments_small"));
+        Assert.That(await RefusalAsync(0.00001f, 0.05f), Does.Contain("ck_shipments_folded"));
+
+        async Task<string?> RefusalAsync(float draft, float keel)
+        {
+            var light = ComputedFilterShapes.Rows()[0];
+            (light.Id, light.Code, light.Draft, light.Keel) = ($"light{draft}{keel}", "light", draft, keel);
+            using var other = scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            await Shipments(other).AddAsync(light);
+            try
+            {
+                await other.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+                return null;
+            }
+            catch (Exception refusal)
+            {
+                return refusal.ToString();
+            }
         }
     }
 

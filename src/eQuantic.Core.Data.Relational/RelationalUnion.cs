@@ -30,7 +30,7 @@ internal static class RelationalUnion
             var columns = projection.Bindings.Select(binding => binding switch
             {
                 UnionColumnBinding column =>
-                    $"{dialect.Quote(Column(configuration, branch, column, index).Name)} AS {dialect.Quote(binding.Target)}",
+                    $"{dialect.Selected(Column(configuration, branch, column, index))} AS {dialect.Quote(binding.Target)}",
                 UnionConstantBinding constant => $"{Bind(constant.Value)} AS {dialect.Quote(binding.Target)}",
                 _ => throw new NotSupportedException($"Unknown union binding '{binding.GetType().Name}'."),
             });

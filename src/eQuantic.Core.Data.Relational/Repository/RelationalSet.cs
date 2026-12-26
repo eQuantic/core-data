@@ -45,7 +45,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
     private async Task<List<TEntity>> ExecuteAsync(CancellationToken cancellationToken = default)
     {
         var columns = _configuration.Columns;
-        var sql = $"SELECT {string.Join(", ", columns.Select(column => _dialect.Quote(column.Name)))} FROM {_dialect.Quote(_configuration.TableName)}";
+        var sql = $"SELECT {_dialect.Selected(columns)} FROM {_dialect.Quote(_configuration.TableName)}";
         await using var command = await _unitOfWork.CommandAsync(sql, [], cancellationToken).ConfigureAwait(false);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -76,7 +76,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         var columns = _configuration.Columns;
         var where = string.Join(" AND ",
             _configuration.Keys.Select((column, index) => $"{_dialect.Quote(column.Name)} = @p{index}"));
-        var sql = $"SELECT {string.Join(", ", columns.Select(column => _dialect.Quote(column.Name)))}"
+        var sql = $"SELECT {_dialect.Selected(columns)}"
                   + $" FROM {_dialect.Quote(_configuration.TableName)} WHERE {where}";
         await using var command = await _unitOfWork.CommandAsync(sql, values, cancellationToken).ConfigureAwait(false);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -565,7 +565,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         if (ReturnsInsertedRows)
         {
             return await SingleAsync(_dialect.InsertSql(Table, columnList, values,
-                _configuration.Columns.Select(column => _dialect.Quote(column.Name)).ToList()), parameters, cancellationToken).ConfigureAwait(false);
+                _configuration.Columns.Select(_dialect.Selected).ToList()), parameters, cancellationToken).ConfigureAwait(false);
         }
 
         await ExecuteAsync(_dialect.InsertSql(Table, columnList, values, (string?)null), parameters, cancellationToken).ConfigureAwait(false);
@@ -745,7 +745,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
 
     private string Table => _dialect.Quote(_configuration.TableName);
 
-    private string ColumnList => string.Join(", ", _configuration.Columns.Select(column => _dialect.Quote(column.Name)));
+    private string ColumnList => _dialect.Selected(_configuration.Columns);
 
     /// <summary>The columns an insert writes: all but a generated key and the store-generated ones, which the store assigns.</summary>
     private List<RelationalColumn> InsertColumns() =>

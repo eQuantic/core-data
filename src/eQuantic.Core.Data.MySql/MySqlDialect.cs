@@ -173,7 +173,17 @@ public class MySqlDialect : SqlDialect
     /// <inheritdoc />
     /// <remarks>A cast has a name of its own for a whole number (<c>signed</c>).</remarks>
     internal override string Widened(string value, Type from, Type to) =>
-        $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : IsFloating(to) ? "double" : "signed")})";
+        $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : to == typeof(float) ? "float" : to == typeof(double) ? "double" : "signed")})";
+
+    /// <inheritdoc />
+    /// <remarks>The server sends a <c>FLOAT</c> as a text of six digits, and a <c>DOUBLE</c> with all it has.</remarks>
+    internal override string Selected(string sql, Type type) => IsSingle(type) ? $"CAST({sql} AS double)" : sql;
+
+    /// <inheritdoc />
+    /// <remarks>Two floats are computed as doubles, whose digits a float has not.</remarks>
+    internal override string InItsDigits(string value, Type type) => IsSingle(type) ? $"CAST({value} AS float)" : value;
+
+    private static bool IsSingle(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float);
 
     /// <inheritdoc />
     /// <remarks>
@@ -326,6 +336,9 @@ public class MySqlDialect : SqlDialect
         // datetime holds no zone: a DateTimeOffset is stored as its instant in UTC, whatever offset it was written
         // with, and reads back as that instant (RelationalMaterializer).
         DateTimeOffset moment => moment.UtcDateTime,
+        // The driver writes a number into the statement as a text. A float's own is short of what a FLOAT column holds
+        // (0.1 for 0.100000001490116), and would equal nothing.
+        float number => (double)number,
         _ => base.BindValue(value),
     };
 

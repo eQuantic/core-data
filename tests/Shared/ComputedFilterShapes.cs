@@ -29,6 +29,10 @@ public sealed class Shipment : IEntity<string>
 
     public double? Volume { get; set; }
 
+    public float Draft { get; set; }
+
+    public float? Keel { get; set; }
+
     public int Quantity { get; set; }
 
     public int? Packs { get; set; }
@@ -83,6 +87,9 @@ public sealed class Carrier : IEntity<string>
     [Modeling.Facet(Length = 40, Comparison = Modeling.TextComparison.Ordinal)]
     public string? Name { get; set; }
 
+    /// <summary>Of more digits than a server may send.</summary>
+    public float Toll { get; set; } = 1f / 3;
+
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
@@ -107,6 +114,9 @@ public sealed class Leg : IEntity<string>
     public string? CarrierId { get; set; }
 
     public Carrier? Carrier { get; set; }
+
+    /// <summary>Of more digits than a server may send.</summary>
+    public float Toll { get; set; } = 16_777_215f;
 
     public string GetKey() => Id;
 
@@ -216,6 +226,8 @@ public static class ComputedFilterShapes
             Discount = (index % 5) switch { 0 => null, 1 => 10m, 2 => 3m, 3 => 0m, _ => 2.5m },
             Weight = (index % 9) switch { 0 => -2.5, 1 => -0.4, 2 => 0.5, 3 => 1.5, 4 => 2.5, 5 => 2.9, 6 => 16, 7 => 100.25, _ => 0 },
             Volume = (index % 6) switch { 0 => null, 1 => 2, 2 => 2.9, 3 => -2.9, 4 => 0.5, _ => 4 },
+            Draft = (index % 11) switch { 0 => 0.1f, 1 => -0.1f, 2 => 0.2f, 3 => 0.3f, 4 => 1f / 3, 5 => 16_777_216f, 6 => 2.5f, 7 => 0.7f, 8 => 1e-3f, 9 => 1.1f, _ => 0 },
+            Keel = (index % 7) switch { 0 => null, 1 => 0.2f, 2 => 0.1f, 3 => 3f, 4 => -0.7f, 5 => 0.7f, _ => 10f },
             Quantity = index % 10 - 3,
             Packs = (index % 7) switch { 0 => null, var rest => rest - 3 },
             PlacedAt = Dates[index % Dates.Length],
@@ -278,6 +290,40 @@ public static class ComputedFilterShapes
         Case("a remainder of decimals by a tenth", x => x.Total % 0.1m == 0),
         Case("a remainder of decimals by more than a tenth", x => x.Total % 0.3m == 0.1m),
         Case("a remainder of doubles", x => x.Weight % 2 == 0.5),
+        Case("a comparison of floating numbers", x => x.Draft == 0.1f),
+        Case("a comparison of floating numbers, above", x => x.Draft > 0.1f),
+        Case("a comparison of floating numbers, or the same", x => x.Keel >= 0.7f),
+        Case("a comparison of floating numbers in a list", x => new[] { 0.1f, 0.7f }.Contains(x.Draft)),
+        Case("a comparison of floating numbers with a double", x => x.Draft == 0.1 || x.Draft == 0.3f),
+        Case("a comparison of floating numbers with a double, above", x => x.Draft > 0.1),
+        Case("a comparison of floating numbers with a double, or the same", x => x.Keel >= 0.7),
+        Case("a comparison of floating numbers with a double, below", x => x.Draft < 0.7),
+        Case("a comparison of floating numbers with a double that is one", x => x.Draft <= 2.5),
+        Case("a comparison of floating numbers with a double past any of them", x => x.Draft < 1e300 && x.Keel > -1e300),
+        Case("a comparison of floating numbers in a list of doubles", x => new[] { 0.1, 2.5, 3 }.Contains(x.Draft)),
+        Case("a comparison of floating numbers, two members", x => x.Draft == x.Keel),
+        Case("a sum of floating numbers", x => x.Draft + 0.2f == 0.3f),
+        Case("a sum of floating numbers, two members", x => x.Draft + x.Keel == 0.3f),
+        Case("a sum of floating numbers that reaches past their digits", x => x.Draft + 1 == 16_777_216f),
+        Case("a difference of floating numbers", x => x.Draft - 0.1f == 0.7f - 0.1f),
+        Case("a product of floating numbers", x => x.Draft * 3 == 0.3f),
+        Case("a product of floating numbers above", x => x.Draft * 1.1f > 0.11f),
+        Case("a product of floating numbers and a whole number", x => x.Draft * x.Quantity == 0.3f),
+        Case("a quotient of floating numbers", x => x.Draft / 3 == 0.1f / 3),
+        Case("a quotient of floating numbers that leaves digits", x => 1 / (x.Draft + 3) < 0.3f),
+        Case("a negation of floating numbers", x => -x.Draft == 0.1f),
+        Case("a remainder of floating numbers", x => x.Draft % 2 == 0.5f),
+        Case("a default of floating numbers", x => (x.Keel ?? x.Draft) == 0.1f),
+        Case("a default of floating numbers computed with", x => (x.Keel ?? 0.1f) * 3 == 0.3f),
+        Case("a condition of floating numbers", x => (x.Quantity > 2 ? x.Draft : 0.7f) == 0.7f),
+        Case("a widening of floating numbers", x => (double)x.Draft + 0.2 > 0.3),
+        Case("a widening of floating numbers, summed first", x => (double)(x.Draft + 0.2f) == 0.3f),
+        Case("a product of floating numbers and a double", x => x.Draft * x.Weight > 0.25),
+        Case("a cast of floating numbers", x => (int)(x.Draft * 10) == 7),
+        Case("a cast of floating numbers alone", x => (int)x.Draft == 2),
+        Case("Math.Abs of floating numbers", x => Math.Abs(x.Draft) == 0.1f),
+        Case("Math.Round of floating numbers", x => Math.Round(x.Draft) == 2),
+        Case("Math.Max of floating numbers", x => Math.Max(x.Draft, 0.2f) == 0.2f),
         Case("a default above", x => (x.Discount ?? 0) > 2),
         Case("a default below", x => (x.Discount ?? 0) < 3),
         Case("a member as the default", x => (x.ShippedAt ?? x.PlacedAt) >= Since),

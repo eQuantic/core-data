@@ -138,6 +138,24 @@ public abstract class SqlDialect
     /// <param name="to">The wider type.</param>
     internal virtual string Widened(string value, Type from, Type to) => $"CAST({value} AS {SqlType(to)})";
 
+    /// <summary>What a statement selects to read a number whole: a server may send one as a text of fewer digits than it has.</summary>
+    /// <param name="sql">The rendered number, or any other value.</param>
+    /// <param name="type">The type it has.</param>
+    internal virtual string Selected(string sql, Type type) => sql;
+
+    /// <summary>A column as a statement selects it to read it; it has no name of its own there, so a row is read by position.</summary>
+    /// <param name="column">The column.</param>
+    internal string Selected(RelationalColumn column) => Selected(Quote(column.Name), column.StoredType);
+
+    /// <summary>The columns of a row as a statement selects them to read them.</summary>
+    /// <param name="columns">The columns, in the order they are read.</param>
+    internal string Selected(IEnumerable<RelationalColumn> columns) => string.Join(", ", columns.Select(Selected));
+
+    /// <summary>What two numbers make, in the digits C# keeps of it: an engine may compute two floats as doubles.</summary>
+    /// <param name="value">The rendered number.</param>
+    /// <param name="type">The type C# gives it.</param>
+    internal virtual string InItsDigits(string value, Type type) => value;
+
     /// <summary>A sum as C# makes it: floats are added as doubles, which keeps the digits of a small one beside a large one.</summary>
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type it has.</param>

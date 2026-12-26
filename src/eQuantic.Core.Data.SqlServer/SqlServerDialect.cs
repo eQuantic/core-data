@@ -258,10 +258,12 @@ public class SqlServerDialect : SqlDialect
     /// <inheritdoc />
     /// <remarks>
     ///     SQL Server booleans are <c>bit</c>: literals inline as <c>1</c>/<c>0</c>. Text inlines as Unicode
-    ///     (<c>N'…'</c>), as a bound value travels: a plain literal would pass through the database's code page.
+    ///     (<c>N'…'</c>), as a bound value travels: a plain literal would pass through the database's code page. A float is
+    ///     cast: <c>1E-05</c> alone is a double.
     /// </remarks>
     public override string Literal(object? value) => value switch
     {
+        float single => $"CAST({((double)single).ToString("E16", global::System.Globalization.CultureInfo.InvariantCulture)} AS real)",
         bool flag => flag ? "1" : "0",
         string text => TextLiteral(text),
         _ => base.Literal(value),

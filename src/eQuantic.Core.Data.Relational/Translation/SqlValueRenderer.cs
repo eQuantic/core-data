@@ -43,7 +43,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
                 var sides = InOneCollation([conditional.WhenTrue, conditional.Otherwise], Render);
                 return $"CASE WHEN {test} THEN {sides[0]} ELSE {sides[1]} END";
             case ArithmeticValue arithmetic:
-                return Computed(arithmetic);
+                return dialect.InItsDigits(Computed(arithmetic), arithmetic.Type);
             case FunctionValue function:
                 return Computed(function);
             default:
@@ -127,8 +127,12 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
 
     private string Computed(ArithmeticValue arithmetic)
     {
+        // A whole number beside a float is one of a float's digits in C#. A store may widen the two to a double.
+        var single = arithmetic.Type == typeof(float);
         switch (arithmetic.Operator)
         {
+            case ArithmeticOperator.Divide when single:
+                return $"({Render(arithmetic.Left)} / {Render(arithmetic.Right)})";
             case ArithmeticOperator.Divide:
                 // The dividend has the quotient's type before it is divided, so the divisor needs a cast only beside one
                 // the store may still hold as something narrower: a constant, or what was computed from one.
@@ -151,7 +155,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
 
         // Beside a value that already has the wider type the store widens the other by itself; two that both have
         // to be widened it would compute with as they are.
-        return arithmetic is { Left: WidenedValue, Right: WidenedValue }
+        return single || arithmetic is { Left: WidenedValue, Right: WidenedValue }
             ? $"({Render(arithmetic.Left)} {sign} {Render(arithmetic.Right)})"
             : $"({Stored(arithmetic.Left)} {sign} {Stored(arithmetic.Right)})";
     }
