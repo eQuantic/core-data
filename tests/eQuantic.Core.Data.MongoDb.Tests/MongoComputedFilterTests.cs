@@ -118,9 +118,9 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         }
     }
 
-    /// <summary>A date of no kind is in UTC beside a declared member and the machine's own beside any other, on both sides alike.</summary>
+    /// <summary>A date of no kind is in UTC beside a declared member and the machine's own beside any other, and one beside a day is its clock.</summary>
     [Test]
-    public async Task A_value_beside_a_declared_date_is_one_moment_wherever_it_is_written([Values] DateTimeKind kind)
+    public async Task A_value_is_what_it_is_beside_the_member_it_is_compared_with([Values] DateTimeKind kind)
     {
         using var database = NewDatabase(_ => { });
         using var scope = database.NewScope();
@@ -130,21 +130,25 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         [
             .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"placed {hours}", PlacedAt = noon.AddHours(hours) }),
             .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"sent {hours}", PlacedAt = noon, SentAt = noon.AddHours(hours) }),
+            .. Enumerable.Range(-2, 5).Select(days => new Sending { Id = $"day {days}", PlacedAt = noon.AddHours(1), Day = noon.Date.AddDays(days) }),
         ];
         await sendings.AddRangeAsync(rows);
         await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
-        var value = DateTime.SpecifyKind(noon, kind);
-        var moment = kind == DateTimeKind.Local ? value.ToUniversalTime() : noon;
+        var (value, today) = (DateTime.SpecifyKind(noon, kind), DateTime.SpecifyKind(noon.Date, kind));
+        var (declared, plain) = (kind == DateTimeKind.Local ? value.ToUniversalTime() : noon, value.ToUniversalTime());
         DateTime[] values = [value];
 
         foreach (var (filter, expected) in new (Expression<Func<Sending, bool>>, Func<Sending, bool>)[]
                  {
-                     (x => (x.SentAt ?? value) > x.PlacedAt, x => (x.SentAt ?? moment) > x.PlacedAt),
-                     (x => x.PlacedAt < (x.SentAt ?? value), x => (x.SentAt ?? moment) > x.PlacedAt),
-                     (x => values.Contains(x.SentAt ?? value), x => (x.SentAt ?? moment) == moment),
-                     (x => (x.SentAt ?? value).AddHours(x.Hours) >= value, x => (x.SentAt ?? moment) >= moment),
-                     (x => (x.SentAt ?? x.PlacedAt) >= value, x => (x.SentAt ?? x.PlacedAt) >= moment),
-                     (x => (x.Hours == 0 ? x.PlacedAt : x.SentAt) >= value, x => x.PlacedAt >= moment),
+                     (x => (x.SentAt ?? value) > x.PlacedAt, x => (x.SentAt ?? plain) > x.PlacedAt),
+                     (x => x.PlacedAt < (x.SentAt ?? value), x => (x.SentAt ?? plain) > x.PlacedAt),
+                     (x => values.Contains(x.SentAt ?? value), x => (x.SentAt ?? declared) == declared),
+                     (x => (x.SentAt ?? value).AddHours(x.Hours) >= value, x => (x.SentAt ?? declared) >= declared),
+                     (x => (x.SentAt ?? x.PlacedAt) >= value, x => x.SentAt == null ? x.PlacedAt >= plain : x.SentAt >= declared),
+                     (x => values.Contains(x.SentAt ?? x.PlacedAt), x => x.SentAt == null ? x.PlacedAt == plain : x.SentAt == declared),
+                     (x => (x.Hours == 0 ? x.PlacedAt : x.SentAt) >= value, x => x.PlacedAt >= plain),
+                     (x => x.PlacedAt >= (x.Day ?? value), x => x.PlacedAt >= (x.Day ?? plain)),
+                     (x => x.Day == (x.SentAt ?? today), x => x.Day == noon.Date),
                  })
         {
             Assert.That((await sendings.GetFilteredAsync(filter)).Select(sending => sending.Id).Order(), Is.EqualTo(rows.Where(expected).Select(sending => sending.Id).Order()), filter.ToString());
@@ -163,6 +167,13 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
 
         Assert.That((await sendings.GetFilteredAsync(x => (x.ReadAt ?? x.PlacedAt) == DateTime.MinValue)).Select(sending => sending.Id), Is.EqualTo(new[] { "first" }));
         Assert.That((await sendings.GetFilteredAsync(x => (x.ReadAt ?? x.PlacedAt) == DateTime.MaxValue)).Select(sending => sending.Id), Is.EqualTo(new[] { "last" }));
+
+        // A declared member moves them as it moves any other local date.
+        var (first, last) = (DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Local), DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Local));
+        await sendings.AddRangeAsync([new Sending { Id = "sent first", SentAt = first }, new Sending { Id = "sent last", SentAt = last }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.That((await sendings.GetFilteredAsync(x => x.SentAt!.Value.AddHours(x.Hours) == first)).Select(sending => sending.Id), Is.EqualTo(new[] { "sent first" }));
+        Assert.That((await sendings.GetFilteredAsync(x => (x.SentAt ?? x.ReadAt) == last)).Select(sending => sending.Id), Is.EqualTo(new[] { "sent last" }));
     }
 
     [Test]
@@ -292,6 +303,9 @@ public sealed class Sending : IEntity<string>
 
     [Modeling.DateStorage(Precision = 3)]
     public DateTime? SentAt { get; set; }
+
+    [BsonDateTimeOptions(DateOnly = true)]
+    public DateTime? Day { get; set; }
 
     public int Hours { get; set; }
 

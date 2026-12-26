@@ -52,9 +52,12 @@ public static partial class FilterInterpreter
             return new ConstantFilter(op == ComparisonOperator.NotEqual);
         }
 
-        (left, right) = OwnDates.Beside(left, right);
-        return new ValueFilter(left, op, right);
+        var filter = new ValueFilter(left, op, right);
+        return OwnDates.Read(filter, OnACalendar, OwnDates.AsGiven) ?? filter;
     }
+
+    /// <summary>A day has a clock alone, on every store; what a date is beside any other is the store's to say.</summary>
+    private static Func<DateTime, DateTime>? OnACalendar(QueryValue source) => source is ConstantValue ? null : OwnDates.IsDay(source) ? OwnDates.Clock : OwnDates.AsGiven;
 
     private static bool NeverFolds(QueryValue folded, QueryValue value) => value is ConstantValue { Value: string text } && folded switch
     {
@@ -325,16 +328,8 @@ public static partial class FilterInterpreter
     /// <summary>What the store computes, among values known beforehand: <c>years.Contains(x.PlacedAt.Year)</c>.</summary>
     private static QueryFilter Among(QueryValue value, IReadOnlyList<object?> values)
     {
-        if (!OwnDates.HasDay(value))
-        {
-            return new ValueInFilter(value, values);
-        }
-
-        var pairs = values.Select(each => OwnDates.Beside(value, new ConstantValue(each, each?.GetType() ?? typeof(object)))).ToList();
-        return pairs.TrueForAll(pair => pair.Right is ConstantValue)
-            ? new ValueInFilter(pairs.Count > 0 ? pairs[0].Left : value, pairs.Select(pair => ((ConstantValue)pair.Right).Value).ToList())
-            // A choice between a day and a date reads a value of the list in one way on each side.
-            : new LogicalFilter(LogicalOperator.Or, pairs.Select(pair => new ValueFilter(pair.Left, ComparisonOperator.Equal, pair.Right)).ToList<QueryFilter>());
+        var filter = new ValueInFilter(value, values);
+        return OwnDates.Read(filter, OnACalendar, OwnDates.AsGiven) ?? filter;
     }
 
     // ---------------------------------------------------------------- members

@@ -112,11 +112,21 @@ public abstract class ComputedFilterContract
         using var scope = (await SeededAsync(declare: shipment => shipment.DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)))();
         var value = new DateTime(2026, 3, 8, 1, 30, 0, kind);
 
-        var found = (await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt ?? value) > x.PlacedAt)).ToList();
+        // In each part the value is what it is beside the column it is compared with there.
+        var expected = (await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt != null && x.ShippedAt > x.PlacedAt) || (x.ShippedAt == null && x.PlacedAt < value))).ToList();
+        var found = await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt ?? value) > x.PlacedAt);
         var swapped = await Shipments(scope).GetFilteredAsync(x => x.PlacedAt < (x.ShippedAt ?? value));
 
-        Assert.That(found, Has.Count.InRange(1, InMemory().Count - 1));
-        Assert.That(ComputedFilterShapes.Difference("the sides swapped", swapped.Select(row => row.Id), found), Is.Null);
+        Assert.That(expected, Has.Count.InRange(1, InMemory().Count - 1));
+        Assert.That(ComputedFilterShapes.Difference("a default beside a plain column", found.Select(row => row.Id), expected), Is.Null);
+        Assert.That(ComputedFilterShapes.Difference("the sides swapped", swapped.Select(row => row.Id), expected), Is.Null);
+
+        // And so it is beside a choice between the two.
+        var plain = (await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt != null && x.ShippedAt >= value) || (x.ShippedAt == null && x.PlacedAt >= value))).ToList();
+        var chosen = await Shipments(scope).GetFilteredAsync(x => value <= (x.ShippedAt ?? x.PlacedAt));
+
+        Assert.That(plain, Has.Count.InRange(1, InMemory().Count - 1));
+        Assert.That(ComputedFilterShapes.Difference("a choice between the two", chosen.Select(row => row.Id), plain), Is.Null);
     }
 
     /// <summary>A converter is handed the application's own date, whatever the other side of the choice is compared with.</summary>
@@ -135,6 +145,16 @@ public abstract class ComputedFilterContract
 
         Assert.That(expected.Any(row => row.ShippedAt is null), Is.True);
         Assert.That(ComputedFilterShapes.Difference("a choice of two columns", found.Select(row => row.Id), expected), Is.Null);
+
+        // Two dates of the application's are two moments there, and the row that has neither column is asked of them.
+        var now = kind == DateTimeKind.Local ? DateTime.Now : DateTime.SpecifyKind(DateTime.UtcNow, kind);
+        var (lately, soon) = (DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow.AddMinutes(5));
+        var neither = InMemory().Where(row => row is { ShippedAt: null, ReturnedAt: null }).Select(row => row.Id).ToList();
+        var due = await Shipments(scope).GetFilteredAsync(x => x.ShippedAt == null && x.ReturnedAt == null
+            && (x.ShippedAt ?? x.ReturnedAt ?? now) >= lately && (x.ShippedAt ?? x.ReturnedAt ?? now) <= soon);
+
+        Assert.That(neither, Is.Not.Empty);
+        Assert.That(due.Select(row => row.Id), Is.EquivalentTo(neither));
     }
 
     [Test]
