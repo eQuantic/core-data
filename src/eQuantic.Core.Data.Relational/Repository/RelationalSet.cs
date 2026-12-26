@@ -278,7 +278,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
         // The conflict filter names a partial unique index's predicate, which PostgreSQL matches when it plans the
         // statement: written with its values in place, it still matches once the driver has prepared the statement and the
         // store plans it once for any value — bound as parameters, it matched nothing after a few executions.
-        var filter = conflictFilter is null ? null : ConflictFilter(FilterInterpreter.Interpret(conflictFilter));
+        var filter = conflictFilter is null ? null : ConflictFilter(FilterInterpreter.Interpret(PredicateNormalizer.Declared(conflictFilter)));
 
         var sql = _dialect.UpsertSql(Table, insertColumns.Select(column => _dialect.Quote(column.Name)).ToList(), insertValues,
             target.Select(column => _dialect.Quote(column.Name)).ToList(), targetValues, filter, assignments,
@@ -783,7 +783,7 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
             : $"{_dialect.Quote(column.Name)} IS NULL").ToList();
         if (conflictFilter is not null)
         {
-            clauses.Add(SqlFilterRenderer.Render(_dialect, _configuration, FilterInterpreter.Interpret(conflictFilter), parameters));
+            clauses.Add(SqlFilterRenderer.Render(_dialect, _configuration, FilterInterpreter.Interpret(PredicateNormalizer.Declared(conflictFilter)), parameters));
         }
 
         return string.Join(" AND ", clauses);

@@ -170,6 +170,15 @@ public sealed class PostgreSqlDialect : SqlDialect
     };
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     A double past the largest float, or too small for the smallest, fails the statement where C# makes infinity or zero of
+    ///     it: each is made here. Halfway past the largest is infinity already, and halfway to the smallest is zero still.
+    /// </remarks>
+    internal override string Widened(string value, Type from, Type to) => WidenedValue.Drops(from, to) && from != typeof(decimal) && from != typeof(decimal?)
+        ? $"CAST(CASE WHEN ABS({value}) >= 3.4028235677973366E38 THEN SIGN({value}) * 'Infinity'::float8 WHEN ABS({value}) <= 7.006492321624085E-46 THEN 0 ELSE {value} END AS real)"
+        : base.Widened(value, from, to);
+
+    /// <inheritdoc />
     internal override string FormerLiteral(object? value) => value is float single && float.IsFinite(single) ? base.Literal(value) : Literal(value);
 
     /// <inheritdoc />

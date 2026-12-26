@@ -61,7 +61,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
 
     /// <summary>The value under a widening the store makes by itself beside the other one.</summary>
     public static QueryValue Native(QueryValue value, QueryValue other) =>
-        value is WidenedValue widened && other is not WidenedValue && !(widened.Rounds && Unwrapped(widened.Type) == typeof(float)) ? widened.Operand : value;
+        value is WidenedValue widened && other is not WidenedValue && !widened.Rounds ? widened.Operand : value;
 
     /// <summary>The column a value is read from as it is, and how the statement names it; <c>null</c> for one the store computes.</summary>
     public (RelationalColumn Column, string Sql)? Column(QueryValue value) => value switch

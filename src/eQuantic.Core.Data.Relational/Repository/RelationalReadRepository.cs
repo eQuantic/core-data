@@ -474,7 +474,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 };
             }
 
-            plan.Parameters.Add(_dialect.BindValue(comparison.Value));
+            plan.Parameters.Add(_dialect.Compared(comparison.Value));
             return Answered($"{fragment} {ComparisonToken(comparison.Operator)} @p{plan.Parameters.Count - 1}", fragment);
         }
 

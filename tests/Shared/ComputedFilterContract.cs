@@ -92,6 +92,22 @@ public abstract class ComputedFilterContract
         }
     }
 
+    [Test]
+    public async Task A_double_no_float_has_is_compared_as_the_float_C_sharp_casts_it_to()
+    {
+        using var scope = (await SeededAsync())();
+        await Shipments(scope).AddRangeAsync(ComputedFilterShapes.Extremes());
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.Multiple(async () =>
+        {
+            foreach (var filter in ComputedFilterShapes.AskedOfExtremes())
+            {
+                var found = (await Shipments(scope).GetFilteredAsync(filter)).Where(row => row.Code == "extreme").Select(row => row.Id);
+                Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found, ComputedFilterShapes.Extremes().Where(filter.Compile())), Is.Null);
+            }
+        });
+    }
+
     /// <summary>A server that writes a float as a text of six digits has it read as another one.</summary>
     [Test]
     public async Task A_float_is_read_as_it_was_written()

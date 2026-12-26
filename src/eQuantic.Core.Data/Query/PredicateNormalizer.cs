@@ -73,6 +73,13 @@ public static class PredicateNormalizer
 
     private static bool HasUnknownLabel(Type enumType) => Modeling.EnumLabels.Unknown(enumType) is not null;
 
+    /// <summary>
+    ///     A predicate of the model, an index's or a check's, which is written as it was declared but for a cast: SQL Server takes
+    ///     none in a filtered index.
+    /// </summary>
+    /// <param name="predicate">The predicate, as it was declared.</param>
+    internal static LambdaExpression Declared(LambdaExpression predicate) => (LambdaExpression)SingleCasts.Instance.Visit(predicate);
+
     /// <summary><c>Enumerable.Contains(values, item, null)</c> as <c>Enumerable.Contains(values, item)</c>, which translators know.</summary>
     private sealed class NoComparer : ExpressionVisitor
     {
@@ -94,7 +101,7 @@ public static class PredicateNormalizer
     private sealed class Predicates(Func<Expression, bool>? keep) : ExpressionVisitor
     {
         protected override Expression VisitLambda<T>(Expression<T> node) =>
-            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(Singles.Instance.Visit(node.EvaluateValues(keep))) : base.VisitLambda(node);
+            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(SingleCasts.Instance.Visit(Singles.Instance.Visit(node.EvaluateValues(keep)))) : base.VisitLambda(node);
     }
 
     /// <summary>
@@ -109,29 +116,32 @@ public static class PredicateNormalizer
         private static readonly MethodInfo Contains = typeof(Enumerable).GetMethods()
             .Single(method => method.Name == nameof(Enumerable.Contains) && method.GetParameters().Length == 2).MakeGenericMethod(typeof(float));
 
-        protected override Expression VisitBinary(BinaryExpression node) =>
-            base.VisitBinary(node) is BinaryExpression { Method: null } binary
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            var visited = base.VisitBinary(node);
+            return visited is BinaryExpression { Method: null } binary
                 ? Beside(binary.Left, binary.NodeType, binary.Right) ?? Beside(binary.Right, Turned(binary.NodeType), binary.Left) ?? binary
-                : node;
+                : visited;
+        }
 
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
             var visited = base.VisitMethodCall(node);
-            if (visited is not MethodCallExpression { Method.Name: nameof(Enumerable.Contains) } call)
+            return Membership(visited) is { } test && Doubles(test.Source) is { } values && Widened(test.Item) is { } single && single.Type == typeof(float)
+                ? Expression.Call(Contains, Expression.Constant(values.Where(value => (float)value == value || double.IsNaN(value)).Select(value => (float)value).ToArray()), single)
+                : visited;
+        }
+
+        /// <summary>The list and the value of a <c>Contains</c> with no comparer; <c>null</c> for anything else.</summary>
+        public static (Expression Source, Expression Item)? Membership(Expression node)
+        {
+            if (node is not MethodCallExpression { Method.Name: nameof(Enumerable.Contains) } call)
             {
-                return visited;
+                return null;
             }
 
             Expression[] operands = call.Object is { } list ? [list, .. call.Arguments] : [.. call.Arguments];
-            // The third is a comparer, and none.
-            if (operands is [_, _, ConstantExpression { Value: null }])
-            {
-                operands = operands[..2];
-            }
-
-            return operands is [var source, var item] && Doubles(source) is { } values && Widened(item) is { } single && single.Type == typeof(float)
-                ? Expression.Call(Contains, Expression.Constant(values.Where(value => (float)value == value || double.IsNaN(value)).Select(value => (float)value).ToArray()), single)
-                : visited;
+            return operands.Length == 2 || operands is [_, _, ConstantExpression { Value: null }] ? (operands[0], operands[1]) : null;
         }
 
         /// <summary>The values of a list the application gave, or wrote in the filter.</summary>
@@ -170,7 +180,7 @@ public static class PredicateNormalizer
                 ? single
                 : null;
 
-        private static ExpressionType Turned(ExpressionType comparison) => comparison switch
+        public static ExpressionType Turned(ExpressionType comparison) => comparison switch
         {
             ExpressionType.LessThan => ExpressionType.GreaterThan,
             ExpressionType.LessThanOrEqual => ExpressionType.GreaterThanOrEqual,
@@ -178,6 +188,89 @@ public static class PredicateNormalizer
             ExpressionType.GreaterThanOrEqual => ExpressionType.LessThanOrEqual,
             _ => comparison,
         };
+    }
+
+    /// <summary>
+    ///     A double cast to a float and compared with a value, as the doubles the cast makes that value of: every one up to halfway
+    ///     to the next float on either side. The member is compared as it is, which its index serves, and nothing is cast.
+    /// </summary>
+    private sealed class SingleCasts : ExpressionVisitor
+    {
+        public static readonly SingleCasts Instance = new();
+
+        /// <summary>Each value of a list is two comparisons, and an engine takes only so many parameters.</summary>
+        private const int LongestOfRanges = 64;
+
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            var visited = base.VisitBinary(node);
+            return visited is BinaryExpression { Method: null } binary
+                ? Ranged(binary.Left, binary.NodeType, binary.Right) ?? Ranged(binary.Right, Singles.Turned(binary.NodeType), binary.Left) ?? binary
+                : visited;
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            var visited = base.VisitMethodCall(node);
+            return Singles.Membership(visited) is { } test && Number(test.Item) is { } number
+                   && Values(test.Source)?.Distinct().ToList() is { Count: > 0 and <= LongestOfRanges } values && !values.Any(value => value is float.NaN)
+                   && (Nullable.GetUnderlyingType(number.Type) is not null || values.TrueForAll(value => value is not null))
+                ? values.Select(value => value is { } single ? Is(number, single) : Expression.Equal(number, Expression.Constant(null, number.Type))).Aggregate(Expression.OrElse)
+                : visited;
+        }
+
+        private static IEnumerable<float?>? Values(Expression source) => source switch
+        {
+            ConstantExpression { Value: IEnumerable<float> values } => values.Select(value => (float?)value),
+            ConstantExpression { Value: IEnumerable<float?> values } => values,
+            NewArrayExpression { NodeType: ExpressionType.NewArrayInit } written when written.Expressions.All(each => each is ConstantExpression)
+                                                                                      && (written.Type == typeof(float[]) || written.Type == typeof(float?[])) =>
+                written.Expressions.Select(each => (float?)((ConstantExpression)each).Value),
+            _ => null,
+        };
+
+        private static Expression? Ranged(Expression side, ExpressionType comparison, Expression other)
+        {
+            if (other is not ConstantExpression { Value: float value } || float.IsNaN(value) || Number(side) is not { } number)
+            {
+                return null;
+            }
+
+            var range = SingleRange.Of(value);
+            return comparison switch
+            {
+                ExpressionType.Equal => Is(number, value),
+                ExpressionType.NotEqual => Expression.Not(Is(number, value)),
+                ExpressionType.GreaterThanOrEqual => AtLeast(number, range),
+                ExpressionType.LessThanOrEqual => AtMost(number, range),
+                // Past every float there is nothing.
+                ExpressionType.GreaterThan => double.IsInfinity(range.To) ? Expression.Constant(false)
+                    : Expression.MakeBinary(range.HoldsItsEnds ? ExpressionType.GreaterThan : ExpressionType.GreaterThanOrEqual, number, Expression.Constant(range.To, number.Type)),
+                ExpressionType.LessThan => double.IsInfinity(range.From) ? Expression.Constant(false)
+                    : Expression.MakeBinary(range.HoldsItsEnds ? ExpressionType.LessThan : ExpressionType.LessThanOrEqual, number, Expression.Constant(range.From, number.Type)),
+                _ => null,
+            };
+        }
+
+        private static Expression Is(Expression number, float value) => SingleRange.Of(value) is var range && double.IsInfinity(range.From) ? AtMost(number, range)
+            : double.IsInfinity(range.To) ? AtLeast(number, range)
+            : Expression.AndAlso(AtLeast(number, range), AtMost(number, range));
+
+        private static Expression AtLeast(Expression number, SingleRange range) => double.IsInfinity(range.From) ? Any(number)
+            : Expression.MakeBinary(range.HoldsItsEnds ? ExpressionType.GreaterThanOrEqual : ExpressionType.GreaterThan, number, Expression.Constant(range.From, number.Type));
+
+        private static Expression AtMost(Expression number, SingleRange range) => double.IsInfinity(range.To) ? Any(number)
+            : Expression.MakeBinary(range.HoldsItsEnds ? ExpressionType.LessThanOrEqual : ExpressionType.LessThan, number, Expression.Constant(range.To, number.Type));
+
+        private static Expression Any(Expression number) => Nullable.GetUnderlyingType(number.Type) is null ? Expression.Constant(true)
+            : Expression.NotEqual(number, Expression.Constant(null, number.Type));
+
+        /// <summary>The double a float is cast from; <c>null</c> for anything else.</summary>
+        private static Expression? Number(Expression side) =>
+            side is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: var number }
+            && (Nullable.GetUnderlyingType(side.Type) ?? side.Type) == typeof(float) && (Nullable.GetUnderlyingType(number.Type) ?? number.Type) == typeof(double)
+                ? number
+                : null;
     }
 
     /// <summary>

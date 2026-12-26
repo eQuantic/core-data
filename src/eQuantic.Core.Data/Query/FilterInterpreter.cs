@@ -252,12 +252,12 @@ public static partial class FilterInterpreter
             return new ComparisonFilter(nullable, op, null);
         }
 
-        if (Path(binary.Left) is { } leftMember && IsValue(binary.Right) && !(IsRounded(binary.Left) && Value(binary.Right) is not null))
+        if (Path(binary.Left) is { } leftMember && IsValue(binary.Right) && IsTheMember(binary.Left, binary.Right))
         {
             return new ComparisonFilter(leftMember, op, Value(binary.Right));
         }
 
-        if (Path(binary.Right) is { } rightMember && IsValue(binary.Left) && !(IsRounded(binary.Right) && Value(binary.Left) is not null))
+        if (Path(binary.Right) is { } rightMember && IsValue(binary.Left) && IsTheMember(binary.Right, binary.Left))
         {
             return new ComparisonFilter(rightMember, Flip(op), Value(binary.Left));
         }

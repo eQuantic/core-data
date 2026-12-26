@@ -241,6 +241,30 @@ public static class ComputedFilterShapes
     }
 
     /// <summary>What a filter's rows differ by from LINQ to Objects', or null.</summary>
+    /// <summary>Rows with the doubles that no float has: past the largest one, halfway to it, and too small for the smallest.</summary>
+    public static List<Shipment> Extremes(string category = "") =>
+        Rows(category).Take(9).Zip(new[] { 1e300, -1e300, 3.4028235E38, 3.4028235677973366E38, 1e-50, 2.9, 2.9000000953674316, -0.4, 3e38 }, (row, weight) =>
+        {
+            (row.Id, row.Code, row.Weight, row.Volume) = ($"{category}extreme{weight}", "extreme", weight, weight > 1 ? weight : null);
+            row.Draft = weight == 3e38 ? 3e38f : 2.9f;
+            return row;
+        }).ToList();
+
+    /// <summary>What is asked of them: each answers as C# does, and none fails the statement for a row it cannot cast.</summary>
+    public static IEnumerable<Expression<Func<Shipment, bool>>> AskedOfExtremes()
+    {
+        var many = Enumerable.Range(0, 200).Select(index => index + 0.5f).Append(2.9f).Append(float.MaxValue).ToArray();
+        return
+        [
+            x => (float)x.Weight == 2.9f, x => (float)x.Weight != 2.9f, x => (float)x.Weight > 2.9f, x => (float)x.Weight <= 2.9f, x => 2.9f <= (float)x.Weight, x => !((float)x.Weight < 2.9f),
+            x => (float)x.Weight == float.MaxValue, x => (float)x.Weight > float.MaxValue, x => (float)x.Weight == float.PositiveInfinity, x => (float)x.Weight < float.PositiveInfinity,
+            x => (float)x.Weight <= float.NegativeInfinity, x => (float)x.Weight > float.NegativeInfinity, x => (float)x.Weight == 0f, x => (float)x.Weight > 2.9,
+            x => (float?)x.Volume == 2.9f, x => (float?)x.Volume != 2.9f, x => !((float?)x.Volume > 2.9f), x => (float?)x.Volume <= float.PositiveInfinity, x => (float?)x.Volume == null,
+            x => new[] { 2.9f, float.MaxValue }.Contains((float)x.Weight), x => !new[] { 2.9f, float.PositiveInfinity }.Contains((float)x.Weight), x => many.Contains((float)x.Weight),
+            x => new float?[] { 2.9f, null }.Contains((float?)x.Volume), x => (float)x.Weight >= x.Draft, x => (float)x.Weight == x.Draft, x => (float)x.Weight < x.Draft,
+        ];
+    }
+
     public static string? Difference(string filter, IEnumerable<string> actual, IEnumerable<Shipment> expected)
     {
         var found = actual.ToHashSet();

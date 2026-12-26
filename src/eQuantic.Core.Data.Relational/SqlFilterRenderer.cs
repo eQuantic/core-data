@@ -593,7 +593,7 @@ internal static class SqlFilterRenderer
                 throw new NotSupportedException("Only a constant can be bound here; a reference to another row cannot.");
             }
 
-            parameters.Add(dialect.BindValue(value));
+            parameters.Add(dialect.Compared(value));
             return "@p" + (parameters.Count - 1);
         }
     }

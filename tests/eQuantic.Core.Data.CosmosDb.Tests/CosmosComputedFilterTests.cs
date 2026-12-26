@@ -75,6 +75,21 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
         return partition;
     }
 
+    [Test]
+    public async Task A_double_no_float_has_is_compared_as_the_float_C_sharp_casts_it_to()
+    {
+        var partition = $"{Partition}-extremes";
+        await WriteAsync(CosmosTestServer.ShipmentsContainer, partition, absent: false, ComputedFilterShapes.Extremes());
+        Assert.Multiple(async () =>
+        {
+            foreach (var filter in ComputedFilterShapes.AskedOfExtremes())
+            {
+                var found = await Shipments.GetFilteredAsync(Within(partition, filter));
+                Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found.Select(row => row.Id), ComputedFilterShapes.Extremes().Where(filter.Compile())), Is.Null);
+            }
+        });
+    }
+
     /// <summary>The serializer writes a float with its own digits, an increment leaves a double's, and another writer may leave any.</summary>
     [Test]
     public async Task A_float_is_found_by_what_it_reads_as_whatever_digits_the_document_has()
@@ -119,6 +134,7 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
                      {
                          x => tenths.Contains(x.Keel), x => !tenths.Contains(x.Keel), x => orNone.Contains(x.Keel), x => !orNone.Contains(x.Keel), x => doubles.Contains(x.Draft),
                          x => tenths.Contains(x.Keel * 2f), x => x.Keel * 2f == x.Keel * 3f, x => x.Keel * 2f == float.NegativeInfinity, x => new[] { float.NaN }.Contains(x.Draft), x => new[] { float.PositiveInfinity }.Contains(x.Draft),
+                         x => new[] { 0.2, double.PositiveInfinity }.Contains((double)x.Draft * 2), x => new[] { 0.1f, float.PositiveInfinity }.Contains(x.Keel ?? x.Draft),
                      })
             {
                 Assert.That((await Shipments.GetFilteredAsync(Within(partition, filter))).Select(row => row.Id),

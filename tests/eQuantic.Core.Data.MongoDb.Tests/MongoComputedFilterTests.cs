@@ -68,6 +68,22 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
     ];
 
     [Test]
+    public async Task A_double_no_float_has_is_compared_as_the_float_C_sharp_casts_it_to()
+    {
+        using var scope = (await SeededAsync(absent: false)).NewScope();
+        await Shipments(scope).AddRangeAsync(ComputedFilterShapes.Extremes());
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.Multiple(async () =>
+        {
+            foreach (var filter in ComputedFilterShapes.AskedOfExtremes())
+            {
+                var found = (await Shipments(scope).GetFilteredAsync(filter)).Where(row => row.Code == "extreme").Select(row => row.Id);
+                Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found, ComputedFilterShapes.Extremes().Where(filter.Compile())), Is.Null);
+            }
+        });
+    }
+
+    [Test]
     public async Task A_float_at_either_end_of_what_one_holds_is_computed_as_CSharp_does()
     {
         using var scope = (await SeededAsync(absent: false)).NewScope();

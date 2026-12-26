@@ -41,6 +41,10 @@ public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
             Assert.That((await Shipments(scope).GetFilteredAsync(filter)).Where(row => row.Code == "huge" && row.Draft > 0f).Select(row => row.Draft), Is.EquivalentTo(new[] { 3e38f, 3.1e38f }), filter.ToString());
         }
 
+        // As many as it takes to be written once.
+        Assert.That(await Shipments(scope).GetFilteredAsync(x => x.Code == "huge" && x.Draft > 0f && x.Draft * 2f * 2f * 2f * 2f * 2f <= float.MaxValue), Is.Empty);
+        Assert.That(new MySqlDialect().BindValue(float.PositiveInfinity), Is.EqualTo(double.PositiveInfinity), "what a row is written with is what it has, which the server refuses");
+
         // The largest float as it is usually written is a little more than it, and is it still.
         var largest = ComputedFilterShapes.Rows()[0];
         (largest.Id, largest.Weight) = ("largest", 3.4028235E38);

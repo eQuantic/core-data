@@ -186,7 +186,7 @@ public class MySqlDialect : SqlDialect
     /// <remarks>
     ///     Two floats are computed as doubles, whose digits a float has not. From halfway past the largest float C# has infinity,
     ///     which the server has not: <see cref="Infinite" /> stands for it. That writes the number three times, so one computed of
-    ///     many is held to the largest float instead, which is still past any other.
+    ///     many is rounded by its half instead, which leaves any that is past the largest float past it still.
     /// </remarks>
     internal override string InItsDigits(string value, Type type)
     {
@@ -196,14 +196,24 @@ public class MySqlDialect : SqlDialect
         }
 
         // A cast past the largest float fails the statement.
-        var single = $"CAST(LEAST(GREATEST({value}, -3.4028234663852886E38), 3.4028234663852886E38) AS float)";
-        return value.Length > LongestWrittenAgain ? single : $"IF(ABS({value}) >= 3.4028235677973366E38, SIGN({value}) * 1E150, {single})";
+        return value.Length > LongestWrittenAgain
+            ? $"({Held($"{value} * 5E-1")} * 2E0)"
+            : $"IF(ABS({value}) >= 3.4028235677973366E38, SIGN({value}) * 1E150, {Held(value)})";
+
+        static string Held(string number) => $"CAST(LEAST(GREATEST({number}, -3.4028234663852886E38), 3.4028234663852886E38) AS float)";
     }
 
     private const int LongestWrittenAgain = 500;
 
     /// <summary>What stands for a float's infinity: past any float, multiplied by one or divided by one, and still a double when squared.</summary>
     private const double Infinite = 1E150;
+
+    /// <inheritdoc />
+    internal override object? Compared(object? value) =>
+        value is float number && float.IsInfinity(number) ? Math.CopySign(Infinite, number) : base.Compared(value);
+
+    /// <inheritdoc />
+    internal override object? Computed(object value) => Compared(value);
 
     /// <inheritdoc />
     internal override bool MayHold(object? value) => value switch
@@ -368,7 +378,7 @@ public class MySqlDialect : SqlDialect
         DateTimeOffset moment => moment.UtcDateTime,
         // The driver writes a number into the statement as a text. A float's own is short of what a FLOAT column holds
         // (0.1 for 0.100000001490116), and would equal nothing.
-        float number => float.IsInfinity(number) ? Math.CopySign(Infinite, number) : (double)number,
+        float number => (double)number,
         _ => base.BindValue(value),
     };
 

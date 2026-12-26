@@ -195,6 +195,10 @@ public abstract class SqlDialect
     /// <param name="column">The column.</param>
     internal virtual string ComputedDate(string sql, RelationalColumn column) => sql;
 
+    /// <summary>A value a column is compared with, as the driver takes it: one no column holds may still be greater than all it does.</summary>
+    /// <param name="value">The value, in the form the column stores.</param>
+    internal virtual object? Compared(object? value) => BindValue(value);
+
     /// <summary>A constant as what a value is computed from, and compared with one, in the form <see cref="ComputedDate" /> gives a date.</summary>
     /// <param name="value">The constant.</param>
     internal virtual object? Computed(object value) => BindValue(value);

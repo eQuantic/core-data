@@ -71,6 +71,13 @@ public static partial class FilterInterpreter
             throw new NotSupportedException("A value computed from a scalar of the queried set is not a value a store computes from mapped members and constants.");
         }
 
+        var (lambda, scope) = Rebuilt(node);
+        return ValueInterpreter.Interpret(lambda.Body, scope);
+    }
+
+    /// <summary>An operand as the expression it was, with the rows it reads.</summary>
+    private static (LambdaExpression Lambda, ValueScope Scope) Rebuilt(ExpressionNode node)
+    {
         var parameters = new Dictionary<int, ParameterNode>();
         Free(node, [], parameters);
         var row = parameters.Values.FirstOrDefault(IsRow);
@@ -87,12 +94,20 @@ public static partial class FilterInterpreter
             enclosing[lambda.Parameters[index]] = Identity(ordered[index].Id);
         }
 
-        return ValueInterpreter.Interpret(lambda.Body, new ValueScope(row is null ? Expression.Parameter(typeof(object)) : lambda.Parameters[0], enclosing));
+        return (lambda, new ValueScope(row is null ? Expression.Parameter(typeof(object)) : lambda.Parameters[0], enclosing));
     }
 
     /// <summary>Whether an operand is a member cast to a type of fewer digits, which is not the member itself.</summary>
     private static bool IsRounded(ExpressionNode node) =>
-        node is UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } && Read(node) is WidenedValue { Operand: ColumnValue or EnclosingValue, Rounds: true };
+        // A comparison of an enum has a cast as well, and is asked this of each: its type alone says no.
+        node is UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Type: { } type }
+        && (type.Name == "float" || type is { GenericArguments: [{ Name: "float" }] })
+        && (Path(node) is not null || EnclosingMember(node) is not null)
+        && Rebuilt(node).Lambda.Body is UnaryExpression cast && WidenedValue.Drops(cast.Operand.Type, cast.Type);
+
+    /// <summary>Whether a member beside a value, or beside one of an enclosing row, is compared as it is: none of the two is cast to fewer digits.</summary>
+    private static bool IsTheMember(ExpressionNode member, ExpressionNode value) =>
+        !IsRounded(value) && (!IsRounded(member) || Value(value) is null);
 
     private static bool IsRow(ParameterNode parameter) => _row is not { } row || parameter.Id == row;
 

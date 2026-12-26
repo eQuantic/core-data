@@ -205,6 +205,13 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         }
 
         var stored = Kept(among.Value);
+        if (stored is null && among.Values.Any(each => each is double.PositiveInfinity or double.NegativeInfinity || (!_singles && each is float.PositiveInfinity or float.NegativeInfinity)))
+        {
+            // Only a float the store computed can be past every other.
+            return Among(new ValueInFilter(among.Value, among.Values.Where(each => each is not (double.PositiveInfinity or double.NegativeInfinity
+                or float.PositiveInfinity or float.NegativeInfinity)).ToList()), definite);
+        }
+
         var value = Comparable(among.Value, stored, IsMoment(among.Value.Type));
         var values = string.Join(", ", among.Values
             .Select(each => Constant(each, stored, IsMoment(among.Value.Type)).Sql).Distinct());
@@ -278,9 +285,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             return $"(NOT {Rounded(member, Reversed(op), value, definite: true, holdsForNull: false)})";
         }
 
-        // Halfway between two floats, a number reads as the one whose last binary digit is zero.
-        var even = (BitConverter.SingleToInt32Bits(value) & 1) == 0;
-        var (from, to) = (Number((Finite(MathF.BitDecrement(value)) + value) / 2), Number((Finite(MathF.BitIncrement(value)) + value) / 2));
+        var (least, most, even) = SingleRange.Of(value);
+        var (from, to) = (Number(least), Number(most));
         var (atLeast, atMost) = (even ? ">=" : ">", even ? "<=" : "<");
         var test = op switch
         {
@@ -294,9 +300,6 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         return !member.Nullable ? test : op == ComparisonOperator.NotEqual ? $"({test} ?? true)" : Definite(test, definite);
 
         string Is() => $"({member.Sql} {atLeast} {from} AND {member.Sql} {atMost} {to})";
-
-        // Past the largest float comes the one it would be with a digit more.
-        static double Finite(float neighbour) => float.IsFinite(neighbour) ? neighbour : Math.CopySign(Math.ScaleB(1, 128), neighbour);
     }
 
     /// <summary>Two values compared.</summary>

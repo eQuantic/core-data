@@ -88,12 +88,16 @@ internal sealed class WidenedValue(QueryValue operand, Type type) : QueryValue(t
     /// <summary>The value.</summary>
     public QueryValue Operand { get; } = operand;
 
+    /// <summary>Whether the type may not have all the digits of the number: a value of its own, which no store has the member as.</summary>
+    public bool Rounds => Drops(Operand.Type, Type);
+
     /// <summary>
-    ///     Whether the type may not have all the digits of the number, <c>(float)x.Weight</c> of a double and <c>(double)x.Total</c>
-    ///     of a decimal: a value of its own, which no store has the member as.
+    ///     Whether a cast drops digits a store compares with: <c>(float)x.Weight</c> of a double or a decimal. A decimal is taken
+    ///     for a double by the stores as it is by C#.
     /// </summary>
-    public bool Rounds => Bare(Operand.Type) is var from && (Bare(Type) == typeof(float) ? from == typeof(double) || from == typeof(decimal)
-        : Bare(Type) == typeof(double) && from == typeof(decimal));
+    /// <param name="from">The number's type.</param>
+    /// <param name="to">The type it is cast to.</param>
+    public static bool Drops(Type from, Type to) => Bare(to) == typeof(float) && (Bare(from) == typeof(double) || Bare(from) == typeof(decimal));
 
     private static Type Bare(Type type) => Nullable.GetUnderlyingType(type) ?? type;
 }
