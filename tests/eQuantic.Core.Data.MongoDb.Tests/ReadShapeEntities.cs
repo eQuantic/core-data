@@ -163,4 +163,7 @@ public sealed class ShapeInvoiceLine
 
     [BsonRepresentation(BsonType.Decimal128, AllowTruncation = true)]
     public double Exact { get; set; }
+
+    [BsonRepresentation(BsonType.Int32, AllowTruncation = true)]
+    public double Whole { get; set; }
 }

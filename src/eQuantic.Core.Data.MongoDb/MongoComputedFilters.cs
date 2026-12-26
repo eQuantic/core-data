@@ -20,8 +20,8 @@ internal sealed class MongoComputedFilters : System.Linq.Expressions.ExpressionV
     private static readonly MethodInfo Inject = typeof(LinqExtensions).GetMethods()
         .Single(method => method.Name == nameof(LinqExtensions.Inject) && method.GetParameters().Length == 1);
 
-    /// <summary>What the driver compares, whose doubles are ones the documents hold as numbers.</summary>
-    private static readonly SingleCasts Singles = new(number => new Doubles().AreNumbers(number));
+    /// <summary>What the driver compares, whose doubles are ones the documents hold with their digits.</summary>
+    private static readonly SingleCasts Singles = new(number => new Doubles().KeepDigits(number));
 
     /// <summary>The methods that hand on the documents they are given, so that a predicate after them is still of a document.</summary>
     private static readonly HashSet<string> Passing =
@@ -53,22 +53,22 @@ internal sealed class MongoComputedFilters : System.Linq.Expressions.ExpressionV
         return ReferenceEquals(rewritten, predicate) ? visited : visited.Update(visited.Object, [source, Expression.Quote(rewritten)]);
     }
 
-    /// <summary>Reads whether every double of an expression is held as a number: a text is not ordered as its number is.</summary>
+    /// <summary>Reads whether every double of an expression is held with its digits: a text is not ordered as its number is, and a whole number takes no bound between two.</summary>
     private sealed class Doubles : System.Linq.Expressions.ExpressionVisitor
     {
-        private bool _numbers = true;
+        private bool _kept = true;
 
-        public bool AreNumbers(Expression number)
+        public bool KeepDigits(Expression number)
         {
             Visit(number);
-            return _numbers;
+            return _kept;
         }
 
         protected override Expression VisitMember(MemberExpression node)
         {
-            _numbers &= (Nullable.GetUnderlyingType(node.Type) ?? node.Type) != typeof(double) || node.Expression is not { } owner || Nullable.GetUnderlyingType(owner.Type) is not null
+            _kept &= (Nullable.GetUnderlyingType(node.Type) ?? node.Type) != typeof(double) || node.Expression is not { } owner || Nullable.GetUnderlyingType(owner.Type) is not null
                       || BsonSerializer.LookupSerializer(owner.Type) is not IBsonDocumentSerializer document || !document.TryGetMemberSerializationInfo(node.Member.Name, out var held)
-                      || MongoValueRenderer.Representation(held.Serializer) is BsonType.Double or BsonType.Decimal128 or BsonType.Int32 or BsonType.Int64;
+                      || MongoValueRenderer.Representation(held.Serializer) is BsonType.Double or BsonType.Decimal128;
             return base.VisitMember(node);
         }
     }

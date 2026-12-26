@@ -209,13 +209,8 @@ public class MySqlDialect : SqlDialect
     private const double Infinite = 1E150;
 
     /// <inheritdoc />
-    /// <remarks>The server takes no infinity: beside a double the largest one stands for it.</remarks>
-    internal override object? Compared(object? value) => value switch
-    {
-        float number when float.IsInfinity(number) => Math.CopySign(Infinite, number),
-        double number when double.IsInfinity(number) => Math.CopySign(double.MaxValue, number),
-        _ => base.Compared(value),
-    };
+    internal override object? Compared(object? value) =>
+        value is float number && float.IsInfinity(number) ? Math.CopySign(Infinite, number) : base.Compared(value);
 
     /// <inheritdoc />
     internal override object? Computed(object value) => Compared(value);

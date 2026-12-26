@@ -65,7 +65,9 @@ public sealed class PostgreSqlComputedFilterTests : ComputedFilterContract
         using (var scope = newScope())
         {
             await scope.ServiceProvider.GetRequiredService<IMigrationExecutor>().ApplyAsync(new MigrationBuilder()
-                .For<Shipment>(shipment => shipment.Index(x => x.Name, options => options.Unique().Named("ux_finite").Filtered(x => x.Keel < float.PositiveInfinity))).Operations);
+                .For<Shipment>(shipment => shipment.Index(x => x.Name, options => options.Unique().Named("ux_finite").Filtered(x => x.Keel < float.PositiveInfinity))
+                    // The predicate of an index has to fit a page.
+                    .Index(x => x.Quantity, options => options.Named("ix_chain").Filtered(x => ((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 1f < 1000f))).Operations);
             var row = ComputedFilterShapes.Rows()[0];
             (row.Id, row.Code, row.Name, row.Keel) = ("finite", "finite", "finite", 0.1f);
             await scope.ServiceProvider.GetRequiredService<IUpsertRepository<Shipment, string>>().UpsertAsync(row, x => x.Name!, conflictFilter: x => x.Keel < float.PositiveInfinity);

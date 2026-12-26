@@ -474,8 +474,9 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                 };
             }
 
-            plan.Parameters.Add(_dialect.Compared(comparison.Value));
-            return Answered($"{fragment} {ComparisonToken(comparison.Operator)} @p{plan.Parameters.Count - 1}", fragment);
+            var (asked, value) = _dialect.Reached(comparison.Operator, comparison.Value);
+            plan.Parameters.Add(_dialect.Compared(value));
+            return Answered($"{fragment} {ComparisonToken(asked)} @p{plan.Parameters.Count - 1}", fragment);
         }
 
         // A group always has a row, so only a member that can be null makes a key or an aggregate of it null. A count and a

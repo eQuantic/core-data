@@ -187,10 +187,12 @@ internal static class SqlFilterRenderer
                 return In(new InFilter(comparison.Member, EnumOrder.Satisfying(labelEnum, comparison.Operator, comparison.Value)), nulls);
             }
 
+            var (asked, value) = dialect.Reached(comparison.Operator, Stored(comparison.Member, comparison.Value));
+
             // C# != matches NULL rows too; SQL <> filters them out — keep the C# semantics explicit.
-            return comparison.Operator == ComparisonOperator.NotEqual
-                ? $"({column} <> {Bind(Stored(comparison.Member, comparison.Value))} OR {column} IS NULL)"
-                : Answered($"{column} {Operator(comparison.Operator)} {Bind(Stored(comparison.Member, comparison.Value))}", comparison.Member, nulls);
+            return asked == ComparisonOperator.NotEqual
+                ? value is double.PositiveInfinity or double.NegativeInfinity && !dialect.MayHold(value) ? "1 = 1" : $"({column} <> {Bind(value)} OR {column} IS NULL)"
+                : Answered($"{column} {Operator(asked)} {Bind(value)}", comparison.Member, nulls);
         }
 
         string Like(StringFilter text, NullAnswer nulls)

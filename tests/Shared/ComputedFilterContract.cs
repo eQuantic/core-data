@@ -146,6 +146,38 @@ public abstract class ComputedFilterContract
             row.Code != "extreme" && rows.Where(other => other.Code != "extreme").Max(x => (((((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 1f) * 0.9f) - 0.25f) * 1.2f) + 3f) * 0.3f) == most)))).Count(), Is.EqualTo(InMemory().Count));
     }
 
+    /// <summary>The largest double is a limit an application writes for none, and no infinity.</summary>
+    [Test]
+    public async Task A_double_is_compared_with_an_infinity_the_store_may_not_have()
+    {
+        using var scope = (await SeededAsync())();
+        var (most, least, few) = (ComputedFilterShapes.Rows()[0], ComputedFilterShapes.Rows()[0], ComputedFilterShapes.Rows()[0]);
+        (most.Id, most.Weight, most.Volume) = ("most", double.MaxValue, double.MaxValue);
+        (least.Id, least.Weight, least.Volume) = ("least", double.MinValue, double.MinValue);
+        (few.Id, few.Volume) = ("few", null);
+        await Shipments(scope).AddRangeAsync([most, least, few]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        var rows = InMemory().Concat([most, least, few]).ToList();
+        foreach (var bound in new[] { double.PositiveInfinity, double.NegativeInfinity })
+        {
+            foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                     {
+                         x => x.Weight < bound, x => x.Weight <= bound, x => x.Weight > bound, x => x.Weight >= bound, x => x.Weight == bound, x => x.Weight != bound,
+                         x => x.Volume < bound, x => x.Volume <= bound, x => x.Volume > bound, x => x.Volume >= bound, x => x.Volume == bound, x => x.Volume != bound,
+                         x => !(x.Volume < bound), x => !(x.Volume >= bound), x => !(x.Weight == bound),
+                     })
+            {
+                var found = (await Shipments(scope).GetFilteredAsync(filter)).Select(row => row.Id);
+
+                Assert.That(found, Is.EquivalentTo(rows.Where(filter.Compile()).Select(row => row.Id)), $"{filter}, {bound}");
+            }
+        }
+
+        var all = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(set => set.Where(row => set.Max(other => other.Weight) < double.PositiveInfinity)));
+        Assert.That(all.Count(), Is.EqualTo(rows.Count));
+        Assert.That(await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(set => set.Where(row => set.Max(other => other.Weight) == double.PositiveInfinity))), Is.Empty);
+    }
+
     /// <summary>Nor does a check, whose values are written in it.</summary>
     [Test]
     public async Task A_rule_over_a_double_cast_to_a_float_is_created_and_held()
@@ -187,7 +219,6 @@ public abstract class ComputedFilterContract
             Assert.That(found.Count(), Is.EqualTo(InMemory().Count));
         }
 
-        Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Weight < double.PositiveInfinity && x.Weight > double.NegativeInfinity)).Count(), Is.EqualTo(InMemory().Count));
         Assert.That(await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(
             rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) != 2.9f))), Is.Empty);
     }

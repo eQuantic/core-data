@@ -158,6 +158,28 @@ public abstract class SqlDialect
     /// <param name="value">A value in the form a column stores.</param>
     internal virtual bool MayHold(object? value) => true;
 
+    /// <summary>
+    ///     A comparison with an infinity the store has not, as one with the largest double: every number is up to that one, and none is
+    ///     past it. Unequal to an infinity is every row, which no comparison says of a null: it stays as it is.
+    /// </summary>
+    /// <param name="comparison">The comparison.</param>
+    /// <param name="value">A value in the form a column stores.</param>
+    internal (ComparisonOperator Comparison, object? Value) Reached(ComparisonOperator comparison, object? value)
+    {
+        if (value is not double number || !double.IsInfinity(number) || comparison == ComparisonOperator.NotEqual || MayHold(value))
+        {
+            return (comparison, value);
+        }
+
+        var past = double.IsPositiveInfinity(number) ? ComparisonOperator.GreaterThan : ComparisonOperator.LessThan;
+        return (comparison switch
+        {
+            ComparisonOperator.LessThan or ComparisonOperator.LessThanOrEqual => past == ComparisonOperator.GreaterThan ? ComparisonOperator.LessThanOrEqual : past,
+            ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual => past == ComparisonOperator.LessThan ? ComparisonOperator.GreaterThanOrEqual : past,
+            _ => past,
+        }, Math.CopySign(double.MaxValue, number));
+    }
+
     /// <summary>What two numbers make, in the digits C# keeps of it: an engine may compute two floats as doubles.</summary>
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type C# gives it.</param>
@@ -176,12 +198,6 @@ public abstract class SqlDialect
     ///     in a subquery of its own, or each step of it would multiply the statement.
     /// </summary>
     internal const int LongestWrittenAgain = 1000;
-
-    /// <summary>
-    ///     The same where a statement takes no subquery. Past it a number is written once, by its half: one past the largest float is
-    ///     past it still, but one past twice as much, or on PostgreSQL below the smallest, fails the statement.
-    /// </summary>
-    internal const int LongestWrittenAlone = 8000;
 
     /// <summary>A sum as C# makes it: floats are added as doubles, which keeps the digits of a small one beside a large one.</summary>
     /// <param name="value">The rendered number.</param>

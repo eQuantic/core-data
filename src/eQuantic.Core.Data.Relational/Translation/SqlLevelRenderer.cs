@@ -269,6 +269,7 @@ internal sealed class SqlLevelRenderer<TEntity>
         string right;
         var rightNullable = false;
         RelationalColumn? compared = null;
+        var asked = filter.Operator;
         switch (filter.Value)
         {
             case SetScalar scalar:
@@ -295,11 +296,12 @@ internal sealed class SqlLevelRenderer<TEntity>
                 var among = satisfying.Count > 0 ? $"{left} IN ({string.Join(", ", satisfying)})" : _dialect.FalseLiteral;
                 return Answered(among, (left, leftNullable));
             default:
-                right = Added(_dialect.Compared(column is null ? filter.Value : SqlFilterRenderer.Stored(_dialect, _configuration, column, filter.Value)));
+                (asked, var beside) = _dialect.Reached(asked, column is null ? filter.Value : SqlFilterRenderer.Stored(_dialect, _configuration, column, filter.Value));
+                right = Added(_dialect.Compared(beside));
                 break;
         }
 
-        var comparison = SqlNulls.Compare(left, leftNullable, filter.Operator, right, rightNullable);
+        var comparison = SqlNulls.Compare(left, leftNullable, asked, right, rightNullable);
         return Answered(comparison, (left, leftNullable), (right, rightNullable));
 
         // A side is a subquery: where a null makes the test false, one CASE says so without running it again.

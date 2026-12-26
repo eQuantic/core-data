@@ -14,7 +14,7 @@ The shared relational engine over `Microsoft.Data.SqlClient`, with SQL Server's 
 | Composite keys / facets / converters / includes | full relational engine surface |
 | Filters across relations | a correlated `EXISTS` / `NOT EXISTS` in reads, counts and set-based writes (`UPDATE … OUTPUT INSERTED` included) — see [Relations and text in filters](../querying/predicates.md) |
 | Text ignoring case | `LOWER(col) = LOWER(@p)` and `LOWER(col) LIKE LOWER(@p) ESCAPE '!'`, with `%`, `_` **and `[`** escaped (SQL Server's `LIKE` reads `[` as a character class) |
-| `(float)x.Weight` of a `double` | compared with a value, a range of the column; computed with, a `real` held in a `float(53)`, where `1E150` stands for the infinity the server has not. Computing with a `real` column stays in `real`, and fails past its largest value. An infinity of the application's is compared as the largest number |
+| `(float)x.Weight` of a `double` | compared with a value, a range of the column; computed with, a `real` held in a `float(53)`, where `1E150` stands for the infinity the server has not. Computing with a `real` column stays in `real`, and fails past its largest value. A `double` compared with an infinity is compared with the largest one |
 | Lists of scalars | a JSON array in `nvarchar(max)`, held to JSON by an `ISJSON` check; `x.Tags.Contains(v)` reads it with `OPENJSON`, which needs database compatibility level 130 (SQL Server 2016) or later — see [Fluent configuration](../modeling/fluent.md) |
 | GROUP BY / HAVING / UNION | fully native |
 | Paging | `OFFSET … FETCH`; keyset continuation over the key |
