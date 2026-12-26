@@ -36,22 +36,30 @@ public static class CosmosQueryableExtensions
         QueryOptions<TEntity>? options)
         where TEntity : class
     {
-        var shaped = source.Shaped(options);
-        if (!ReferenceEquals(shaped, source) && Labels.Of(source).IsLabelEnum is not null)
+        var (labels, shaped) = source.Unlabelled(options);
+        if (!ReferenceEquals(shaped, source) && labels?.IsLabelEnum is not null)
         {
             CosmosComputedFilters.Refuse(shaped.Expression, source.Expression);
         }
 
-        return shaped;
+        return Labelled(source, shaped, labels);
     }
 
     /// <summary>The query shaped as <see cref="ApplyQueryOptions{TEntity}(IQueryable{TEntity}, QueryOptions{TEntity}?)" /> shapes it, for one whose filters this provider renders.</summary>
     internal static IQueryable<TEntity> Shaped<TEntity>(this IQueryable<TEntity> source, QueryOptions<TEntity>? options)
         where TEntity : class
     {
+        var (labels, shaped) = source.Unlabelled(options);
+        return Labelled(source, shaped, labels);
+    }
+
+    /// <summary>The query shaped, before the order of its enums' labels is written out: what the application gave is still what it was.</summary>
+    private static (Labels? Labels, IQueryable<TEntity> Shaped) Unlabelled<TEntity>(this IQueryable<TEntity> source, QueryOptions<TEntity>? options)
+        where TEntity : class
+    {
         if (options is null)
         {
-            return source;
+            return (null, source);
         }
 
         var labels = Labels.Of(source);
@@ -65,11 +73,13 @@ public static class CosmosQueryableExtensions
             }
         }
 
-        var shaped = source.ApplyQueryOptions(options, nullsPlaced: false);
-        return labels.IsLabelEnum is { } isLabelEnum && !ReferenceEquals(shaped, source)
+        return (labels, source.ApplyQueryOptions(options, nullsPlaced: false));
+    }
+
+    private static IQueryable<TEntity> Labelled<TEntity>(IQueryable<TEntity> source, IQueryable<TEntity> shaped, Labels? labels) =>
+        labels?.IsLabelEnum is { } isLabelEnum && !ReferenceEquals(shaped, source)
             ? shaped.Provider.CreateQuery<TEntity>(eQuantic.Core.Data.Query.EnumOrder.RewriteComparisons(shaped.Expression, isLabelEnum))
             : shaped;
-    }
 
     private static Expression Unconverted(Expression expression)
     {

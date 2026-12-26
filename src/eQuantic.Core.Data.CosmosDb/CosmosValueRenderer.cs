@@ -86,7 +86,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case ValueInFilter chosen when ValueChoices.Apart(chosen, IsLabelled) is { } apart:
                 return Test(apart, definite);
             case ValueFilter values:
-                return Ranged(values) is { } range ? Test(range, definite) : Compare(values, definite, holdsForNull);
+                return Ranged(values) is { } range ? Test(range, definite, holdsForNull) : Compare(values, definite, holdsForNull);
             case ValueInFilter among:
                 return Among(among, definite);
             case InFilter among:
@@ -225,7 +225,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         var stored = Kept(values.Left) ?? Kept(values.Right);
         var moments = IsMoment(values.Left.Type) || IsMoment(values.Right.Type);
         var (left, right) = (Comparable(values.Left, stored, moments), Comparable(values.Right, stored, moments));
-        if (left.Form != right.Form || (EnumOrder.IsOrdered(values.Operator) && left.Form is CosmosStoredForm.Label or CosmosStoredForm.Other))
+        if (left.Form != right.Form || (EnumOrder.IsOrdered(values.Operator) && left.Form is CosmosStoredForm.Label or CosmosStoredForm.Other or CosmosStoredForm.OfTheMember))
         {
             throw Unsupported($"'{stored?.Property.Name}' here, which a document does not hold as the value it reads as");
         }
@@ -405,7 +405,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         }
 
         var unwrapped = Unwrapped(type);
-        var there = value.Form == CosmosStoredForm.Other ? "IS_DEFINED({0}) AND NOT IS_NULL({0})"
+        var there = value.Form is CosmosStoredForm.Other or CosmosStoredForm.OfTheMember ? "IS_DEFINED({0}) AND NOT IS_NULL({0})"
             : value.Form != CosmosStoredForm.Value ? "IS_STRING({0})"
             : unwrapped == typeof(bool) ? "IS_BOOL({0})"
             : unwrapped.IsEnum || ValueInterpreter.IsNumber(unwrapped) ? "IS_NUMBER({0})"
@@ -786,7 +786,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     }
 
     /// <summary>A member by its path, read through a nullable as the SDK names it.</summary>
-    private static MemberExpression Member(Expression owner, string path) => (MemberExpression)path.Split('.').Aggregate(owner, (current, name) =>
+    public static MemberExpression Member(Expression owner, string path) => (MemberExpression)path.Split('.').Aggregate(owner, (current, name) =>
         Expression.PropertyOrField(Nullable.GetUnderlyingType(current.Type) is { } type ? Expression.Convert(current, type) : current, name));
 
     // ---------------------------------------------------------------- constants
@@ -801,17 +801,19 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         {
             case null:
                 return new Term("null", Nullable: true, Simple: true, stored is { Term.Computes: false } absent ? absent.Term.Form : CosmosStoredForm.Value);
+            case var _ when stored is { Term.Form: CosmosStoredForm.OfTheMember } own:
+                throw Unsupported($"'{own.Property.Name}' beside a value here: a converter of its own writes it. Give the converter to its type");
+            case var _ when stored is { Term.Computes: false } member:
+                var typed = member.Type.IsEnum && value.GetType() != member.Type ? Enum.ToObject(member.Type, value) : value;
+                return typed.GetType() == member.Type
+                    ? new Term(forms.Json(typed), Simple: true, Form: member.Term.Form)
+                    : throw Unsupported($"'{member.Property.Name}' beside a value of the type '{typed.GetType().Name}'");
             case DateTime or DateTimeOffset when stored is { Term.Form: CosmosStoredForm.UtcDate }:
                 return Literal(Clock(DateStorageRules.ToUtc(value, precision: -1)!.Value));
             case DateTimeOffset moment:
                 return Literal(Clock(moment.UtcDateTime));
             case DateTime moment:
                 return Literal(Clock(moments ? moment.ToUniversalTime() : moment));
-            case var _ when stored is { Term.Computes: false } member:
-                var typed = member.Type.IsEnum && value.GetType() != member.Type ? Enum.ToObject(member.Type, value) : value;
-                return typed.GetType() == member.Type
-                    ? new Term(forms.Json(typed), Simple: true, Form: member.Term.Form)
-                    : throw Unsupported($"'{member.Property.Name}' beside a value of the type '{typed.GetType().Name}'");
             case string or char:
                 return Literal(value.ToString()!);
             case bool flag:

@@ -414,6 +414,8 @@ public static class ComputedFilterShapes
         Case("Year unequal", x => x.PlacedAt.Year != 2026),
         Case("Year above", x => x.PlacedAt.Year > 2025),
         Case("Year of a member that may be null", x => x.ShippedAt!.Value.Year == 2026, x => x.ShippedAt?.Year == 2026),
+        Case("Year of a member that may be null, from one", x => x.ShippedAt!.Value.Year >= 2026, x => x.ShippedAt?.Year >= 2026),
+        Case("Date of a member that may be null, before one", x => x.ShippedAt!.Value.Date < Since.Date, x => x.ShippedAt?.Date < Since.Date),
         Case("Year of a member that may be null, unequal", x => x.ShippedAt!.Value.Year != 2026, x => x.ShippedAt?.Year != 2026),
         Case("Year of two members", x => x.ShippedAt!.Value.Year == x.PlacedAt.Year, x => x.ShippedAt?.Year == x.PlacedAt.Year),
         Case("Month", x => x.PlacedAt.Month == 3),

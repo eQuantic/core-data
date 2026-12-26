@@ -194,7 +194,7 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
         // each item under the _etag of a read that finds it matching. So does one that computes: a condition takes few of the
         // functions a query does.
         var where = SqlFilter.Of(_queryable.Where(scoped));
-        var condition = CosmosPredicates.TestsTextIgnoringCase(scoped) || !where.OverRootAlone || !CosmosMarker.In(scoped).ComparesOnly
+        var condition = CosmosPredicates.TestsTextIgnoringCase(scoped) || !where.OverRootAlone || !CosmosMarker.OnlyCompares(scoped)
             ? null
             : "FROM root WHERE " + where.Predicate;
         var matches = await CosmosQueries.ReadAsync(_queryable.Where(scoped), cancellationToken).ConfigureAwait(false);

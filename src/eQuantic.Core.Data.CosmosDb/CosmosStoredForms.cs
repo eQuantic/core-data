@@ -29,6 +29,9 @@ internal enum CosmosStoredForm
 
     /// <summary>Anything else, or a value a converter writes its own way: equal to another alone.</summary>
     Other,
+
+    /// <summary>What a converter given to the member alone writes, which no value of its type tells: equal to another such member alone.</summary>
+    OfTheMember,
 }
 
 /// <summary>
@@ -39,25 +42,22 @@ internal enum CosmosStoredForm
 internal sealed class CosmosStoredForms
 {
     private static readonly ConditionalWeakTable<CosmosSerializer, CosmosStoredForms> BySerializer = [];
-    private static readonly CosmosStoredForms OfTheSdk = new(null);
-    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     private static readonly MethodInfo Written = typeof(CosmosStoredForms).GetMethod(nameof(Write), BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-    private readonly CosmosSerializer? _serializer;
+    private readonly CosmosSerializer _serializer;
     private readonly ConcurrentDictionary<Type, CosmosStoredForm> _types = new();
     private readonly ConcurrentDictionary<PropertyInfo, CosmosStoredForm> _members = new();
 
-    private CosmosStoredForms(CosmosSerializer? serializer) => _serializer = serializer;
+    private CosmosStoredForms(CosmosSerializer serializer) => _serializer = serializer;
 
-    /// <summary>The forms of a client's documents; the SDK's own serializer when the client was given none.</summary>
-    public static CosmosStoredForms Of(CosmosClient client) =>
-        client.ClientOptions.Serializer is { } serializer ? BySerializer.GetValue(serializer, static each => new CosmosStoredForms(each)) : OfTheSdk;
+    /// <summary>The forms of a client's documents. A client that was given no serializer answers with the SDK's own.</summary>
+    public static CosmosStoredForms Of(CosmosClient client) => BySerializer.GetValue(client.ClientOptions.Serializer, static each => new CosmosStoredForms(each));
 
     /// <summary>What a document holds for a member.</summary>
     public CosmosStoredForm Of(PropertyInfo member) => _members.GetOrAdd(member, property =>
         _serializer is CosmosEntitySerializer && DateStorageRules.For(property) is not null && DateStorageRules.IsDate(property.PropertyType) ? CosmosStoredForm.UtcDate
-        : property.GetCustomAttributes(inherit: true).Any(attribute => attribute.GetType().Name is "JsonConverterAttribute" or "JsonNumberHandlingAttribute") ? CosmosStoredForm.Other
+        : property.GetCustomAttributes(inherit: true).Any(attribute => attribute.GetType().Name is "JsonConverterAttribute" or "JsonNumberHandlingAttribute") ? CosmosStoredForm.OfTheMember
         : Of(Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType));
 
     /// <summary>A value as the serializer writes it, which a comparison with a member names.</summary>
@@ -65,11 +65,6 @@ internal sealed class CosmosStoredForms
 
     private string Write<T>(T value)
     {
-        if (_serializer is null)
-        {
-            return JsonSerializer.Serialize(value, Web);
-        }
-
         using var stream = _serializer.ToStream(value);
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd().Trim('\uFEFF', ' ', '\r', '\n');

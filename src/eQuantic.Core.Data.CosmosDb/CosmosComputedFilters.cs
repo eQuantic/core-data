@@ -113,7 +113,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
             return null;
         }
 
-        if (!Computes(filter) || !IsKnown(filter))
+        if (!Computes(filter, row) || !IsKnown(filter))
         {
             return null;
         }
@@ -130,18 +130,24 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     }
 
     /// <summary>Whether a test is one the SDK is not to translate: it computes, or compares a date.</summary>
-    private static bool Computes(QueryFilter filter) => filter switch
+    private bool Computes(QueryFilter filter, ParameterExpression row) => filter switch
     {
         // x.Name.Equals(x.Alias, ignoring case): the SDK has STRINGEQUALS for it, and says what a null on either side answers.
         ValueFilter { Left: FunctionValue { Method: null, Arguments: [ColumnValue] }, Right: FunctionValue { Function: ValueFunction.Lower, Method: null, Arguments: [ColumnValue] } } => false,
         ValueFilter or ValueInFilter or ValueTextFilter or EmptyTextFilter => true,
         // The SDK compares a date as its text, and "10:00:00Z" is after "10:00:00.5Z" as one.
-        ComparisonFilter { Value: DateTime or DateTimeOffset } => true,
-        InFilter among => among.Values.Any(value => value is DateTime or DateTimeOffset),
-        NegatedOrderFilter negated => Computes(negated.Reversed),
-        LogicalFilter logical => logical.Operands.Any(Computes),
+        ComparisonFilter { Value: DateTime or DateTimeOffset } comparison => IsText(comparison.Member, row, ordered: true),
+        InFilter among => among.Values.Any(value => value is DateTime or DateTimeOffset) && IsText(among.Member, row, ordered: true),
+        ComparisonFilter { Value: ParameterMember } comparison => IsText(comparison.Member, row, EnumOrder.IsOrdered(comparison.Operator)),
+        NegatedOrderFilter negated => Computes(negated.Reversed, row),
+        LogicalFilter logical => logical.Operands.Any(operand => Computes(operand, row)),
         _ => false,
     };
+
+    /// <summary>Whether a document holds a member as a text that does not compare as the member does: a date, or a label by its order.</summary>
+    private bool IsText(string path, ParameterExpression row, bool ordered) =>
+        CosmosValueRenderer.Member(row, path).Member is PropertyInfo member
+        && _forms!.Of(member) is var form && (form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (ordered && form == CosmosStoredForm.Label));
 
     /// <summary>Whether every function a test calls is one this engine knows, and everything it asks is one a document can be asked.</summary>
     private static bool IsKnown(QueryFilter filter) => filter switch

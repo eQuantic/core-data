@@ -188,7 +188,8 @@ else, such as a date's year to a property no document has. `Explain` shows the q
 - **`Length`** counts characters as Cosmos DB does: one for an emoji, where C# counts two.
 - **A value a converter writes its own way**, a `TimeSpan` or a `Guid` is compared for equality. Ordering it, or computing with it,
   is refused, since the text the document holds does not sort as the value does. An enum kept as its labels does order, by its
-  members' values.
+  members' values. Give a converter to the type (`Converts`, or the serializer's options): beside one that a member alone is given
+  with `[JsonConverter]`, a value has no known form, and a filter that computes with it is refused.
 
 A query you write over the container or the set yourself is the SDK's to translate. A filter put on one with `ApplyQueryOptions` is
 refused where the SDK would answer it wrongly.

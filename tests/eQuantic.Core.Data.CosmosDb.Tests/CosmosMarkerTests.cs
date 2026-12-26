@@ -43,11 +43,16 @@ public sealed class CosmosMarkerTests
         Expression<Func<Shipment, DateTime>> placed = x => x.PlacedAt;
         Expression Marked(string test) => CosmosMarker.Create(test, [placed.Body]);
 
-        Assert.That(CosmosMarker.In(plain), Is.EqualTo((false, true)));
-        Assert.That(CosmosMarker.In(Marked($"({CosmosMarker.Member(0)} >= \"2026-01-01T00:00:00\" AND {CosmosMarker.Member(0)} NOT IN (\"LEFT(\\\"\", -1.5E+3, null))")), Is.EqualTo((true, true)));
-        Assert.That(CosmosMarker.In(Marked($"(LENGTH({CosmosMarker.Member(0)}) = 1)")), Is.EqualTo((true, false)));
-        Assert.That(CosmosMarker.In(Marked($"({CosmosMarker.Member(0)} + 1 = 2)")), Is.EqualTo((true, false)));
-        Assert.That(CosmosMarker.In(Marked($"(({CosmosMarker.Member(0)} = 1) ?? false)")), Is.EqualTo((true, false)));
-        Assert.That(CosmosMarker.In(Expression.AndAlso(Marked("true"), Marked("(ABS(1) = 1)"))), Is.EqualTo((true, false)));
+        Assert.That((CosmosMarker.IsIn(plain), CosmosMarker.OnlyCompares(plain)), Is.EqualTo((false, true)));
+        Assert.That(CosmosMarker.IsIn(Marked("true")));
+        Assert.That(CosmosMarker.OnlyCompares(Marked($"({CosmosMarker.Member(0)} >= \"2026-01-01T00:00:00\" AND {CosmosMarker.Member(0)} NOT IN (\"LEFT(\\\"\", -1.5E+3, null))")), Is.True);
+        Assert.That(CosmosMarker.OnlyCompares(Marked($"(LENGTH({CosmosMarker.Member(0)}) = 1)")), Is.False);
+        Assert.That(CosmosMarker.OnlyCompares(Marked($"({CosmosMarker.Member(0)} + 1 = 2)")), Is.False);
+        Assert.That(CosmosMarker.OnlyCompares(Marked($"(({CosmosMarker.Member(0)} = 1) ?? false)")), Is.False);
+
+        // Many digits before what makes it compute are read once.
+        var keys = string.Join(", ", Enumerable.Range(10_000, 200));
+        Assert.That(Task.Run(() => CosmosMarker.OnlyCompares(Marked($"(({CosmosMarker.Member(0)} IN ({keys})) OR ({CosmosMarker.Member(0)} * 2 > 0.3333333333333333333333333333))"))).Wait(TimeSpan.FromSeconds(10)), "a long list takes too long");
+        Assert.That(CosmosMarker.OnlyCompares(Expression.AndAlso(Marked("true"), Marked("(ABS(1) = 1)"))), Is.False);
     }
 }

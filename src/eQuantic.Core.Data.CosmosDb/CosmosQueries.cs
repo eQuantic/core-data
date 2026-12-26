@@ -34,7 +34,7 @@ internal static class CosmosQueries
     public static QueryDefinition Definition<T>(IQueryable<T> query)
     {
         var rendered = query.ToQueryDefinition();
-        if (!CosmosMarker.In(query.Expression).Any)
+        if (!CosmosMarker.IsIn(query.Expression))
         {
             return rendered;
         }
@@ -52,7 +52,7 @@ internal static class CosmosQueries
     /// <param name="query">The query, ready.</param>
     public static FeedIterator<T> Feed<T>(IQueryable<T> query)
     {
-        if (!CosmosMarker.In(query.Expression).Any)
+        if (!CosmosMarker.IsIn(query.Expression))
         {
             return query.ToFeedIterator();
         }
@@ -79,13 +79,13 @@ internal static class CosmosQueries
     /// <summary>The query's results, for the synchronous surface.</summary>
     /// <param name="query">The query, ready.</param>
     public static IEnumerable<T> Read<T>(IQueryable<T> query) =>
-        CosmosMarker.In(query.Expression).Any ? ReadAsync(query, CancellationToken.None).GetAwaiter().GetResult() : query.AsEnumerable();
+        CosmosMarker.IsIn(query.Expression) ? ReadAsync(query, CancellationToken.None).GetAwaiter().GetResult() : query.AsEnumerable();
 
     /// <summary>How many documents the query finds.</summary>
     /// <param name="query">The query, ready.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     public static async Task<int> CountAsync<T>(IQueryable<T> query, CancellationToken cancellationToken) =>
-        CosmosMarker.In(query.Expression).Any
+        CosmosMarker.IsIn(query.Expression)
             ? await AggregateAsync<int>(query, nameof(Queryable.Count), [typeof(T)], cancellationToken).ConfigureAwait(false)
             : await query.CountAsync(cancellationToken).ConfigureAwait(false);
 
@@ -93,7 +93,7 @@ internal static class CosmosQueries
     /// <param name="query">The query, ready.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     public static async Task<T?> MinAsync<T>(IQueryable<T> query, CancellationToken cancellationToken) =>
-        CosmosMarker.In(query.Expression).Any
+        CosmosMarker.IsIn(query.Expression)
             ? await AggregateAsync<T>(query, nameof(Queryable.Min), [typeof(T)], cancellationToken).ConfigureAwait(false)
             : await query.MinAsync(cancellationToken).ConfigureAwait(false);
 
@@ -101,7 +101,7 @@ internal static class CosmosQueries
     /// <param name="query">The query, ready.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     public static async Task<T?> MaxAsync<T>(IQueryable<T> query, CancellationToken cancellationToken) =>
-        CosmosMarker.In(query.Expression).Any
+        CosmosMarker.IsIn(query.Expression)
             ? await AggregateAsync<T>(query, nameof(Queryable.Max), [typeof(T)], cancellationToken).ConfigureAwait(false)
             : await query.MaxAsync(cancellationToken).ConfigureAwait(false);
 
@@ -110,7 +110,7 @@ internal static class CosmosQueries
     /// <param name="sum">The SDK's own sum of such values.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     public static async Task<T> SumAsync<T>(IQueryable<T> query, Func<IQueryable<T>, CancellationToken, Task<Response<T>>> sum, CancellationToken cancellationToken) =>
-        CosmosMarker.In(query.Expression).Any
+        CosmosMarker.IsIn(query.Expression)
             ? (await AggregateAsync<T>(query, nameof(Queryable.Sum), null, cancellationToken).ConfigureAwait(false))!
             : await sum(query, cancellationToken).ConfigureAwait(false);
 
@@ -120,7 +120,7 @@ internal static class CosmosQueries
     /// <param name="cancellationToken">The cancellation token.</param>
     public static async Task<TAverage> AverageAsync<T, TAverage>(IQueryable<T> query, Func<IQueryable<T>, CancellationToken, Task<Response<TAverage>>> average,
         CancellationToken cancellationToken) =>
-        CosmosMarker.In(query.Expression).Any
+        CosmosMarker.IsIn(query.Expression)
             ? (await AggregateAsync<TAverage>(query, nameof(Queryable.Average), null, cancellationToken).ConfigureAwait(false))!
             : await average(query, cancellationToken).ConfigureAwait(false);
 

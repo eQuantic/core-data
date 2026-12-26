@@ -36,7 +36,7 @@ public sealed class CosmosTestServer
             ParcelsContainer, ParcelItemsContainer, ShipmentsContainer, CarriersContainer, LegsContainer];
 
     // The well-known emulator account key (identical across the classic and vNext emulators).
-    private const string EmulatorKey = "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==";
+    public const string EmulatorKey = "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==";
 
     private static IContainer? _container;
     private static CosmosClient? _client;

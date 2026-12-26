@@ -30,8 +30,9 @@ internal static class CosmosMarker
 
     private static readonly MethodInfo RegexMatch = typeof(CosmosLinqExtensions).GetMethod(nameof(CosmosLinqExtensions.RegexMatch), [typeof(object), typeof(string)])!;
 
+    // Read once whatever a test holds: a list of values is as long as the application makes it.
     private static readonly Regex Compares = new(
-        "^(?:\"(?:[^\"\\\\]|\\\\.)*\"|" + Start + "\\d+" + End + "|-?\\d[\\d.eE+-]*|\\b(?:true|false|null|AND|OR|NOT|IN)\\b|[\\s(),=<>!])*$", RegexOptions.Compiled);
+        "^(?:\"(?:[^\"\\\\]|\\\\.)*\"|" + Start + "\\d+" + End + "|-?\\d[\\d.eE+-]*|\\b(?:true|false|null|AND|OR|NOT|IN)\\b|[\\s(),=<>!])*$", RegexOptions.NonBacktracking);
 
     /// <summary>What stands for a member in a test's text.</summary>
     /// <param name="index">The member's position among those the test reads.</param>
@@ -45,13 +46,19 @@ internal static class CosmosMarker
             [Expression.Constant(Prefix + sql, typeof(object)), .. members.Select(member => Expression.Convert(member, typeof(object)))]), typeof(object)),
         Expression.Constant("("));
 
-    /// <summary>Whether an expression carries a test, and whether each it carries compares members with values and does no more.</summary>
+    /// <summary>Whether an expression carries a test.</summary>
     /// <param name="expression">A query, or a predicate.</param>
-    public static (bool Any, bool ComparesOnly) In(Expression expression)
+    public static bool IsIn(Expression expression) => Tests(expression).Count > 0;
+
+    /// <summary>Whether each test an expression carries, if it carries any, compares members with values and does no more.</summary>
+    /// <param name="expression">A query, or a predicate.</param>
+    public static bool OnlyCompares(Expression expression) => Tests(expression).TrueForAll(Compares.IsMatch);
+
+    private static List<string> Tests(Expression expression)
     {
         var finder = new Finder();
         finder.Visit(expression);
-        return (finder.Found.Count > 0, finder.Found.TrueForAll(sql => Compares.IsMatch(sql)));
+        return finder.Found;
     }
 
     /// <summary>A query the SDK rendered, with each test in the place of the call that carried it.</summary>

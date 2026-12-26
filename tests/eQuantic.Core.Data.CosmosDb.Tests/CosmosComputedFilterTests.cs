@@ -217,6 +217,10 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
         Assert.That(() => own.ApplyQueryOptions(new QueryOptions<Shipment>().Where(x => x.Total * 2 > 3 && x.Name!.ToLower() == "o1")), Throws.Nothing);
         Assert.That(() => own.Where(x => x.PlacedAt.Year == 2026).ApplyQueryOptions(new QueryOptions<Shipment>().Where(x => x.Quantity > 1)), Throws.Nothing,
             "what the application wrote itself is its own");
+        var voyages = Database.GetContainer(CosmosTestServer.ContainerName).GetItemLinqQueryable<Voyage>();
+        Assert.That(() => voyages.Where(x => x.Via >= Channel.Sms && x.LeftAt.Year == 2026).ApplyQueryOptions(new QueryOptions<Voyage>().Where(x => x.Total > 1)), Throws.Nothing,
+            "with an order of labels in it, which this provider writes out");
+        Assert.That(() => voyages.ApplyQueryOptions(new QueryOptions<Voyage>().Where(x => x.Via >= Channel.Sms && x.LeftAt.Year == 2026)), Throws.TypeOf<NotSupportedException>());
         Assert.That(ComputedFilterShapes.Rows().AsQueryable().ApplyQueryOptions(new QueryOptions<Shipment>().Where(x => x.PlacedAt.Year == 2026)).Count(),
             Is.GreaterThan(0), "a query in memory computes as C# does");
     }
