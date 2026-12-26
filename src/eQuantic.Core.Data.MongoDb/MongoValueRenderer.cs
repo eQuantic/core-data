@@ -46,8 +46,8 @@ internal sealed class MongoValueRenderer(Type document)
     private DateTime Beside(string member, DateTime date) => Taken(Field(member).Serializer)(date);
 
     /// <summary>
-    ///     What the serializer of a member takes a date of the application's for. The member's own digits, and whether it keeps
-    ///     days alone, are of what it holds and not of what is compared with a date computed from it.
+    ///     What the serializer of a member takes a date of the application's for. The driver's own digits, and whether it keeps
+    ///     days alone, are of what the member holds and not of what is compared with a date computed from it.
     /// </summary>
     private static Func<DateTime, DateTime> Taken(IBsonSerializer serializer) => serializer switch
     {
@@ -55,33 +55,12 @@ internal sealed class MongoValueRenderer(Type document)
         DateTimeSerializer { DateOnly: true } => OwnDates.Clock,
         IMongoDateStorageSerializer => OwnDates.Moment,
         DateTimeSerializer => ByTheDriver,
-        _ => date => Written(serializer, date),
+        // One of the application's own is asked what it writes of the date, as beside the member itself: whether that is its clock,
+        // its moment or its day is for it to say. A date in UTC is the moment it says, and below a millisecond is what BSON leaves out.
+        _ => date => date.Kind != DateTimeKind.Utc && date != DateTime.MinValue && date != DateTime.MaxValue && Serialized(serializer, date) is BsonDateTime written
+            ? written.ToUniversalTime().AddTicks(date.Ticks % TimeSpan.TicksPerMillisecond)
+            : ByTheDriver(date),
     };
-
-    /// <summary>
-    ///     A date as a serializer of the application's own takes it: moved from its clock as far as the serializer moves it, with
-    ///     the digits that one leaves out. A date in UTC is the moment it says.
-    /// </summary>
-    private static DateTime Written(IBsonSerializer serializer, DateTime date)
-    {
-        if (date.Kind == DateTimeKind.Utc || date == DateTime.MinValue || date == DateTime.MaxValue
-            || Moved(date) is not { } moved || Moved(date.Date) is not { } midnight)
-        {
-            return ByTheDriver(date);
-        }
-
-        // One that keeps days alone moves a date back to where its day starts, besides.
-        return OwnDates.Clock(date).Add(moved == midnight - date.TimeOfDay ? midnight : Offset(moved));
-
-        TimeSpan? Moved(DateTime from) => Serialized(serializer, from) is BsonDateTime written ? written.ToUniversalTime() - OwnDates.Clock(from) : null;
-
-        // Zones are quarters of an hour apart: what is left of one is the seconds the serializer does not keep.
-        static TimeSpan Offset(TimeSpan moved)
-        {
-            var quarters = TimeSpan.FromMinutes(15 * Math.Round(moved.TotalMinutes / 15));
-            return (moved - quarters).Duration() <= TimeSpan.FromMinutes(1) ? quarters : moved;
-        }
-    }
 
     private BsonDocument? Range(QueryFilter range)
     {
