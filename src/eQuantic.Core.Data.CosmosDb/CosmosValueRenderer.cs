@@ -24,6 +24,9 @@ namespace eQuantic.Core.Data.CosmosDb;
 /// <param name="forms">What a document holds for each member.</param>
 internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDictionary<int, ParameterExpression> enclosing, CosmosStoredForms forms)
 {
+    // An offset is at most 14 hours, and a second is left whole on either side.
+    private static readonly TimeSpan Farthest = TimeSpan.FromHours(15);
+
     private static readonly Regex Whole = new(@"^-?\d+(?:\.0+)?$", RegexOptions.Compiled);
 
     private readonly List<Expression> _members = [];
@@ -133,6 +136,12 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             return Test(new LogicalFilter(LogicalOperator.Or, ranges!), definite);
         }
 
+        // So is each of a list of dates that a member of the document is, or is not, one of.
+        if (among.Value is ColumnValue column && Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate)
+        {
+            return Test(new LogicalFilter(LogicalOperator.Or, among.Values.Distinct().Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList()), definite);
+        }
+
         var stored = Kept(among.Value);
         var value = Comparable(among.Value, stored, IsMoment(among.Value.Type));
         var values = string.Join(", ", among.Values.Select(each => Constant(each, stored, IsMoment(among.Value.Type)).Sql).Distinct());
@@ -155,10 +164,41 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case CosmosStoredForm.Date or CosmosStoredForm.UtcDate when comparison.Value is DateTime or DateTimeOffset
                                                                        && (stored.Term.Form == CosmosStoredForm.UtcDate || (stored.Type == typeof(DateTime) && comparison.Value is DateTime)):
                 return Bounded(stored, comparison.Operator, comparison.Value, definite, holdsForNull);
+            case CosmosStoredForm.Date when stored.Type == typeof(DateTimeOffset) && comparison is { Value: DateTimeOffset moment, Operator: not ComparisonOperator.NotEqual }:
+                return Near(comparison, moment, stored.Term, definite, holdsForNull);
             default:
                 return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new ConstantValue(comparison.Value, comparison.Value?.GetType() ?? typeof(object))),
                     definite, holdsForNull);
         }
+    }
+
+    /// <summary>
+    ///     A moment of the document compared with a value. Its text starts with its own clock, which is at most 14 hours away from
+    ///     UTC's: a clock farther than that from the value answers by itself, off an index, and only one near it is moved to UTC.
+    /// </summary>
+    private string Near(ComparisonFilter comparison, DateTimeOffset value, Term member, bool definite, bool holdsForNull)
+    {
+        var op = comparison.Operator;
+        if (holdsForNull && member.Nullable)
+        {
+            return $"(NOT {Near(new ComparisonFilter(comparison.Member, Reversed(op), comparison.Value), value, member, definite: true, holdsForNull: false)})";
+        }
+
+        var exact = Compare(new ValueFilter(Column(comparison.Member), op, new ConstantValue(value, typeof(DateTimeOffset))), definite: false, holdsForNull: false);
+        var second = new DateTime(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerSecond);
+        if (second - DateTime.MinValue < Farthest || DateTime.MaxValue - second < Farthest)
+        {
+            return Definite(exact, definite && member.Nullable);
+        }
+
+        // By whole seconds, whose texts sort as they do whatever follows them.
+        var (from, until) = ($"{member.Sql} >= {Json(Clock(second - Farthest))}", $"{member.Sql} < {Json(Clock(second + Farthest))}");
+        return Definite(op switch
+        {
+            ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual => $"({member.Sql} >= {Json(Clock(second + Farthest))} OR ({from} AND {exact}))",
+            ComparisonOperator.LessThan or ComparisonOperator.LessThanOrEqual => $"({member.Sql} < {Json(Clock(second - Farthest))} OR ({until} AND {exact}))",
+            _ => $"({from} AND {until} AND {exact})",
+        }, definite && member.Nullable);
     }
 
     /// <summary>Two values compared.</summary>

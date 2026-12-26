@@ -191,6 +191,47 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Case("a date kept in UTC beside one kept at its kind", x => x.PaidAt > x.LeftAt),
     ];
 
+    private static readonly DateTime[] SomeDates = [new(2026, 3, 8), new(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc), Midnight.AddMilliseconds(500)];
+    private static readonly DateTime?[] SomeDatesOrNone = [new(2026, 3, 8), null];
+    private static readonly DateTimeOffset[] SomeMoments = [Called, Called.AddMinutes(30), Called.AddMilliseconds(250).ToOffset(TimeSpan.FromHours(-7))];
+
+    /// <summary>Dates that nothing is computed from: their texts do not sort as they do.</summary>
+    public static IEnumerable<FormCase> Compared() =>
+    [
+        Case("a date equal to one of no kind", x => x.LeftAt == new DateTime(2026, 3, 8)),
+        Case("a date unequal to one of no kind", x => x.LeftAt != new DateTime(2026, 3, 8)),
+        Case("a date equal to a fraction", x => x.LeftAt == Midnight.AddMilliseconds(500)),
+        Case("a date after a whole second", x => x.LeftAt > Midnight),
+        Case("a date from a whole second", x => x.LeftAt >= Midnight),
+        Case("a date before a whole second", x => x.LeftAt < Midnight),
+        Case("a date until a whole second", x => Midnight >= x.LeftAt),
+        Case("a date after a fraction", x => x.LeftAt > Midnight.AddMilliseconds(50)),
+        Case("a date until a fraction", x => x.LeftAt <= Midnight.AddMilliseconds(500)),
+        Case("a date that may be null after a value", x => x.ArrivedAt > Midnight),
+        Case("a date that may be null, unequal", x => x.ArrivedAt != Midnight),
+        Case("a date's value until another", x => x.ArrivedAt!.Value <= Midnight, x => x.ArrivedAt <= Midnight),
+        Case("a date between two", x => x.LeftAt >= new DateTime(2026, 3, 8) && x.LeftAt < new DateTime(2026, 3, 9)),
+        Case("a date from the first there is", x => x.LeftAt > DateTime.MinValue),
+        Case("a date in a list", x => SomeDates.Contains(x.LeftAt)),
+        Case("a date that may be null, in a list", x => SomeDatesOrNone.Contains(x.ArrivedAt)),
+        Case("a moment equal in another offset", x => x.CalledAt == Called),
+        Case("a moment unequal in another offset", x => x.CalledAt != Called),
+        Case("a moment after another", x => x.CalledAt > Called),
+        Case("a moment from another", x => x.CalledAt >= Called.ToOffset(TimeSpan.FromHours(-9))),
+        Case("a moment before another", x => x.CalledAt < Called),
+        Case("a moment until another", x => x.CalledAt <= Called),
+        Case("a moment that may be null, after another", x => x.AnsweredAt > Called),
+        Case("a moment that may be null, unequal", x => x.AnsweredAt != Called),
+        Case("a moment in a list", x => SomeMoments.Contains(x.CalledAt)),
+        Case("a moment before noon of the next day", x => x.CalledAt < Called.AddMinutes(90) && x.CalledAt > Called.AddMinutes(-60)),
+        Case("a moment kept in UTC, equal", x => x.BookedAt == Called),
+        Case("a moment kept in UTC, after a fraction", x => x.BookedAt > Called.AddMilliseconds(250)),
+        Case("a date kept in UTC, until another", x => x.PaidAt <= Midnight),
+        Case("a date kept in UTC, unequal", x => x.PaidAt != Midnight),
+        Case("any embedded one after a date", x => x.Stops.Any(stop => stop.At > Midnight)),
+        Case("an embedded date until another", x => x.Last!.At <= Midnight, x => x.Last?.At <= Midnight),
+    ];
+
     public static IEnumerable<FormCase> Kept() =>
     [
         Case("a label's default", x => (x.Before ?? x.Via) == Channel.Sms),
@@ -252,7 +293,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
     private static string Text(Voyage row) => string.Create(CultureInfo.InvariantCulture,
         $"[{row.Id} left={row.LeftAt:O} arrived={row.ArrivedAt:O} called={row.CalledAt:O} answered={row.AnsweredAt:O} booked={row.BookedAt:O} paid={row.PaidAt:O} total={row.Total}]");
 
-    [TestCaseSource(nameof(Dates)), TestCaseSource(nameof(OffsetDates)), TestCaseSource(nameof(Kept)), TestCaseSource(nameof(Embedded))]
+    [TestCaseSource(nameof(Dates)), TestCaseSource(nameof(OffsetDates)), TestCaseSource(nameof(Compared)), TestCaseSource(nameof(Kept)), TestCaseSource(nameof(Embedded))]
     public async Task A_filter_computes_with_what_the_document_holds(FormCase computed)
     {
         var (partition, rows) = await ReadingAsync();

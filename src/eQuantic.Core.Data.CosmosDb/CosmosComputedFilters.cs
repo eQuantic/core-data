@@ -8,7 +8,7 @@ namespace eQuantic.Core.Data.CosmosDb;
 
 /// <summary>
 ///     Puts a test of this engine's in place of each one that computes (<c>x.Total * x.Quantity &gt; 100</c>,
-///     <c>x.PlacedAt.Year == 2026</c>), carried through the SDK's translator by a <see cref="CosmosMarker" />. The SDK
+///     <c>x.PlacedAt.Year == 2026</c>) or compares a date with a value, carried through the SDK's translator by a <see cref="CosmosMarker" />. The SDK
 ///     translates a part of them, and not as C# means it: a date's year becomes a property no document has, a cast that drops
 ///     a fraction does nothing, and two whole numbers divided keep theirs. A test that computes nothing stays the SDK's, and so
 ///     does one that calls a function this engine doesn't know and the SDK may; what the SDK would answer wrongly in it is
@@ -118,14 +118,24 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
             return null;
         }
 
+        // x.Last.At, of a part a document may not have, is no nullable date to C#: the negation of its order holds where there is none.
+        if (test is UnaryExpression { NodeType: ExpressionType.Not } && filter is ComparisonFilter { Value: not null } comparison && EnumOrder.IsOrdered(comparison.Operator))
+        {
+            filter = new NegatedOrderFilter(comparison);
+        }
+
         var renderer = new CosmosValueRenderer(row, _enclosing.Select((outer, index) => (outer, index)).ToDictionary(pair => pair.index, pair => pair.outer), _forms);
         var sql = renderer.Test(filter, definite);
         return CosmosMarker.Create(sql, renderer.Members);
     }
 
+    /// <summary>Whether a test is one the SDK is not to translate: it computes, or compares a date.</summary>
     private static bool Computes(QueryFilter filter) => filter switch
     {
         ValueFilter or ValueInFilter or ValueTextFilter or EmptyTextFilter => true,
+        // The SDK compares a date as its text, and "10:00:00Z" is after "10:00:00.5Z" as one.
+        ComparisonFilter { Value: DateTime or DateTimeOffset } => true,
+        InFilter among => among.Values.Any(value => value is DateTime or DateTimeOffset),
         NegatedOrderFilter negated => Computes(negated.Reversed),
         LogicalFilter logical => logical.Operands.Any(Computes),
         _ => false,
