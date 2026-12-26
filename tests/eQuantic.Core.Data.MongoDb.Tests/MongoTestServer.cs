@@ -90,6 +90,37 @@ public sealed class MongoTestServer
         }
     }
 
+    /// <summary>
+    ///     Stops the server answering and lets it go on after <paramref name="length" />, as a server too loaded to answer in
+    ///     time does: its processes are frozen where they are, the connections stay open, and what is sent meanwhile is
+    ///     received and run once they resume. The server has stopped when this returns; disposing the stall waits for it to
+    ///     resume.
+    /// </summary>
+    /// <param name="length">How long it answers nothing.</param>
+    public static async Task<IAsyncDisposable> StallAsync(TimeSpan length)
+    {
+        var container = _container!;
+        await container.PauseAsync();
+        return new Stall(ResumeAsync());
+
+        async Task ResumeAsync()
+        {
+            try
+            {
+                await Task.Delay(length);
+            }
+            finally
+            {
+                await container.UnpauseAsync();
+            }
+        }
+    }
+
+    private sealed class Stall(Task resumed) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await resumed;
+    }
+
     /// <summary>Skips the calling test when the container could not start (Docker unavailable).</summary>
     public static void EnsureAvailable()
     {

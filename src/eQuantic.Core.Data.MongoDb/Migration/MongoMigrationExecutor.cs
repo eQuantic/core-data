@@ -15,6 +15,11 @@ namespace eQuantic.Core.Data.MongoDb.Migration;
 ///     hands the raw database to escape-hatch steps. Typed member selectors are resolved to their stored BSON
 ///     element names (honouring <c>[BsonElement]</c> / class maps), so a migration never spells a field as a string.
 /// </summary>
+/// <remarks>
+///     Each step takes effect as it runs, and a migration that stopped before it was recorded runs again whole. A step then
+///     finds the change an earlier run made, and passes when the database is already as it would leave it. What a
+///     <see cref="RunOperation" /> does runs again as it was written.
+/// </remarks>
 public sealed class MongoMigrationExecutor : IMigrationExecutor
 {
     private static readonly MethodInfo ApplyUpdateMethod =
@@ -76,8 +81,7 @@ public sealed class MongoMigrationExecutor : IMigrationExecutor
                     break;
 
                 case RenameCollectionOperation move:
-                    await _database.RenameCollectionAsync(move.CurrentName, move.NewName,
-                        cancellationToken: cancellationToken).ConfigureAwait(false);
+                    await RenameCollectionAsync(move, cancellationToken).ConfigureAwait(false);
                     break;
 
                 case ResizeFieldOperation:
@@ -256,6 +260,36 @@ public sealed class MongoMigrationExecutor : IMigrationExecutor
         var update = Builders<BsonDocument>.Update.Rename(field, operation.NewName);
         await collection.UpdateManyAsync(FilterDefinition<BsonDocument>.Empty, update, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     Renames a collection. The server refuses a rename that is already made, for want of the old name: one an earlier
+    ///     run made and did not record, or one the database was created after. So a refusal is held to the collections there
+    ///     are: with the old name gone and the new one there the step is done, and otherwise (both, or neither) the refusal
+    ///     stands. They are read after the refusal, not before the rename, so one that lands in between is seen too.
+    /// </summary>
+    private async Task RenameCollectionAsync(RenameCollectionOperation operation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _database.RenameCollectionAsync(operation.CurrentName, operation.NewName, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (MongoCommandException)
+        {
+            // A view is listed as a collection is. One under the old name is still there, and no rename leaves one under the new.
+            var filter = Builders<BsonDocument>.Filter;
+            var options = new ListCollectionNamesOptions
+            {
+                Filter = filter.Eq("name", operation.CurrentName) | (filter.Eq("name", operation.NewName) & filter.Ne("type", "view")),
+            };
+            using var cursor = await _database.ListCollectionNamesAsync(options, cancellationToken).ConfigureAwait(false);
+            var names = await cursor.ToListAsync(cancellationToken).ConfigureAwait(false);
+            if (names.Contains(operation.CurrentName) || !names.Contains(operation.NewName))
+            {
+                throw;
+            }
+        }
     }
 
     private async Task ApplyUpdateAsync<TEntity>(UpdateOperation operation, CancellationToken cancellationToken)
