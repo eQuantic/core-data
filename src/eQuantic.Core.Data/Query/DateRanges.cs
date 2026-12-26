@@ -83,7 +83,8 @@ internal static class DateRanges
         {
             try
             {
-                bound = bound is DateTimeOffset moment ? moment.AddTicks(-ticks) : ((DateTime)bound).AddTicks(-ticks);
+                // Each as an object: a choice between the two is a DateTimeOffset, which a DateTime becomes in the machine's zone.
+                bound = bound is DateTimeOffset moment ? (object)moment.AddTicks(-ticks) : ((DateTime)bound).AddTicks(-ticks);
             }
             catch (ArgumentOutOfRangeException)
             {

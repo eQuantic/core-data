@@ -49,7 +49,7 @@ internal static class ValueInterpreter
             // An enum is computed with as its number, which is what a column that holds no label has.
             return constant is Enum member && !summed
                 ? new ConstantValue(Convert.ChangeType(member, Enum.GetUnderlyingType(member.GetType()), CultureInfo.InvariantCulture), Enum.GetUnderlyingType(member.GetType()))
-                : new ConstantValue(constant, node.Type);
+                : new ConstantValue(OnItsClock(constant), node.Type);
         }
 
         switch (node)
@@ -251,6 +251,14 @@ internal static class ValueInterpreter
         (nameof(string.ToUpper) or nameof(string.ToUpperInvariant), 0) => ValueFunction.Upper,
         _ => null,
     };
+
+    /// <summary>
+    ///     A value of the application's beside what is computed from a date: a <see cref="DateTime" /> as its clock, which C#
+    ///     compares it by whatever its kind. A driver would move one of the machine's own zone to another before it is compared.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    public static object? OnItsClock(object? value) =>
+        value is DateTime { Kind: not DateTimeKind.Utc } date ? DateTime.SpecifyKind(date, DateTimeKind.Utc) : value;
 
     /// <summary>A text and what is added to it: a null is an empty text, and a whole number its digits.</summary>
     private static FunctionValue Concat(IEnumerable<Expression> parts, ValueScope scope)

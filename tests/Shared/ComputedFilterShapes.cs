@@ -150,6 +150,8 @@ public static class ComputedFilterShapes
     // Days as the machine's own calendar has them, which C# compares by the wall and not by the moment.
     private static readonly DateTime[] LocalDays = [new(2026, 7, 7, 0, 0, 0, DateTimeKind.Local), new(2026, 7, 8, 0, 0, 0, DateTimeKind.Local)];
 
+    private static readonly DateTime[] LocalMoments = [new(2026, 3, 8, 1, 30, 0, DateTimeKind.Local), new(2026, 3, 9, 1, 59, 59, DateTimeKind.Unspecified)];
+
     private static readonly decimal[] Totals = [-10.9m, -2.5m, -1.5m, -0.5m, 0m, 0.5m, 1.5m, 2.5m, 9.9m, 10m, 10.5m, 10.9m, 101m, 2.345m];
 
     private static readonly DateTime[] Dates =
@@ -431,6 +433,15 @@ public static class ComputedFilterShapes
         Case("Date until", x => x.PlacedAt.Date <= Day),
         Case("Date of two members", x => x.ShippedAt!.Value.Date == x.PlacedAt.Date, x => x.ShippedAt?.Date == x.PlacedAt.Date),
         Case("AddDays against a value", x => x.PlacedAt.AddDays(10) > Since),
+        Case("AddDays against a value of no kind", x => x.PlacedAt.AddDays(120) >= new DateTime(2026, 7, 6, 1, 30, 0)),
+        Case("AddDays against a local value", x => x.PlacedAt.AddDays(120) < new DateTime(2026, 7, 6, 1, 30, 0, DateTimeKind.Local)),
+        Case("AddDays unlike a local value", x => x.PlacedAt.AddDays(120) != new DateTime(2026, 7, 6, 1, 30, 0, DateTimeKind.Local)),
+        Case("AddDays of a member against a local value", x => x.PlacedAt.AddDays(x.Quantity * 30) >= new DateTime(2026, 7, 6, 1, 30, 0, DateTimeKind.Local)),
+        Case("AddDays of a member unlike a value of no kind", x => x.PlacedAt.AddDays(x.Quantity * 30) != new DateTime(2026, 7, 6, 1, 30, 0)),
+        Case("a default against a local value", x => (x.ShippedAt ?? x.PlacedAt) >= new DateTime(2026, 3, 8, 1, 30, 0, DateTimeKind.Local)),
+        Case("a default against a value of no kind", x => (x.ShippedAt ?? x.PlacedAt) == new DateTime(2026, 3, 8, 1, 30, 0)),
+        Case("a local value as the default", x => (x.ShippedAt ?? new DateTime(2026, 3, 8, 1, 30, 0, DateTimeKind.Local)) > x.PlacedAt),
+        Case("a default in a list of local values", x => LocalMoments.Contains(x.ShippedAt ?? x.PlacedAt)),
         Case("AddDays of half a day", x => x.PlacedAt.AddDays(0.5) == Since.AddDays(0.5)),
         Case("AddDays of a member", x => x.PlacedAt.AddDays(x.Quantity) > Day),
         Case("AddDays between members", x => x.ShippedAt > x.PlacedAt.AddDays(1)),

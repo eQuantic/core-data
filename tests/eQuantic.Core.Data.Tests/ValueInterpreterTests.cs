@@ -21,6 +21,12 @@ public sealed class ValueInterpreterTests
         public double Weight { get; set; }
 
         public decimal? Discount { get; set; }
+
+        public DateTime PlacedAt { get; set; }
+
+        public DateTime? ShippedAt { get; set; }
+
+        public DateTimeOffset CalledAt { get; set; }
     }
 
     [Test]
@@ -149,6 +155,39 @@ public sealed class ValueInterpreterTests
         Assert.That(((ComparisonFilter)FilterInterpreter.Interpret<Line>(line => (long)line.Quantity > 10)).Member, Is.EqualTo("Quantity"));
         Assert.That(FilterInterpreter.Interpret<Line>(line => !((double?)line.Discount > 10)), Is.TypeOf<LogicalFilter>(), "a null passes the negation");
         Assert.That(FilterInterpreter.Interpret<Line>(line => (int)line.Price == 10), Is.Not.TypeOf<ComparisonFilter>(), "10.90 passes it, and is not 10");
+    }
+
+    /// <summary>C# compares two dates by their clocks, whatever their kind; a driver moves one of the machine's own zone to another.</summary>
+    [Test]
+    public void A_date_beside_a_computed_one_is_its_clock_whatever_its_kind([Values] DateTimeKind kind)
+    {
+        var clock = new DateTime(2026, 7, 6, 1, 30, 0, kind);
+
+        var moved = (ValueFilter)FilterInterpreter.Interpret<Line>(line => line.PlacedAt.AddDays(120) >= clock);
+        var defaulted = (ValueFilter)FilterInterpreter.Interpret<Line>(line => (line.ShippedAt ?? clock) > line.PlacedAt);
+        var among = (ValueInFilter)FilterInterpreter.Interpret<Line>(line => new[] { clock }.Contains(line.ShippedAt ?? line.PlacedAt));
+
+        IsTheClock(((ConstantValue)moved.Right).Value, clock);
+        IsTheClock(((ComparisonFilter)DateRanges.Over(moved, keepsOffsets: false)!).Value, clock.AddDays(-120));
+        IsTheClock(((ConstantValue)((DefaultedValue)defaulted.Left).Other).Value, clock);
+        IsTheClock(among.Values.Single(), clock);
+
+        static void IsTheClock(object? value, DateTime expected)
+        {
+            Assert.That(value, Is.TypeOf<DateTime>(), "a DateTimeOffset would be the clock of the machine's own zone");
+            Assert.That(((DateTime)value!).Kind, Is.EqualTo(DateTimeKind.Utc));
+            Assert.That(((DateTime)value).Ticks, Is.EqualTo(expected.Ticks));
+        }
+    }
+
+    [Test]
+    public void A_moment_beside_a_moved_one_is_still_a_moment()
+    {
+        var moment = new DateTimeOffset(2026, 7, 6, 1, 30, 0, TimeSpan.FromHours(-3));
+
+        var moved = (ValueFilter)FilterInterpreter.Interpret<Line>(line => line.CalledAt.AddDays(120) >= moment);
+
+        Assert.That(((ComparisonFilter)DateRanges.Over(moved, keepsOffsets: true)!).Value, Is.EqualTo(moment.AddDays(-120)).And.TypeOf<DateTimeOffset>());
     }
 
     [Test]

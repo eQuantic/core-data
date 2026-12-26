@@ -100,7 +100,7 @@ public sealed class CassandraSchemaFidelityTests : CassandraIntegrationTest
         Assert.That(read.Count, Is.EqualTo(7));
         Assert.That(read.Name, Is.EqualTo("seven"));
         Assert.That(read.Active, Is.True);
-        Assert.That(read.At.ToUniversalTime(), Is.EqualTo(at));
+        Assert.That(read.At, Is.EqualTo(at), "its clock: the driver reads a date without its kind");
         Assert.That(JsonNode.DeepEquals(read.Data, row.Data), Is.True);
     }
 

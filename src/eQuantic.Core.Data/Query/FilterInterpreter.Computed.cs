@@ -52,14 +52,8 @@ public static partial class FilterInterpreter
             return new ConstantFilter(op == ComparisonOperator.NotEqual);
         }
 
-        return new ValueFilter(OnItsDay(left, right), op, OnItsDay(right, left));
+        return new ValueFilter(left, op, right);
     }
-
-    /// <summary>A constant beside a date's day, as the wall time C# compares it as: two dates are equal by their ticks, whatever their kind.</summary>
-    private static QueryValue OnItsDay(QueryValue value, QueryValue other) =>
-        value is ConstantValue { Value: DateTime { Kind: not DateTimeKind.Utc } date } && other is FunctionValue { Function: ValueFunction.Date }
-            ? new ConstantValue(DateTime.SpecifyKind(date, DateTimeKind.Utc), value.Type)
-            : value;
 
     private static bool NeverFolds(QueryValue folded, QueryValue value) => value is ConstantValue { Value: string text } && folded switch
     {
@@ -329,7 +323,7 @@ public static partial class FilterInterpreter
 
     /// <summary>What the store computes, among values known beforehand: <c>years.Contains(x.PlacedAt.Year)</c>.</summary>
     private static QueryFilter Among(QueryValue value, IReadOnlyList<object?> values) =>
-        new ValueInFilter(value, values.Select(each => ((ConstantValue)OnItsDay(new ConstantValue(each, each?.GetType() ?? typeof(object)), value)).Value).ToList());
+        new ValueInFilter(value, values.Select(ValueInterpreter.OnItsClock).ToList());
 
     // ---------------------------------------------------------------- members
 
