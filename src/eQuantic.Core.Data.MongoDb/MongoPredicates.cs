@@ -89,11 +89,12 @@ internal static class MongoPredicates
     ///     relations resolved. One filter, with the related keys as <c>$in</c>, when every relation's keys fit in one; when
     ///     one does not (a write's filter cannot hold a <c>$lookup</c>), the ids of the documents the filter matches are
     ///     read first by one aggregation with the <c>$lookup</c>, and each filter is a batch of them and the filter again,
-    ///     each relation the <c>$lookup</c> resolved taken as it held for those documents.
+    ///     each relation the <c>$lookup</c> resolved taken as it held for those documents. Both reads go to the primary,
+    ///     whatever the client's read preference: they decide which documents the write reaches.
     /// </summary>
     public static Task<IReadOnlyList<FilterDefinition<T>>> WriteFiltersAsync<T>(Expression<Func<T, bool>> filter,
         MongoUnitOfWork unitOfWork, IMongoCollection<T> collection, CancellationToken cancellationToken) =>
-        new MongoRelations(unitOfWork, synchronous: false, cancellationToken)
+        new MongoRelations(unitOfWork, synchronous: false, cancellationToken, forWrite: true)
             .WriteFiltersAsync((Expression<Func<T, bool>>)Rewrite(filter), collection);
 
     /// <summary>A predicate the driver renders on its own (a <c>$lookup</c>'s <c>$match</c>): normalized and case-insensitive text rewritten.</summary>

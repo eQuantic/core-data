@@ -53,7 +53,8 @@ is the AOT-safe one.
 
 The runner discovers migrations in the given assemblies, orders them by timestamp, applies each
 **once** and records it in the history (a `_migrations` table/collection/container per store).
-Re-running is a no-op.
+Re-running is a no-op. On MongoDB the history is read from the primary, even when the application
+[reads from secondaries](../providers/mongodb.md#reading-from-secondaries).
 
 ### Several instances starting together
 
