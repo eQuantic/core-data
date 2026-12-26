@@ -49,62 +49,11 @@ public sealed class MongoMigrationRunner : IMigrationRunner
         _locks = locks;
 
     /// <inheritdoc />
-    public async Task<int> RunAsync(CancellationToken cancellationToken = default)
-    {
-        // Held until the last migration is recorded: a runner started alongside waits, then finds nothing pending.
-        var held = _locks is null
-            ? null
-            : await _locks.AcquireLockAsync(LockName, Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await RunUnderLockAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (held is not null)
-            {
-                await held.DisposeAsync().ConfigureAwait(false);
-            }
-        }
-    }
-
-    private async Task<int> RunUnderLockAsync(CancellationToken cancellationToken)
-    {
-        await _history.EnsureCreatedAsync(cancellationToken).ConfigureAwait(false);
-
-        var pending = Discover();
-        if (pending.Count == 0)
-        {
-            return 0;
-        }
-
-        var applied = new HashSet<string>(await _history.GetAppliedIdsAsync(cancellationToken).ConfigureAwait(false));
-
-        var count = 0;
-        foreach (var (attribute, migration) in pending)
-        {
-            if (applied.Contains(attribute.Id))
-            {
-                continue;
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var builder = new MigrationBuilder();
-            migration.Up(builder);
-            MigrationBaseline.Check(attribute, builder.Operations);
-
-            await _executor.ApplyAsync(builder.Operations, cancellationToken).ConfigureAwait(false);
-            await _history
-                .RecordAsync(new AppliedMigration(attribute.Id, attribute.Title, attribute.Date, DateTime.UtcNow), cancellationToken)
-                .ConfigureAwait(false);
-
-            count++;
-        }
-
-        return count;
-    }
-
-    private IReadOnlyList<(MigrationAttribute Attribute, Data.Migration.Migration Instance)> Discover() =>
-        MigrationDiscovery.Pending(_assemblies, _source);
+    /// <remarks>
+    ///     A run that loses the lock (<see cref="INamedLock.Lost" />) stops before its next step, and records nothing more
+    ///     (see <see cref="MigrationRun" />).
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The run lost the migrations' lock, and stopped.</exception>
+    public Task<int> RunAsync(CancellationToken cancellationToken = default) =>
+        MigrationRun.RunAsync(_executor, _history, () => MigrationDiscovery.Pending(_assemblies, _source), _locks, LockName, cancellationToken);
 }
