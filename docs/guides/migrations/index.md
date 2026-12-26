@@ -186,7 +186,9 @@ the second time changes nothing. Two things are left to you:
 - A `Run` step runs whole again. Write it so that it can.
 - Do not put in one migration a step that would act on what a later one leaves.
   `DropCollection("b")` and then `RenameCollection("a", "b")` lose the data on a second run, which drops
-  the collection the first one renamed. An `Update` from state 2 to 3 and then one from 1 to 2 take a
+  the collection the first one renamed. Fields are no different: a `DropField` of `note` and then a
+  `RenameField` to `note` lose the renamed values, and a `RenameField` from `a` to `b` and then one from
+  `c` to `a` leave in `b` what `c` held. An `Update` from state 2 to 3 and then one from 1 to 2 take a
   document from 1 to 3. Split into two migrations, the first step is recorded before the second runs.
 
 ### Unique indexes and missing values
