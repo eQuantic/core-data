@@ -9,7 +9,7 @@ using eQuantic.Core.Data.Repository.Read;
 namespace eQuantic.Core.Data.CosmosDb.Tests;
 
 /// <summary>A voyage whose members a document holds in each of the forms the provider's serializer writes.</summary>
-public sealed class Voyage : IEntity<string>
+public class Voyage : IEntity<string>
 {
     public string Id { get; set; } = "";
 
@@ -59,6 +59,12 @@ public sealed class Voyage : IEntity<string>
 
     public decimal? Fee { get; set; }
 
+    public float Draft { get; set; }
+
+    public List<string>? Flags { get; set; }
+
+    public string[]? Crew { get; set; }
+
     /// <summary>In the voyage's own document.</summary>
     public List<Stop> Stops { get; set; } = [];
 
@@ -67,6 +73,12 @@ public sealed class Voyage : IEntity<string>
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
+}
+
+/// <summary>A voyage of another type, whose documents share the container.</summary>
+public sealed class Cruise : Voyage
+{
+    public DateTime Boards { get; set; }
 }
 
 /// <summary>A stop, a part of its voyage's document.</summary>
@@ -127,6 +139,9 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Planned = index % 4 == 0 ? null : TimeSpan.FromHours(index % 3),
         Total = index % 9 * 5,
         Fee = (index % 4) switch { 0 => null, 1 => 0.1m, 2 => 0.2m, _ => 19.99m },
+        Draft = (index % 4) switch { 0 => 0f, 1 => 0.1f, 2 => 0.7f, _ => 16777216f },
+        Flags = index % 4 == 0 ? null : Enumerable.Repeat("f", index % 4 - 1).ToList(),
+        Crew = index % 3 == 0 ? null : Enumerable.Repeat("c", index % 3).ToArray(),
         Stops = Enumerable.Range(0, index % 4).Select(stop => new Stop
         {
             Port = (index + stop) % 3 == 0 ? null : (index + stop) % 3 == 1 ? "porto " : "\u00c9vora",
@@ -257,6 +272,14 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Case("a sum a double does not hold", x => x.Fee + 0.2m == 0.3m),
         Case("a product a double does not hold", x => x.Fee * 3 == 59.97m),
         Case("a sum a double does not hold, unequal", x => x.Fee + 0.2m != 0.3m),
+        Case("a product of small decimals", x => x.Fee * 0.0000000001m * 0.0000001m > 0.00000000000000001m),
+        Case("a product of small decimals, exactly", x => x.Fee * 0.000012345m * 0.0000123m == 0.0000000000303687m),
+        Case("a quotient of small decimals", x => x.Fee / 3000000000m > 0.00000000006666666m),
+        Case("a sum a float rounds", x => x.Draft + 0.2f == 0.3f),
+        Case("a product a float rounds", x => x.Draft * 3 == 0.3f),
+        Case("a quotient a float rounds", x => x.Draft / 7f == 0.1f),
+        Case("a list's Count", x => x.Stops.Count > 1),
+        Case("a list's Count, computed with", x => x.Stops.Count * 2 > 3),
     ];
 
     public static IEnumerable<FormCase> Embedded() =>
@@ -327,9 +350,10 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         var moment = kind == DateTimeKind.Local ? value.ToUniversalTime() : Midnight;
         var last = value.AddDays(1);
         DateTime[] values = [value];
+        DateTime[] kinds = [DateTime.SpecifyKind(Midnight, DateTimeKind.Local), value, Midnight];
         foreach (var (filter, expected) in new (Expression<Func<Voyage, bool>>, Func<Voyage, bool>)[]
                  {
-                     (x => x.PaidAt >= value, x => x.PaidAt >= moment),
+                     (x => x.PaidAt >= value, x => x.PaidAt >= moment), (x => kinds.Contains(x.PaidAt!.Value), x => x.PaidAt == Midnight || x.PaidAt == kinds[0].ToUniversalTime()),
                      (x => (x.PaidAt ?? value) > x.LeftAt, x => (x.PaidAt ?? Midnight) > x.LeftAt), (x => x.LeftAt < (x.PaidAt ?? value), x => (x.PaidAt ?? Midnight) > x.LeftAt),
                      (x => (x.PaidAt ?? x.LeftAt) >= value, x => x.PaidAt == null ? x.LeftAt >= Midnight : x.PaidAt >= moment),
                      (x => values.Contains(x.PaidAt ?? x.LeftAt), x => x.PaidAt == null ? x.LeftAt == Midnight : x.PaidAt == moment),
@@ -359,6 +383,52 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
             var refusal = Assert.CatchAsync<NotSupportedException>(() => Voyages.GetFilteredAsync(filter, options), filter.ToString());
             Assert.That(refusal!.Message, Does.Contain($"'{member}'").And.Contain("Cosmos DB has no exact expression"), filter.ToString());
         }
+    }
+
+    [Test]
+    public async Task Nothing_computed_is_in_an_empty_list()
+    {
+        var (partition, rows) = await ReadingAsync();
+        int[] none = [];
+        DateTime[] never = [];
+        foreach (var (filter, expected) in new (Expression<Func<Voyage, bool>>, Func<Voyage, bool>)[]
+                 {
+                     (x => none.Contains(x.LeftAt.Year), x => false), (x => !none.Contains(x.LeftAt.Year), x => true), (x => never.Contains(x.LeftAt), x => false),
+                     (x => none.Contains(x.Total * 2) || x.LeftAt.Year == 2026, x => x.LeftAt.Year == 2026), (x => x.Stops.Any(stop => none.Contains(stop.Quantity * 2)), x => false),
+                     (x => x.Stops.Any(stop => !none.Contains(stop.Quantity * 2)), x => x.Stops.Count > 0),
+                 })
+        {
+            var found = await Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition));
+            Assert.That(found.Select(row => row.Id).Order(), Is.EqualTo(rows.Where(expected).Select(row => row.Id).Order()), filter.ToString());
+        }
+    }
+
+    /// <summary>C# throws over the Count of a null list: a document without the list meets neither the test nor its negation, so that no write takes it.</summary>
+    [Test]
+    public async Task The_Count_of_a_list_counts_it_where_there_is_one()
+    {
+        var (partition, rows) = await ReadingAsync();
+        foreach (var (filter, expected) in new (Expression<Func<Voyage, bool>>, Func<Voyage, bool>)[]
+                 {
+                     (x => x.Flags!.Count == 2, x => x.Flags?.Count == 2), (x => x.Flags!.Count * 2 > 3, x => x.Flags?.Count * 2 > 3), (x => !(x.Flags!.Count * 2 > 3), x => x.Flags?.Count * 2 <= 3),
+                     (x => x.Flags!.Count == 2 || x.LeftAt.Year < 1600, x => x.Flags?.Count == 2 || x.LeftAt.Year < 1600), (x => x.Flags!.Count % 2 != 0, x => x.Flags?.Count % 2 == 1),
+                     (x => x.Crew!.Length > 1, x => x.Crew?.Length > 1), (x => !(x.Crew!.Length * 2 > 3), x => x.Crew?.Length * 2 <= 3),
+                 })
+        {
+            var found = await Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition));
+            Assert.That(found.Select(row => row.Id).Order(), Is.EqualTo(rows.Where(expected).Select(row => row.Id).Order()).And.Not.Empty, filter.ToString());
+        }
+    }
+
+    /// <summary>The documents of a derived type are the application's to tell apart, and the SDK reads the member by its name.</summary>
+    [Test]
+    public async Task A_date_of_a_derived_type_is_left_to_the_SDK()
+    {
+        var (partition, _) = await ReadingAsync();
+        var options = new QueryOptions<Voyage>().Where(x => x.Category == partition);
+
+        Assert.That(await Voyages.GetFilteredAsync(x => ((Cruise)x).Boards > Midnight, options), Is.Empty);
+        Assert.That(() => Voyages.GetFilteredAsync(x => ((Cruise)x).Boards.Year == 2026, options), Throws.TypeOf<NotSupportedException>());
     }
 
     [Test]

@@ -42,6 +42,13 @@ public sealed class Signal : IEntity<string>
 
     public DateTime NotedAt { get; set; }
 
+    /// <summary>With an attribute that the serializer of another library reads.</summary>
+    [Newtonsoft.Json.JsonConverter(typeof(IsoDateTimeConverter))]
+    public DateTime LoggedAt { get; set; }
+
+    /// <summary>A field, which the SDK's own serializer writes.</summary>
+    public int Level;
+
     public DateTime? KeptAt { get; set; }
 
     public string GetKey() => Id;
@@ -55,6 +62,21 @@ public enum Urgency
 {
     Low,
     High,
+}
+
+[JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
+public sealed class Tally
+{
+    public string Name { get; set; } = "";
+
+    public decimal? Total { get; set; }
+}
+
+[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+public sealed class ReadTally
+{
+    [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+    public decimal Total { get; set; }
 }
 
 /// <summary>The three first letters of a day.</summary>
@@ -118,6 +140,8 @@ public sealed class CosmosClientSerializerTests
             Urgency = (Urgency)(index % 2),
             Day = (DayOfWeek)(index % 4),
             Short = (DayOfWeek)(index % 3),
+            LoggedAt = Noon.UtcDateTime.AddHours(index % 3).AddMilliseconds(index % 2 * 500),
+            Level = index % 3,
             NotedAt = Noon.UtcDateTime.AddHours(index - 8),
             KeptAt = index % 3 == 0 ? null : Noon.UtcDateTime.AddHours(index % 3 == 1 ? 0 : -5.5).AddMinutes(index / 3 * 30),
             Until = index % 3 == 0 ? null : (DayOfWeek)(index % 5),
@@ -154,6 +178,7 @@ public sealed class CosmosClientSerializerTests
 
         await AnswersAsync(signals, partition, rows,
             (x => x.SentAt >= Noon, x => x.SentAt >= Noon), (x => x.SentAt == Noon, x => x.SentAt == Noon), (x => some.Contains(x.SentAt), x => some.Contains(x.SentAt)),
+            (x => x.LoggedAt.AddHours(1) > Noon.UtcDateTime.AddHours(2), x => x.LoggedAt.AddHours(1) > Noon.UtcDateTime.AddHours(2)), (x => x.LoggedAt > Noon.UtcDateTime, x => x.LoggedAt > Noon.UtcDateTime),
             (x => x.SentAt >= Noon && x.Weight * 2 > 2, x => x.SentAt >= Noon && x.Weight * 2 > 2),
             (x => (x.SeenAt ?? x.SentAt) == Noon, x => (x.SeenAt ?? x.SentAt) == Noon), (x => some.Contains(x.SeenAt ?? x.SentAt), x => some.Contains(x.SeenAt ?? x.SentAt)),
             (x => (x.Until ?? x.Day) == x.Day, x => (x.Until ?? x.Day) == x.Day),
@@ -169,6 +194,18 @@ public sealed class CosmosClientSerializerTests
             var refusal = Assert.CatchAsync<NotSupportedException>(() => signals.GetFilteredAsync(filter, new QueryOptions<Signal>().Where(x => x.Category == partition)), filter.ToString());
             Assert.That(refusal!.Message, Does.Contain(named).And.Contain("Cosmos DB has no exact expression"), filter.ToString());
         }
+    }
+
+    /// <summary>A number its class has written as a text is no number to a filter.</summary>
+    [Test]
+    public void A_number_its_class_writes_as_a_text_is_known_as_one()
+    {
+        CosmosTestServer.EnsureAvailable();
+        var forms = CosmosStoredForms.Of(CosmosTestServer.Provider.GetRequiredService<CosmosClient>());
+
+        Assert.That(forms.Of(typeof(Tally).GetProperty(nameof(Tally.Total))!), Is.EqualTo(CosmosStoredForm.OfTheMember));
+        Assert.That(forms.Of(typeof(Tally).GetProperty(nameof(Tally.Name))!), Is.EqualTo(CosmosStoredForm.Value));
+        Assert.That(forms.Of(typeof(ReadTally).GetProperty(nameof(ReadTally.Total))!), Is.EqualTo(CosmosStoredForm.Value), "it is read from a text, and written as a number");
     }
 
     /// <summary>A date of the application's is what the serializer would write of it, whether a filter computes from the member or not.</summary>
@@ -205,6 +242,7 @@ public sealed class CosmosClientSerializerTests
 
         await AnswersAsync(signals, partition, rows,
             (x => (x.Raised ?? x.Urgency) == Urgency.High, x => (x.Raised ?? x.Urgency) == Urgency.High), (x => (x.Raised ?? Urgency.Low) != Urgency.Low, x => (x.Raised ?? Urgency.Low) != Urgency.Low),
+            (x => x.Level * 2 > 3, x => x.Level * 2 > 3), (x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday, x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday),
             (x => x.SentAt.AddHours(1) > Noon, x => x.SentAt.AddHours(1) > Noon), (x => x.SentAt >= Noon, x => x.SentAt >= Noon), (x => x.Weight * 2 > 2, x => x.Weight * 2 > 2));
     }
 }

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using eQuantic.Core.Data.Modeling;
 using eQuantic.Core.Data.Query;
 using Microsoft.Azure.Cosmos;
@@ -50,7 +51,28 @@ internal sealed class CosmosStoredForms
     private readonly ConcurrentDictionary<PropertyInfo, CosmosStoredForm> _members = new();
     private readonly ConcurrentDictionary<PropertyInfo, string?> _converters = new();
 
-    private CosmosStoredForms(CosmosSerializer serializer) => _serializer = serializer;
+    // Each library reads its own attributes alone: which of the two a serializer is made of shows in what it writes.
+    private readonly Lazy<bool> _readsNewtonsoft;
+    private readonly Lazy<bool> _readsSystemText;
+
+    private CosmosStoredForms(CosmosSerializer serializer)
+    {
+        _serializer = serializer;
+        _readsNewtonsoft = new Lazy<bool>(() => Json(OfNewtonsoft.Asked) is ['"', ..]);
+        _readsSystemText = new Lazy<bool>(() => Json(OfSystemText.Asked) is ['"', ..]);
+    }
+
+    [Newtonsoft.Json.JsonConverter(typeof(Newtonsoft.Json.Converters.StringEnumConverter))]
+    private enum OfNewtonsoft
+    {
+        Asked,
+    }
+
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    private enum OfSystemText
+    {
+        Asked,
+    }
 
     /// <summary>The forms of a client's documents. A client that was given no serializer answers with the SDK's own.</summary>
     public static CosmosStoredForms Of(CosmosClient client) => BySerializer.GetValue(client.ClientOptions.Serializer, static each => new CosmosStoredForms(each));
@@ -62,9 +84,12 @@ internal sealed class CosmosStoredForms
         : Of(Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType));
 
     /// <summary>The converter a member alone is given, with what it is given; <c>null</c> for a member written as its type is.</summary>
-    public string? ConverterOf(PropertyInfo member) => _converters.GetOrAdd(member, static property => string.Concat(property.GetCustomAttributesData()
-        .Where(attribute => attribute.AttributeType.Name is "JsonConverterAttribute" or "JsonNumberHandlingAttribute").Select(attribute => attribute.ToString())) is { Length: > 0 } converter
-        ? converter
+    public string? ConverterOf(PropertyInfo member) => _converters.GetOrAdd(member, property =>
+        property.GetCustomAttributesData().FirstOrDefault(attribute => typeof(JsonConverterAttribute).IsAssignableFrom(attribute.AttributeType) ? _readsSystemText.Value
+            : typeof(Newtonsoft.Json.JsonConverterAttribute).IsAssignableFrom(attribute.AttributeType) && _readsNewtonsoft.Value) is { } converter ? converter.ToString()
+        : ValueInterpreter.IsNumber(Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType)
+          && (property.GetCustomAttribute<JsonNumberHandlingAttribute>() ?? property.ReflectedType?.GetCustomAttribute<JsonNumberHandlingAttribute>(inherit: false))
+              ?.Handling.HasFlag(JsonNumberHandling.WriteAsString) == true && _readsSystemText.Value ? nameof(JsonNumberHandling.WriteAsString)
         : null);
 
     /// <summary>The clock a document holds for a date of the application's, which a serializer that keeps every date in UTC moves.</summary>

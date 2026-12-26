@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -371,8 +372,8 @@ internal static class ValueInterpreter
         Expression? current = member;
         while (current is MemberExpression access)
         {
-            // What .NET's own types say of a value (a date's Millisecond, a span's TotalDays) is computed from it, and no column.
-            if (access.Member.DeclaringType is null or { Namespace: nameof(System) })
+            // What .NET's own types say of a value (a date's Millisecond, a span's TotalDays, a list's Count) is computed from it, and no column.
+            if (access.Member.DeclaringType is null or { Namespace: nameof(System) } || typeof(IEnumerable).IsAssignableFrom(access.Member.DeclaringType))
             {
                 return null;
             }

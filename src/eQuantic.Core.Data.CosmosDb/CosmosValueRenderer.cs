@@ -167,7 +167,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         // So is each of a list of dates that a member of the document is, or is not, one of.
         if (among.Value is ColumnValue column && Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate)
         {
-            return Test(new LogicalFilter(LogicalOperator.Or, among.Values.Distinct().Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList()), definite);
+            return Test(new LogicalFilter(LogicalOperator.Or, among.Values.Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList()), definite);
         }
 
         var stored = Kept(among.Value);
@@ -448,7 +448,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         var (left, right) = (Computed(arithmetic.Left), Computed(arithmetic.Right));
         var nullable = left.Nullable || right.Nullable;
         // What is computed from whole numbers is one, and a double's last digits are the ones C# gives.
-        var exact = Unwrapped(arithmetic.Type) == typeof(decimal) && !(IsWhole(arithmetic.Left) && IsWhole(arithmetic.Right));
+        var digits = Unwrapped(arithmetic.Type) == typeof(decimal) ? 15 : Unwrapped(arithmetic.Type) == typeof(float) ? 7 : 0;
+        var exact = digits > 0 && !(IsWhole(arithmetic.Left) && IsWhole(arithmetic.Right));
         switch (arithmetic.Operator)
         {
             case ArithmeticOperator.Add when exact:
@@ -460,13 +461,13 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case ArithmeticOperator.Subtract:
                 return new Term($"({left.Sql} - {right.Sql})", nullable);
             case ArithmeticOperator.Multiply:
-                return Exact(new Term($"({left.Sql} * {right.Sql})", nullable), exact);
+                return Exact(new Term($"({left.Sql} * {right.Sql})", nullable), exact ? digits : 0);
             case ArithmeticOperator.DivideWhole:
                 return new Term($"INTDIV({left.Sql}, {right.Sql})", nullable || !IsKnown(arithmetic.Right));
             case ArithmeticOperator.Divide:
-                return Exact(Divided("/"), Unwrapped(arithmetic.Type) == typeof(decimal));
+                return Exact(Divided("/"), digits);
             case ArithmeticOperator.Remainder when exact:
-                return Divided("%", Of);
+                return Divided("%", Left);
             case ArithmeticOperator.Remainder:
                 return Divided("%");
             default:
@@ -474,25 +475,37 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         }
 
         // A sum keeps the digits its greater side has, however small it is itself.
-        string Of(string op) => Bind(left, one => Bind(right, other => Rounded($"({one} {op} {other})", $"(ABS({one}) + ABS({other}))")));
+        string Of(string op) => Bind(left, one => Bind(right, other => Rounded($"({one} {op} {other})", $"(ABS({one}) + ABS({other}))", digits)));
+
+        // What a double leaves of 0.3 by 0.1 is a little less than 0.1: the times it goes are counted first.
+        string Left() => Bind(left, one => Bind(right, other =>
+            Rounded($"({one} - {other} * TRUNC({Rounded($"({one} / {other})", $"ABS({one} / {other})", digits)}))", $"ABS({one})", digits)));
 
         // By zero C# throws, and Cosmos DB fails the whole query.
-        Term Divided(string op, Func<string, string>? compute = null) => IsKnown(arithmetic.Right)
-            ? new Term(compute?.Invoke(op) ?? $"({left.Sql} {op} {right.Sql})", nullable)
+        Term Divided(string op, Func<string>? compute = null) => IsKnown(arithmetic.Right)
+            ? new Term(compute?.Invoke() ?? $"({left.Sql} {op} {right.Sql})", nullable)
             : new Term(Bind(right, by =>
             {
                 right = new Term(by, right.Nullable, Simple: true);
-                return $"({by} = 0 ? undefined : {compute?.Invoke(op) ?? $"({left.Sql} {op} {by})"})";
+                return $"({by} = 0 ? undefined : {compute?.Invoke() ?? $"({left.Sql} {op} {by})"})";
             }), Nullable: true);
 
         static bool IsKnown(QueryValue value) => value is ConstantValue { Value: { } known } && Convert.ToDouble(known, CultureInfo.InvariantCulture) != 0
                                                  || value is WidenedValue widened && IsKnown(widened.Operand);
     }
 
-    /// <summary>A decimal as a decimal has it, of the 15 digits a double is sure of.</summary>
-    private Term Exact(Term number, bool exact) => exact ? new Term(Bind(number with { Simple = false }, value => Rounded(value, $"ABS({value})")), number.Nullable) : number;
+    /// <summary>A number as its type has it: a decimal of the 15 digits a double is sure of, a float of its own 7.</summary>
+    private Term Exact(Term number, int digits) => digits > 0
+        ? new Term(Bind(number with { Simple = false }, value => Rounded(value, $"ABS({value})", digits)), number.Nullable)
+        : number;
 
-    private static string Rounded(string value, string magnitude) => $"ROUND({value}, ({magnitude} < 1 ? 15 : 14 - FLOOR(LOG10({magnitude}))))";
+    /// <summary>A number rounded to as many digits, counted from the first one of a magnitude.</summary>
+    private static string Rounded(string value, string magnitude, int digits)
+    {
+        // A small one is rounded as a whole number: how many digits ROUND takes after the point is not documented.
+        var places = $"({digits - 1} - FLOOR(LOG10({magnitude})))";
+        return $"({magnitude} = 0 ? 0 : {magnitude} < 1 ? ROUND({value} * POWER(10, {places})) / POWER(10, {places}) : ROUND({value}, {places}))";
+    }
 
     private static bool IsWhole(QueryValue value) => value switch
     {
@@ -609,9 +622,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return new Term(round(number), number.Nullable);
             }
 
-            var (scale, exact) = (Number(Math.Pow(10, digits)), Unwrapped(function.Type) == typeof(decimal));
-            var scaled = Exact(new Term($"({number.Sql} * {scale})", number.Nullable), exact);
-            return Exact(new Term($"({round(scaled)} / {scale})", number.Nullable), exact);
+            var (scale, kept) = (Number(Math.Pow(10, digits)), Unwrapped(function.Type) == typeof(decimal) ? 15 : 0);
+            var scaled = Exact(new Term($"({number.Sql} * {scale})", number.Nullable), kept);
+            return Exact(new Term($"({round(scaled)} / {scale})", number.Nullable), kept);
         }
 
         Term Extreme(string first, string second)
