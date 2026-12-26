@@ -91,16 +91,19 @@ public sealed class ValueInterpreterTests
     }
 
     [Test]
-    public void Integer_division_is_refused_because_the_stores_disagree_on_it()
+    public void Integer_division_is_a_computation_of_its_own_because_the_stores_disagree_on_it()
     {
-        Assert.Catch<NotSupportedException>(() => Interpret(line => line.Quantity / line.Packs));
+        Assert.That(((ArithmeticValue)Interpret(line => line.Quantity / line.Packs)).Operator, Is.EqualTo(ArithmeticOperator.DivideWhole));
+        Assert.That(((ArithmeticValue)Interpret(line => line.Price / line.Packs)).Operator, Is.EqualTo(ArithmeticOperator.Divide));
     }
 
     [Test]
-    public void A_narrowing_conversion_is_refused()
+    public void A_narrowing_conversion_drops_the_fraction_itself()
     {
-        Assert.Catch<NotSupportedException>(() => Interpret(line => (int)line.Price),
-            "C# truncates, and PostgreSQL rounds");
+        var value = (TruncatedValue)Interpret(line => (int)line.Price);
+
+        Assert.That(value.Type, Is.EqualTo(typeof(int)), "C# truncates, and a cast of PostgreSQL's rounds");
+        Assert.That(((ColumnValue)value.Operand).Path, Is.EqualTo("Price"));
     }
 
     [Test]

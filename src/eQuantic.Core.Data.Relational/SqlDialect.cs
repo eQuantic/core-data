@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text;
 using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Relational.Translation;
 
 namespace eQuantic.Core.Data.Relational;
 
@@ -15,14 +16,14 @@ public abstract class SqlDialect
     /// <summary>Initializes the dialect with the standard function translations.</summary>
     protected SqlDialect() =>
         Functions
-            .Map("ToLower", (column, _) => $"LOWER({column})")
-            .Map("ToUpper", (column, _) => $"UPPER({column})")
-            .Map("Trim", (column, _) => $"TRIM({column})")
-            .Map("Like", (column, arguments) => $"{column} LIKE {arguments[0]}")
-            .Map("IsNullOrEmpty", (column, _) => $"({column} IS NULL OR {column} = '')")
-            .Map("Year", (column, _) => $"EXTRACT(YEAR FROM {column})")
-            .Map("Month", (column, _) => $"EXTRACT(MONTH FROM {column})")
-            .Map("Day", (column, _) => $"EXTRACT(DAY FROM {column})");
+            .Ship("ToLower", (column, _) => $"LOWER({column})")
+            .Ship("ToUpper", (column, _) => $"UPPER({column})")
+            .Ship("Trim", (column, _) => $"TRIM({column})")
+            .Ship("Like", (column, arguments) => $"{column} LIKE {arguments[0]}", arguments: 1)
+            .Ship("IsNullOrEmpty", (column, _) => $"({column} IS NULL OR {column} = '')")
+            .Ship("Year", (column, _) => $"EXTRACT(YEAR FROM {column})")
+            .Ship("Month", (column, _) => $"EXTRACT(MONTH FROM {column})")
+            .Ship("Day", (column, _) => $"EXTRACT(DAY FROM {column})");
 
     /// <summary>The OpenTelemetry <c>db.system</c> value (e.g. <c>postgresql</c>, <c>mysql</c>, <c>mssql</c>).</summary>
     public abstract string System { get; }
@@ -150,6 +151,171 @@ public abstract class SqlDialect
     /// <param name="to">The type the quotient is computed in.</param>
     internal virtual string Dividend(string value, Type from, Type to) => from == to ? value : Widened(value, from, to);
 
+    // ---------------------------------------------------------------- what a filter computes
+
+    /// <summary>
+    ///     Whether a <see cref="DateTimeOffset" /> column keeps the offset it was written with (SQL Server's
+    ///     <c>datetimeoffset</c>), so its year and day are those of that offset, and not of UTC.
+    /// </summary>
+    internal virtual bool KeepsOffsets => false;
+
+    /// <summary>A date column as what a value is computed from: the UTC wall time, whatever the session's time zone.</summary>
+    /// <param name="sql">The column, as the statement names it.</param>
+    /// <param name="column">The column.</param>
+    internal virtual string ComputedDate(string sql, RelationalColumn column) => sql;
+
+    /// <summary>A constant as what a value is computed from, and compared with one, in the form <see cref="ComputedDate" /> gives a date.</summary>
+    /// <param name="value">The constant.</param>
+    internal virtual object? Computed(object value) => BindValue(value);
+
+    /// <summary>A number without its fraction, never rounded.</summary>
+    /// <param name="value">The rendered number.</param>
+    internal virtual string Truncated(string value) => $"TRUNC({value})";
+
+    /// <summary>A number that has no fraction, in a whole type.</summary>
+    /// <param name="value">The rendered number.</param>
+    /// <param name="type">The whole type.</param>
+    internal virtual string Whole(string value, Type type) =>
+        $"CAST({value} AS {SqlType(type == typeof(long) || type == typeof(ulong) || type == typeof(uint) ? typeof(long) : typeof(int))})";
+
+    /// <summary>A quotient of whole numbers, its fraction dropped.</summary>
+    /// <param name="dividend">The rendered dividend.</param>
+    /// <param name="divisor">The rendered divisor.</param>
+    internal virtual string DividedWhole(string dividend, string divisor) => $"({dividend} / {divisor})";
+
+    /// <summary>What a division leaves, with the dividend's sign.</summary>
+    /// <param name="dividend">The rendered dividend.</param>
+    /// <param name="divisor">The rendered divisor.</param>
+    /// <param name="floating">Whether they are of a floating type, for which the standard engines have no such operator.</param>
+    internal virtual string Remainder(string dividend, string divisor, bool floating) => floating
+        ? throw new NotSupportedException($"{System} has no remainder of floating numbers; make them decimals, or run it client-side.")
+        : $"({dividend} % {divisor})";
+
+    /// <summary>How many characters a text has, trailing white space counted.</summary>
+    /// <param name="text">The rendered text.</param>
+    internal virtual string TextLength(string text) => $"CHAR_LENGTH({text})";
+
+    /// <summary>Whether a text is empty, which one of spaces alone is not. An index of the column still finds it.</summary>
+    /// <param name="text">The rendered text.</param>
+    internal virtual string IsEmpty(string text) => $"{text} = ''";
+
+    /// <summary>Whether a text is empty or of white space alone, as <c>string.IsNullOrWhiteSpace</c> asks of one that is not null.</summary>
+    /// <param name="text">The rendered text.</param>
+    /// <param name="bind">Binds a value of the dialect's own.</param>
+    internal virtual string IsBlank(string text, Func<object?, string> bind) =>
+        throw new NotSupportedException($"{System} does not compute 'IsNullOrWhiteSpace'; run it client-side.");
+
+    /// <summary>A whole number as its digits, to add to a text.</summary>
+    /// <param name="value">The rendered number.</param>
+    internal virtual string WholeText(string value) => $"CAST({value} AS text)";
+
+    /// <summary>Texts added to one another, none of them null.</summary>
+    /// <param name="parts">The rendered texts.</param>
+    internal virtual string Concatenated(IReadOnlyList<string> parts) => $"({string.Join(" || ", parts)})";
+
+    /// <summary>
+    ///     Whether a text has a part the store reads or computes too. A comparison may pad the shorter side with spaces, so the
+    ///     text has to be as long as the part before one is made.
+    /// </summary>
+    /// <param name="text">The rendered text.</param>
+    /// <param name="match">Where the part has to be.</param>
+    /// <param name="part">The rendered part.</param>
+    internal virtual string HasPart(string text, TextMatch match, string part) => match switch
+    {
+        TextMatch.StartsWith => LongEnough(text, part, $"LEFT({text}, {TextLength(part)}) = {part}"),
+        TextMatch.EndsWith => LongEnough(text, part, $"RIGHT({text}, {TextLength(part)}) = {part}"),
+        _ => $"POSITION({part} IN {text}) > 0",
+    };
+
+    /// <summary>A test of a text's part, where the store pads what it compares: only of a text as long as the part.</summary>
+    /// <param name="text">The rendered text.</param>
+    /// <param name="part">The rendered part.</param>
+    /// <param name="test">The test.</param>
+    internal virtual string LongEnough(string text, string part, string test) => $"({TextLength(text)} >= {TextLength(part)} AND {test})";
+
+    /// <summary>What a function computes, as C# computes it.</summary>
+    /// <param name="call">The function and its arguments.</param>
+    internal virtual string Compute(SqlFunction call)
+    {
+        switch (call.Function)
+        {
+            case ValueFunction.Length:
+                return TextLength(call[0]);
+            case ValueFunction.Substring:
+                return $"SUBSTRING({call[0]} FROM {FromOne(call)}{(call.Count > 2 ? $" FOR {call[2]}" : string.Empty)})";
+            case ValueFunction.Replace:
+                return $"REPLACE({call[0]}, {call[1]}, {(call.Argument(2) is ConstantValue { Value: null } ? "''" : call[2])})";
+            case ValueFunction.Lower:
+                return $"LOWER({call[0]})";
+            case ValueFunction.Upper:
+                return $"UPPER({call[0]})";
+            case ValueFunction.Abs:
+                return $"ABS({call[0]})";
+            case ValueFunction.Sign:
+                return Whole($"SIGN({call[0]})", typeof(int));
+            case ValueFunction.Min:
+                return $"CASE WHEN {call[0]} <= {call[1]} THEN {call[0]} WHEN {call[1]} < {call[0]} THEN {call[1]} END";
+            case ValueFunction.Max:
+                return $"CASE WHEN {call[0]} >= {call[1]} THEN {call[0]} WHEN {call[1]} > {call[0]} THEN {call[1]} END";
+            case ValueFunction.Floor:
+                return Scaled(call, number => $"FLOOR({number})");
+            case ValueFunction.Ceiling:
+                return Scaled(call, number => $"CEILING({number})");
+            case ValueFunction.Truncate:
+                return Scaled(call, Truncated);
+            case ValueFunction.RoundToEven:
+                return Scaled(call, number => RoundedToEven(number, call.Floating));
+            case ValueFunction.RoundAwayFromZero:
+                // Away from zero is what a store does with a decimal. A floating half it rounds its own way.
+                return call.Floating
+                    ? Scaled(call, number => $"CASE WHEN ABS({number} - {Truncated(number)}) >= 0.5 THEN {Truncated(number)} + SIGN({number}) ELSE {Truncated(number)} END")
+                    : $"ROUND({call[0]}, {call.Digits})";
+            case ValueFunction.Sqrt:
+                // Below zero C# answers that it is not a number, which compares as a null does.
+                return $"CASE WHEN {call[0]} >= 0 THEN SQRT({call[0]}) END";
+            case ValueFunction.Power:
+                return call.Argument(1) is ConstantValue { Value: double exponent } && exponent >= 0 && Math.Floor(exponent) == exponent
+                    ? $"POWER({call[0]}, {call[1]})"
+                    : $"CASE WHEN {call[0]} > 0 OR ({call[1]} = FLOOR({call[1]}) AND ({call[0]} <> 0 OR {call[1]} >= 0)) THEN POWER({call[0]}, {call[1]}) END";
+            default:
+                throw new NotSupportedException($"{System} does not compute '{call.Function}'; run it client-side.");
+        }
+    }
+
+    /// <summary>A number rounded to a whole one, a half to its even neighbour.</summary>
+    /// <param name="number">The rendered number.</param>
+    /// <param name="floating">Whether it is of a floating type.</param>
+    internal virtual string RoundedToEven(string number, bool floating) =>
+        $"CASE WHEN ABS({number} - {Truncated(number)}) = 0.5 THEN 2 * {Rounded($"{number} * 0.5")} ELSE {Rounded(number)} END";
+
+    /// <summary>A number rounded to a whole one, away from a half whichever way the store does.</summary>
+    /// <param name="number">The rendered number.</param>
+    internal virtual string Rounded(string number) => $"ROUND({number})";
+
+    /// <summary>A text's position counted from one, where C# counts from zero.</summary>
+    /// <param name="call">A substring.</param>
+    internal static string FromOne(SqlFunction call) => call.Known(1) is { } start
+        ? (start + 1).ToString(global::System.Globalization.CultureInfo.InvariantCulture)
+        : $"{call[1]} + 1";
+
+    /// <summary>A rounding to a number of digits, as the rounding to a whole number of the number moved by as many places.</summary>
+    /// <param name="call">The rounding.</param>
+    /// <param name="round">Rounds to a whole number.</param>
+    internal static string Scaled(SqlFunction call, Func<string, string> round)
+    {
+        if (call.Digits == 0)
+        {
+            return round(call[0]);
+        }
+
+        var scale = "1" + new string('0', call.Digits);
+
+        // A decimal is moved back by a product, whose digits every store keeps whole; a floating one as C# does.
+        return call.Floating
+            ? $"({round($"({call[0]} * {scale})")} / {scale})"
+            : $"({round($"({call[0]} * {scale})")} * 0.{new string('0', call.Digits - 1)}1)";
+    }
+
     /// <summary>The DDL type for a CLR type (used by <c>CREATE TABLE</c> migrations).</summary>
     public abstract string SqlType(Type type);
 
@@ -186,6 +352,11 @@ public abstract class SqlDialect
     /// </summary>
     /// <param name="comparison">How text compares; never <see cref="Modeling.TextComparison.Store" />.</param>
     public virtual string? Collation(Modeling.TextComparison comparison) => null;
+
+    /// <summary>A text compared in a collation other than its own, beside one a column declares.</summary>
+    /// <param name="text">The rendered text.</param>
+    /// <param name="collation">The collation (<see cref="Collation" />).</param>
+    internal virtual string Collated(string text, string collation) => $"{text} COLLATE {collation}";
 
     /// <summary>The clause giving a column its collation, after its type.</summary>
     /// <param name="collation">The collation.</param>

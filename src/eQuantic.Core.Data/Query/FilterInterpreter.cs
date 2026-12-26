@@ -20,7 +20,7 @@ namespace eQuantic.Core.Data.Query;
 ///     (<see cref="ConstantFilter" />). Providers render the result to their query dialect.
 /// </summary>
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-public static class FilterInterpreter
+public static partial class FilterInterpreter
 {
     /// <summary>
     ///     The parameter whose members are the columns of the row being tested, while a lambda is interpreted in
@@ -43,8 +43,8 @@ public static class FilterInterpreter
     {
         // Transform to the structured node model: closures/captured variables and any parameter-free sub-tree are
         // folded to constants, so the visitor below deals only with parameter-rooted members and literal values.
-        var lambda = ToNode(predicate);
-        return Visit(lambda.Body);
+        // A row the lambda does not declare is one around it, never the one tested.
+        return Interpret(ToNode(predicate));
     }
 
     /// <summary>
@@ -57,7 +57,15 @@ public static class FilterInterpreter
 
     /// <summary>Interprets a node-model predicate body (or one of its conjuncts/branches) into the filter model.</summary>
     /// <param name="body">The predicate body node.</param>
-    public static QueryFilter Interpret(ExpressionNode body) => Visit(body);
+    /// <exception cref="NotSupportedException">It reads two rows, and nothing here says which one is tested.</exception>
+    public static QueryFilter Interpret(ExpressionNode body)
+    {
+        var rows = new Dictionary<int, ParameterNode>();
+        Free(body, [], rows);
+        return rows.Count > 1
+            ? throw new NotSupportedException($"A test that reads '{string.Join("' and '", rows.Values.Select(row => row.Name))}' compares two rows, and only one is read here.")
+            : Visit(body);
+    }
 
     /// <summary>
     ///     Interprets a lambda in its own scope: its parameter's members are the tested row's columns, and a member
@@ -136,6 +144,8 @@ public static class FilterInterpreter
             UnaryNode { NodeType: ExpressionType.Not, Operand: { } operand } => Negate(operand),
             MethodCallNode call => Call(call),
             ConstantNode { Value: bool known } => new ConstantFilter(known),
+            ConditionalNode conditional => Either(conditional),
+            _ when HasValue(node) is { } nullable => Presence(nullable, present: true),
             MemberNode member when Path(member) is { } column => new ComparisonFilter(column, ComparisonOperator.Equal, true),
             _ => throw Unsupported(node),
         };
@@ -149,6 +159,10 @@ public static class FilterInterpreter
                 return And(Visit(binary.Left), Visit(binary.Right));
             case ExpressionType.OrElse or ExpressionType.Or:
                 return Or(Visit(binary.Left), Visit(binary.Right));
+            case ExpressionType.ExclusiveOr:
+                return Compare(binary, ComparisonOperator.NotEqual);
+            case ExpressionType.Coalesce:
+                return Defaulted(binary);
         }
 
         if (TryNormalizeCompareTo(binary, out var normalized))
@@ -160,7 +174,7 @@ public static class FilterInterpreter
     }
 
     /// <summary>
-    ///     Normalizes <c>member.CompareTo(value) &lt;op&gt; 0</c> into the direct comparison — the shape ordered
+    ///     Normalizes <c>left.CompareTo(right) &lt;op&gt; 0</c> into the direct comparison — the shape ordered
     ///     comparisons take for types without comparison operators (string, Guid), e.g. keyset paging predicates.
     /// </summary>
     private static bool TryNormalizeCompareTo(BinaryNode binary, out QueryFilter filter)
@@ -171,15 +185,15 @@ public static class FilterInterpreter
             return false;
         }
 
-        if (IsZero(binary.Right) && CompareToCall(binary.Left, out var member, out var value))
+        if (IsZero(binary.Right) && CompareToCall(binary.Left, op) is { } left)
         {
-            filter = new ComparisonFilter(member, op, value);
+            filter = left;
             return true;
         }
 
-        if (IsZero(binary.Left) && CompareToCall(binary.Right, out member, out value))
+        if (IsZero(binary.Left) && CompareToCall(binary.Right, Flip(op)) is { } right)
         {
-            filter = new ComparisonFilter(member, Flip(op), value);
+            filter = right;
             return true;
         }
 
@@ -189,22 +203,16 @@ public static class FilterInterpreter
     private static bool IsZero(ExpressionNode node) =>
         Unwrap(node) is ConstantNode { Value: 0 };
 
-    private static bool CompareToCall(ExpressionNode node, out string member, out object? value)
+    private static QueryFilter? CompareToCall(ExpressionNode node, ComparisonOperator op)
     {
-        member = string.Empty;
-        value = null;
         if (Unwrap(node) is not MethodCallNode { Method.Name: nameof(IComparable.CompareTo), Object: { } receiver, Arguments: [var argument] })
         {
-            return false;
+            return null;
         }
 
-        if (Path(receiver) is not { } path || !NodeEvaluation.TryValue(argument, out value))
-        {
-            return false;
-        }
-
-        member = path;
-        return true;
+        return Path(receiver) is { } member && !ReadsRow(argument)
+            ? NodeEvaluation.TryValue(argument, out var value) ? new ComparisonFilter(member, op, value) : null
+            : Computed(receiver, op, argument);
     }
 
     private static QueryFilter Compare(BinaryNode binary, ComparisonOperator op)
@@ -220,6 +228,12 @@ public static class FilterInterpreter
         if (SetExpressions.TryScalar(binary.Right, out var rightScalar))
         {
             return new SetComparisonFilter(rightScalar, Flip(op), Operand(binary.Left));
+        }
+
+        // (x.Quantity > 2) == false, x.ShippedAt.HasValue == true, either side: the test itself, or its negation.
+        if ((Answered(binary.Left, op, binary.Right) ?? Answered(binary.Right, op, binary.Left)) is { } test)
+        {
+            return test;
         }
 
         // x.Name.ToLower() == v (or ToUpper, either side): the member's folded text against the value as it is.
@@ -238,36 +252,45 @@ public static class FilterInterpreter
             return new ComparisonFilter(nullable, op, null);
         }
 
-        if (Path(binary.Left) is { } leftMember)
+        if (Path(binary.Left) is { } leftMember && IsValue(binary.Right))
         {
             return new ComparisonFilter(leftMember, op, Value(binary.Right));
         }
 
-        if (Path(binary.Right) is { } rightMember)
+        if (Path(binary.Right) is { } rightMember && IsValue(binary.Left))
         {
             return new ComparisonFilter(rightMember, Flip(op), Value(binary.Left));
         }
 
-        if (TryFunction(binary.Left, out var function, out var member, out var arguments))
+        // A function the application named: the dialect's registry decides whether it translates.
+        if (TryFunction(binary.Left, out var function, out var member, out var arguments) && IsValue(binary.Right))
         {
             return new FunctionFilter(function, member, arguments, op, Value(binary.Right));
         }
 
-        if (TryFunction(binary.Right, out function, out member, out arguments))
+        if (TryFunction(binary.Right, out function, out member, out arguments) && IsValue(binary.Left))
         {
             return new FunctionFilter(function, member, arguments, Flip(op), Value(binary.Left));
         }
 
-        throw new NotSupportedException("Each filter clause must compare a member to a value.");
+        return Computed(binary.Left, op, binary.Right);
     }
 
     private static QueryFilter Negate(ExpressionNode operand)
     {
         operand = Unwrap(operand);
 
+        if (HasValue(operand) is { } nullable)
+        {
+            return Presence(nullable, present: false);
+        }
+
         if (operand is MemberNode member && Path(member) is { } column)
         {
-            return new ComparisonFilter(column, ComparisonOperator.Equal, false);
+            // !x.Fragile.Value, where C# throws for a null: a flag without a value is not a true one.
+            return IsNullableValue(operand)
+                ? new ComparisonFilter(column, ComparisonOperator.NotEqual, true)
+                : new ComparisonFilter(column, ComparisonOperator.Equal, false);
         }
 
         if (operand is BinaryNode binary && TryComparison(binary.NodeType, out var op))
@@ -275,7 +298,7 @@ public static class FilterInterpreter
             // C# lifts an ordered comparison of a nullable member, and a lifted comparison is false for null: its
             // negation holds for null, which the reversed comparison alone would not say (null <= v is not true either).
             var negated = Compare(binary, Negated(op));
-            if (EnumOrder.IsOrdered(op) && negated is SetComparisonFilter or ComparisonFilter { Value: ParameterMember } or FunctionFilter)
+            if (EnumOrder.IsOrdered(op) && negated is SetComparisonFilter or ComparisonFilter { Value: ParameterMember } or FunctionFilter or ValueFilter)
             {
                 // The store reads or computes what is compared, and it knows which side can be null.
                 return new NegatedOrderFilter(negated);
@@ -305,8 +328,12 @@ public static class FilterInterpreter
                 [new LogicalFilter(LogicalOperator.Not, [text]), new ComparisonFilter(equality.Member, ComparisonOperator.Equal, null)])
             : new LogicalFilter(LogicalOperator.Not, [text]);
 
-    /// <summary>Whether a comparison is lifted: the compiler typed one of its sides nullable.</summary>
-    private static bool Lifted(BinaryNode binary) => Nullable(binary.Left) || Nullable(binary.Right);
+    /// <summary>
+    ///     Whether a comparison is lifted: the compiler typed one of its sides nullable, or it reads the value of one, whose null
+    ///     (which C# throws for) is answered as the lifted comparison answers it.
+    /// </summary>
+    private static bool Lifted(BinaryNode binary) =>
+        Nullable(binary.Left) || Nullable(binary.Right) || IsNullableValue(binary.Left) || IsNullableValue(binary.Right);
 
     private static bool Nullable(ExpressionNode node) => node switch
     {
@@ -363,7 +390,7 @@ public static class FilterInterpreter
         // store's collation decides case sensitivity exactly as string equality already does.
         if (call.Method.Name is nameof(string.StartsWith) or nameof(string.EndsWith)
             && call.Object is { } receiver && Path(receiver) is { } stringMember && call.Arguments is [var soleArgument]
-            && Value(soleArgument) is string affix)
+            && !ReadsRow(soleArgument) && Value(soleArgument) is string affix)
         {
             return new StringFilter(stringMember,
                 call.Method.Name == nameof(string.StartsWith) ? StringOperator.StartsWith : StringOperator.EndsWith, affix);
@@ -371,7 +398,7 @@ public static class FilterInterpreter
 
         if (call.Method.Name == "Contains" && IsStringMethod(call.Method)
             && call.Object is { } text && Path(text) is { } textMember && call.Arguments is [var fragmentArgument]
-            && Value(fragmentArgument) is string fragment)
+            && !ReadsRow(fragmentArgument) && Value(fragmentArgument) is string fragment)
         {
             return new StringFilter(textMember, StringOperator.Contains, fragment);
         }
@@ -384,6 +411,12 @@ public static class FilterInterpreter
         if (call.Method.Name == "ContainsKey" && call.Object is { } map && Path(map) is { } mapMember && call.Arguments is [var keyArgument])
         {
             return new CollectionFilter(mapMember, Value(keyArgument), key: true);
+        }
+
+        // What is asked of a text or a value the store computes, or of two members.
+        if (ComputedCall(call) is { } computed)
+        {
+            return computed;
         }
 
         // Any other call over a member — instance (member.Fn(args)) or marker-style static (Fn(member, args)) —
@@ -444,6 +477,12 @@ public static class FilterInterpreter
         if (Path(operands[1]) is { } column)
         {
             filter = new InFilter(column, Values(operands[0]));
+            return true;
+        }
+
+        if ((call.Object is not null || IsSequenceMethod(call.Method)) && !ReadsRow(operands[0]) && ReadsRow(operands[1]))
+        {
+            filter = Among(Read(operands[1]), Values(operands[0]));
             return true;
         }
 
@@ -589,7 +628,7 @@ public static class FilterInterpreter
         member = string.Empty;
         arguments = [];
 
-        if (Unwrap(node) is not MethodCallNode call)
+        if (Unwrap(node) is not MethodCallNode call || IsKnown(call.Method))
         {
             return false;
         }
@@ -661,7 +700,17 @@ public static class FilterInterpreter
         var current = Unwrap(node);
         while (current is MemberNode member)
         {
-            parts.Add(member.Member.Name);
+            if (IsComputed(member.Member))
+            {
+                return null;
+            }
+
+            // The value of a nullable member is the member: the null C# would throw for is the store's to answer.
+            if (!IsNullable(member.Member.DeclaringType))
+            {
+                parts.Add(member.Member.Name);
+            }
+
             current = member.Expression is null ? null : Unwrap(member.Expression);
         }
 
@@ -686,7 +735,17 @@ public static class FilterInterpreter
         var current = Unwrap(node);
         while (current is MemberNode member)
         {
-            parts.Add(member.Member.Name);
+            if (IsComputed(member.Member))
+            {
+                return null;
+            }
+
+            // The value of a nullable member is the member: the null C# would throw for is the store's to answer.
+            if (!IsNullable(member.Member.DeclaringType))
+            {
+                parts.Add(member.Member.Name);
+            }
+
             current = member.Expression is null ? null : Unwrap(member.Expression);
         }
 
@@ -696,7 +755,7 @@ public static class FilterInterpreter
         }
 
         parts.Reverse();
-        return new ParameterMember(parameter.Id, string.Join(".", parts));
+        return new ParameterMember(Identity(parameter.Id), string.Join(".", parts));
     }
 
     /// <summary>

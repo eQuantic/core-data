@@ -230,10 +230,10 @@ public sealed class PostgreSqlRepositoryTests : PostgreSqlIntegrationTest
         var repo = OrderRepo(db);
         await Seed(db, NewOrder("alpha"), NewOrder("beta"));
 
-        Assert.That(async () => await repo.GetFilteredAsync(x => x.Customer.Length > 4),
+        Assert.That(async () => await repo.GetFilteredAsync(x => x.Customer.Normalize().Length > 4),
             Throws.TypeOf<NotSupportedException>().With.Message.Contains("AllowClientEvaluation"));
 
-        var found = await repo.GetFilteredAsync(x => x.Customer.Length > 4,
+        var found = await repo.GetFilteredAsync(x => x.Customer.Normalize().Length > 4,
             new QueryOptions<SaleOrder>().AllowClientEvaluation());
         Assert.That(found.Single().Customer, Is.EqualTo("alpha"));
     }
@@ -359,17 +359,17 @@ public sealed class PostgreSqlRepositoryTests : PostgreSqlIntegrationTest
         var grouped = (IGroupedReadRepository<SaleOrder>)repo;
 
         Assert.That(async () => await grouped.GroupByAsync(x => x.Customer, g => new { g.Key, Rows = g.Count() },
-                options: new QueryOptions<SaleOrder>().Where(x => x.Customer.Length > 4)),
+                options: new QueryOptions<SaleOrder>().Where(x => x.Customer.Normalize().Length > 4)),
             Throws.TypeOf<NotSupportedException>().With.Message.Contains("AllowClientEvaluation"));
 
         var groups = await grouped.GroupByAsync(x => x.Customer, g => new { g.Key, Total = g.Sum(x => x.Total) },
-            options: new QueryOptions<SaleOrder>().Where(x => x.Customer.Length > 4).AllowClientEvaluation());
+            options: new QueryOptions<SaleOrder>().Where(x => x.Customer.Normalize().Length > 4).AllowClientEvaluation());
         Assert.That(groups.Single(), Is.EqualTo(new { Key = "alpha", Total = 30m }),
             "the gated fallback groups the fetched rows with the selectors themselves");
 
         var kept = await grouped.GroupByAsync(x => x.Customer, g => new { g.Key, Total = g.Sum(x => x.Total) },
             having: g => g.Count() >= 2,
-            options: new QueryOptions<SaleOrder>().Where(x => x.Customer.Length > 1).AllowClientEvaluation());
+            options: new QueryOptions<SaleOrder>().Where(x => x.Customer.Normalize().Length > 1).AllowClientEvaluation());
         Assert.That(kept.Single().Key, Is.EqualTo("alpha"), "the fallback applies HAVING to the client-side groups");
     }
 
@@ -793,7 +793,7 @@ public sealed class PostgreSqlRepositoryTests : PostgreSqlIntegrationTest
         using var db = await NewSchemaAsync();
 
         Assert.That(async () => await Uow(db).UnionAsync(UnionQuery.All(
-                Union.Of<SaleOrder>().Where(x => x.Customer.Length > 4).Select(x => new { x.Customer }),
+                Union.Of<SaleOrder>().Where(x => x.Customer.Normalize().Length > 4).Select(x => new { x.Customer }),
                 Union.Of<SaleOrder>().Select(x => new { x.Customer }))),
             Throws.TypeOf<NotSupportedException>().With.Message.Contains("separate reads"),
             "a union cannot run part of a branch client-side");
@@ -985,7 +985,7 @@ public sealed class PostgreSqlRepositoryTests : PostgreSqlIntegrationTest
         Assert.That(pushed.Statement, Does.Contain("\"customer\"").And.Contain("OR"));
         Assert.That(pushed.ClientEvaluation, Is.False);
 
-        var residual = explainable.Explain(new QueryOptions<SaleOrder>().Where(x => x.Customer.Length > 3));
+        var residual = explainable.Explain(new QueryOptions<SaleOrder>().Where(x => x.Customer.Normalize().Length > 3));
         Assert.That(residual.ClientEvaluation, Is.True);
         Assert.That(residual.Notes, Has.Some.Contains("AllowClientEvaluation"));
     }

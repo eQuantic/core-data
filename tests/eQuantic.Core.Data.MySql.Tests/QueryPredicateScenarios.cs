@@ -470,13 +470,13 @@ internal static class QueryPredicateScenarios
             Is.EqualTo(new[] { ("child", 0), ("parent", 0) }));
     }
 
-    /// <summary>A relation test mixing the related row with the entity's own members is refused with the reason.</summary>
-    public static void CorrelationIsRefused(Func<IServiceScope> newScope)
+    /// <summary>A relation test compares the related row with the entity's own members, in the statement that holds both.</summary>
+    public static async Task CorrelationRunsInTheStatement(Func<IServiceScope> newScope)
     {
-        using var scope = newScope();
-        var refusal = Assert.ThrowsAsync<NotSupportedException>(() =>
-            Repo<RelItem>(scope).GetFilteredAsync(x => x.Mentions!.Any(m => m.RelItemId == x.Id)));
-        Assert.That(refusal!.Message, Does.Contain("entity's own members"));
+        var (user, _, _, _) = await SeedItemsAsync(newScope);
+
+        Assert.That(await Titles(newScope, x => x.Mentions!.Any(m => m.UserId == user && m.RelItemId == x.Id)), Is.EqualTo(new[] { "A", "B" }));
+        Assert.That(await Titles(newScope, x => x.Mentions!.Any(m => m.RelItemId != x.Id)), Is.Empty, "a mention refers to the item it is of");
     }
 
     /// <summary>An upsert's conflict filter that crosses a relation is refused, in the words every engine uses.</summary>

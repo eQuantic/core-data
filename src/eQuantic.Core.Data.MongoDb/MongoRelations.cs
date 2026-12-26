@@ -115,6 +115,11 @@ internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronou
         var fields = new List<string>();
         foreach (var (call, relation, ownerKey) in markers)
         {
+            if (relation.ReadsOwner)
+            {
+                throw relation.NeedsBothRows();
+            }
+
             var keys = await KeysAsync(relation).ConfigureAwait(false);
             if (keys is not null)
             {

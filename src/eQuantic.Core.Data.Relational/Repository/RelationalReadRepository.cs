@@ -1045,7 +1045,12 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         var alias = _dialect.Quote("eq_count" + index);
         var where = $"{alias}.{_dialect.Quote(foreignKey.Name)} = {parentTable}.{_dialect.Quote(_configuration.Key.Name)}";
         var relations = UnitOfWork.Relations;
-        if (RelationalRelations.And(count.Predicate, ignoreFilters ? null : relations.Scope(element.EntityType)) is { } condition)
+        if (count.ReadsOwner)
+        {
+            where += " AND " + SqlFilterRenderer.Beside(_dialect, count.Predicate!, element, alias, [(parentTable, _configuration)], parameters, relations);
+        }
+
+        if (RelationalRelations.And(count.ReadsOwner ? null : count.Predicate, ignoreFilters ? null : relations.Scope(element.EntityType)) is { } condition)
         {
             // The filter reads the related rows, qualified by the subquery's alias, and a test it makes across the related
             // entity's own relations (s.Logs.Any(), s.Runner.Name == v) is a correlated EXISTS on that alias, as in a filter.
@@ -1423,7 +1428,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     {
         try
         {
-            return SqlFilterRenderer.TryRender(_dialect, _configuration, FilterInterpreter.Interpret(predicate.Body), parameters, out sql,
+            return SqlFilterRenderer.TryRender(_dialect, _configuration, FilterInterpreter.Interpret(predicate), parameters, out sql,
                 UnitOfWork.Relations);
         }
         catch (NotSupportedException)

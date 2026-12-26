@@ -46,6 +46,9 @@ The DDL types the column from the **stored** type (`text` here), inserts and upd
 converted value, and materialization runs `FromStored` — the value object's factory validates on
 the way back in, exactly where corrupt data should surface.
 
+An enum converted to a text still compares by its members' values on the relational engines: `x.Status >= SubscriberStatus.Active`
+renders as the list of texts whose member satisfies it. A sort follows the stored text.
+
 ## Per store
 
 | Store | Converter shape | Note |

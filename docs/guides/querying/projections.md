@@ -71,6 +71,10 @@ read's opt-ins, so a related read that names no partition needs `.AllowFiltering
 counted table cannot take runs client-side behind `.AllowClientEvaluation()`). No store answers a
 count that ignored a relation, or reads it as a member the document embeds.
 
+It may also compare the counted entity with the parent's own members on the **relational** engines, where both rows are in
+the statement: `s.Legs.Count(leg => leg.CarrierId == s.CarrierId)`. The other stores count in a read of their own, and
+refuse it with the reason.
+
 The related entity's global filter (its tenant scope, its soft-delete) applies to a count, which so counts
 what a read of that entity would return. `.IgnoringQueryFilters()` on the read counts every related row. On
 Cassandra a global filter CQL cannot express, as a soft-delete's null test, makes the count client-side, behind

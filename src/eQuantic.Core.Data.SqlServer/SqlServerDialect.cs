@@ -1,4 +1,7 @@
+using System.Globalization;
+using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Relational;
+using eQuantic.Core.Data.Relational.Translation;
 
 namespace eQuantic.Core.Data.SqlServer;
 
@@ -15,9 +18,9 @@ public class SqlServerDialect : SqlDialect
     /// <summary>Initializes the dialect (T-SQL date parts instead of <c>EXTRACT</c>).</summary>
     public SqlServerDialect() =>
         Functions
-            .Map("Year", (column, _) => $"YEAR({column})")
-            .Map("Month", (column, _) => $"MONTH({column})")
-            .Map("Day", (column, _) => $"DAY({column})");
+            .Ship("Year", (column, _) => $"YEAR({column})")
+            .Ship("Month", (column, _) => $"MONTH({column})")
+            .Ship("Day", (column, _) => $"DAY({column})");
 
     /// <inheritdoc />
     public override int MaxIdentifierLength => 128;
@@ -376,6 +379,145 @@ public class SqlServerDialect : SqlDialect
             _ => throw new NotSupportedException($"No SQL Server type mapping for '{underlying.Name}'."),
         };
     }
+
+    /// <inheritdoc />
+    internal override bool KeepsOffsets => true;
+
+    /// <inheritdoc />
+    internal override string Truncated(string value) => $"ROUND({value}, 0, 1)";
+
+    /// <inheritdoc />
+    internal override string Rounded(string number) => $"ROUND({number}, 0)";
+
+    /// <inheritdoc />
+    /// <remarks>By its bytes: <c>LEN</c> leaves the trailing spaces out.</remarks>
+    internal override string TextLength(string text) => $"(DATALENGTH(CAST({text} AS nvarchar(max))) / 2)";
+
+    /// <inheritdoc />
+    /// <remarks>A comparison pads the shorter text, so one of spaces equals an empty one.</remarks>
+    internal override string IsEmpty(string text) => $"({text} = N'' AND DATALENGTH({text}) = 0)";
+
+    /// <inheritdoc />
+    internal override string IsBlank(string text, Func<object?, string> bind) =>
+        $"PATINDEX({bind($"%[^{WhiteSpace.All}]%")}, {text} COLLATE {ByCharacter}) = 0";
+
+    /// <inheritdoc />
+    internal override string WholeText(string value) => $"CAST({value} AS nvarchar(20))";
+
+    /// <inheritdoc />
+    internal override string Concatenated(IReadOnlyList<string> parts) => $"({string.Join(" + ", parts)})";
+
+    /// <inheritdoc />
+    internal override string HasPart(string text, TextMatch match, string part) => match == TextMatch.Contains
+        ? $"(CHARINDEX({part}, {text}) > 0 OR DATALENGTH({part}) = 0)"
+        : base.HasPart(text, match, part);
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     <c>TRIM</c> takes off spaces alone, and one that takes others came with later versions: the first character that is
+    ///     not white space is found instead, from either end. A replacement goes by the characters themselves, as C# does, and
+    ///     its answer has the column's collation again.
+    /// </remarks>
+    internal override string Compute(SqlFunction call)
+    {
+        switch (call.Function)
+        {
+            case ValueFunction.Substring:
+                return $"SUBSTRING({call[0]}, {FromOne(call)}, {(call.Count > 2 ? call[2] : "2147483647")})";
+            case ValueFunction.Replace:
+                return $"REPLACE({call[0]} COLLATE {ByCharacter}, {call[1]}, {(call.Argument(2) is ConstantValue { Value: null } ? "N''" : call[2])}) COLLATE {call.Collation ?? "DATABASE_DEFAULT"}";
+            case ValueFunction.Trim:
+                return TrimmedEnd(TrimmedStart(call[0]));
+            case ValueFunction.TrimStart:
+                return TrimmedStart(call[0]);
+            case ValueFunction.TrimEnd:
+                return TrimmedEnd(call[0]);
+            case ValueFunction.Year:
+                return Part("year");
+            case ValueFunction.Month:
+                return Part("month");
+            case ValueFunction.Day:
+                return Part("day");
+            case ValueFunction.Hour:
+                return Part("hour");
+            case ValueFunction.Minute:
+                return Part("minute");
+            case ValueFunction.Second:
+                return Part("second");
+            case ValueFunction.DayOfYear:
+                return Part("dayofyear");
+            case ValueFunction.DayOfWeek:
+                // Whatever day the session starts its week on.
+                return $"(({Part("weekday")} + @@DATEFIRST - 1) % 7)";
+            case ValueFunction.Date:
+                return $"CAST(CAST({call[0]} AS date) AS datetime2)";
+            case ValueFunction.AddMonths:
+                return $"DATEADD(month, {call.Known(1)?.ToString(CultureInfo.InvariantCulture) ?? call[1]}, {call[0]})";
+            case ValueFunction.AddTicks:
+                return Later(call.Known(1)!.Value);
+            case ValueFunction.AddDays:
+                return Computed("day", 86400);
+            case ValueFunction.AddHours:
+                return Computed("hour", 3600);
+            case ValueFunction.AddMinutes:
+                return Computed("minute", 60);
+            case ValueFunction.AddSeconds:
+                return Computed("second", 1);
+            default:
+                return base.Compute(call);
+        }
+
+        string Part(string field) => $"DATEPART({field}, {call[0]})";
+
+        // The first character that is none of the letters, a mark that is none of them standing at the end. A pattern has no
+        // way to write a closing bracket in a set, so one is read as another of the letters, or as no character there is.
+        string First(string text)
+        {
+            var bracket = call.Letters.Contains(']');
+            var others = call.Letters.Replace("]", string.Empty);
+            var stand = others.Length > 0 ? others[0] : '\uffff';
+            var set = (others.Contains('-') ? "-" : string.Empty) + (others.Length > 0 ? others.Replace("-", string.Empty) : stand.ToString());
+            var end = (char)Enumerable.Range('0', char.MaxValue - '0').First(mark => !call.Letters.Contains((char)mark));
+            return $"PATINDEX({call.Bind($"%[^{set}]%")}, ({(bracket ? $"REPLACE({text}, N']', {call.Bind(stand.ToString())})" : text)} + N'{end}') COLLATE {ByCharacter})";
+        }
+
+        string TrimmedStart(string text) => $"SUBSTRING({text}, {First(text)}, 2147483647)";
+
+        string TrimmedEnd(string text) => $"LEFT({text}, {TextLength(text)} - {First($"REVERSE({text})")} + 1)";
+
+        // DATEADD takes an int, so a span goes in days, seconds of a day and what is left of one.
+        string Later(long ticks)
+        {
+            var date = call[0];
+            foreach (var (unit, amount) in new[]
+                     {
+                         ("day", ticks / TimeSpan.TicksPerDay), ("second", ticks % TimeSpan.TicksPerDay / TimeSpan.TicksPerSecond),
+                         ("nanosecond", ticks % TimeSpan.TicksPerSecond * 100),
+                     })
+            {
+                date = amount == 0 ? date : $"DATEADD({unit}, {amount.ToString(CultureInfo.InvariantCulture)}, {date})";
+            }
+
+            return date;
+        }
+
+        // It drops the fraction of what it adds too: a whole number goes as it is, and any other in whole days, then in
+        // whole seconds, then in what is left of one.
+        string Computed(string unit, int seconds)
+        {
+            if (call.Argument(1) is WidenedValue { Operand: var whole } && ValueInterpreter.Integral(whole.Type))
+            {
+                return $"DATEADD({unit}, {call.Render(whole)}, {call[0]})";
+            }
+
+            var total = $"({call[1]} * {seconds})";
+            var days = $"FLOOR({total} / 86400)";
+            var rest = $"({total} - {days} * 86400)";
+            return $"DATEADD(nanosecond, CAST(ROUND(({rest} - FLOOR({rest})) * 10000000, 0) * 100 AS int), DATEADD(second, CAST(FLOOR({rest}) AS int), DATEADD(day, CAST({days} AS int), {call[0]})))";
+        }
+    }
+
+    private const string ByCharacter = "Latin1_General_100_BIN2";
 
     /// <inheritdoc />
     public override object? BindValue(object? value) => value switch

@@ -1,8 +1,10 @@
 using System.Collections;
+using System.Globalization;
+using Npgsql;
 using eQuantic.Core.Data.Modeling;
 using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Relational;
-using Npgsql;
+using eQuantic.Core.Data.Relational.Translation;
 
 namespace eQuantic.Core.Data.PostgreSql;
 
@@ -478,6 +480,83 @@ public sealed class PostgreSqlDialect : SqlDialect
             _ => throw new NotSupportedException($"No PostgreSQL type mapping for '{underlying.Name}'."),
         };
     }
+
+    /// <inheritdoc />
+    /// <remarks>A part of a <c>timestamptz</c> is one of the session's time zone; the wall time in UTC is the same in every session.</remarks>
+    internal override string ComputedDate(string sql, RelationalColumn column) =>
+        column.DateStorage is { WithoutZone: true } ? sql : $"({sql} AT TIME ZONE 'UTC')";
+
+    /// <inheritdoc />
+    internal override object? Computed(object value) => value switch
+    {
+        DateTime date => BindValue(new ZonelessDate(AsUtc(date))),
+        DateTimeOffset moment => BindValue(new ZonelessDate(moment.UtcDateTime)),
+        _ => BindValue(value),
+    };
+
+    /// <inheritdoc />
+    /// <remarks>Nothing is padded here.</remarks>
+    internal override string LongEnough(string text, string part, string test) => test;
+
+    /// <inheritdoc />
+    internal override string IsBlank(string text, Func<object?, string> bind) => $"BTRIM({text}, {bind(WhiteSpace.All)}) = ''";
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     A double is rounded to the even neighbour by the server itself; a numeric, away from zero. Lengths of time are added
+    ///     in seconds, so that a day is always 24 hours.
+    /// </remarks>
+    internal override string Compute(SqlFunction call)
+    {
+        switch (call.Function)
+        {
+            case ValueFunction.Trim:
+                return $"BTRIM({call[0]}, {call.Bind(call.Letters)})";
+            case ValueFunction.TrimStart:
+                return $"LTRIM({call[0]}, {call.Bind(call.Letters)})";
+            case ValueFunction.TrimEnd:
+                return $"RTRIM({call[0]}, {call.Bind(call.Letters)})";
+            case ValueFunction.Year:
+                return Part("YEAR");
+            case ValueFunction.Month:
+                return Part("MONTH");
+            case ValueFunction.Day:
+                return Part("DAY");
+            case ValueFunction.Hour:
+                return Part("HOUR");
+            case ValueFunction.Minute:
+                return Part("MINUTE");
+            case ValueFunction.Second:
+                return $"CAST(TRUNC(EXTRACT(SECOND FROM {call[0]})) AS integer)";
+            case ValueFunction.DayOfYear:
+                return Part("DOY");
+            case ValueFunction.DayOfWeek:
+                return Part("DOW");
+            case ValueFunction.Date:
+                return $"DATE_TRUNC('day', {call[0]})";
+            case ValueFunction.AddMonths:
+                return $"({call[0]} + MAKE_INTERVAL(months => {call.Known(1)?.ToString(CultureInfo.InvariantCulture) ?? $"CAST({call[1]} AS integer)"}))";
+            case ValueFunction.AddTicks:
+                return $"({call[0]} + INTERVAL '{(call.Known(1)!.Value / (decimal)TimeSpan.TicksPerSecond).ToString("0.#######", CultureInfo.InvariantCulture)} seconds')";
+            case ValueFunction.AddDays:
+                return Later(86400);
+            case ValueFunction.AddHours:
+                return Later(3600);
+            case ValueFunction.AddMinutes:
+                return Later(60);
+            case ValueFunction.AddSeconds:
+                return Later(1);
+            default:
+                return base.Compute(call);
+        }
+
+        string Part(string field) => $"CAST(EXTRACT({field} FROM {call[0]}) AS integer)";
+
+        string Later(int seconds) => $"({call[0]} + MAKE_INTERVAL(secs => {call[1]} * {seconds}))";
+    }
+
+    /// <inheritdoc />
+    internal override string RoundedToEven(string number, bool floating) => floating ? Rounded(number) : base.RoundedToEven(number, floating);
 
     /// <inheritdoc />
     public override object? BindValue(object? value) => value switch

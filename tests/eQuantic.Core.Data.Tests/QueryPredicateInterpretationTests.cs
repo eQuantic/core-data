@@ -154,11 +154,13 @@ public sealed class QueryPredicateInterpretationTests
     }
 
     [Test]
-    public void A_relation_test_reading_the_owner_is_refused()
+    public void A_relation_test_reading_the_owner_carries_its_row_and_a_store_that_reads_the_keys_first_refuses_it()
     {
         Expression<Func<Owner, bool>> correlated = x => x.Parts!.Any(p => p.OwnerId == x.Id);
-        Assert.That(() => RelationPredicates.Find(correlated, Navigations),
-            Throws.InstanceOf<NotSupportedException>().With.Message.Contains("entity's own members"));
+        var relation = RelationPredicates.Find(correlated, Navigations).Single();
+        Assert.That((relation.ReadsOwner, relation.Condition!.Parameters[1].Type), Is.EqualTo((true, typeof(Owner))));
+        Assert.ThrowsAsync(Is.InstanceOf<NotSupportedException>().With.Message.Contains("entity's own members"), () =>
+            RelationPredicates.ResolveAsync(correlated, Navigations, (_, _, _, _) => Task.FromResult<IReadOnlyCollection<object?>>([]), CancellationToken.None));
 
         Expression<Func<Owner, bool>> counted = x => x.Parts!.Count > 0;
         Assert.That(() => RelationPredicates.Find(counted, Navigations),

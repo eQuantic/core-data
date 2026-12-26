@@ -221,6 +221,72 @@ public sealed class FilterInterpreterTests
     }
 
     [Test]
+    public void A_value_written_as_an_initializer_is_a_value()
+    {
+        var filter = (ComparisonFilter)FilterInterpreter.Interpret<Priced>(x => x.Amount == new Money { Value = 5, Tags = { "net" }, Unit = { Name = "EUR" } });
+
+        Assert.That(filter.Member, Is.EqualTo("Amount"));
+        Assert.That((filter.Value as Money)?.Value, Is.EqualTo(5));
+        Assert.That((filter.Value as Money)?.Unit.Name, Is.EqualTo("EUR"));
+
+        var read = Assert.Throws<NotSupportedException>(() => FilterInterpreter.Interpret<Priced>(x => x.Amount == new Money { Value = x.Quantity }));
+        Assert.That(read!.Message, Does.Contain(nameof(Money)), "one that reads the row is no value beforehand");
+    }
+
+    private sealed class Priced
+    {
+        public Money? Amount { get; set; }
+
+        public decimal Quantity { get; set; }
+    }
+
+    private sealed class Money
+    {
+        public decimal Value { get; set; }
+
+        public List<string> Tags { get; } = [];
+
+        public Currency Unit { get; } = new();
+    }
+
+    private sealed class Currency
+    {
+        public string Name { get; set; } = "";
+    }
+
+    [Test]
+    public void A_folded_text_matches_either_case_when_the_test_ignores_it()
+    {
+        Assert.That(FilterInterpreter.Interpret<Sample>(x => x.Name.Trim().ToLower().Contains("AB", StringComparison.OrdinalIgnoreCase)), Is.InstanceOf<ValueTextFilter>());
+        Assert.That(FilterInterpreter.Interpret<Sample>(x => x.Name.Trim().ToLower().Contains("AB")), Is.InstanceOf<ConstantFilter>());
+    }
+
+    [Test]
+    public void A_day_in_a_list_is_the_day_on_the_wall_whatever_its_kind()
+    {
+        var days = new[] { new DateTime(2026, 7, 8, 0, 0, 0, DateTimeKind.Local), new DateTime(2026, 7, 9), new DateTime(2026, 7, 10, 0, 0, 0, DateTimeKind.Utc) };
+        var filter = (ValueInFilter)FilterInterpreter.Interpret<Moment>(x => days.Contains(x.At.AddMonths(1).Date));
+
+        Assert.That(filter.Values.Cast<DateTime>().Select(day => (day.Day, day.Kind)), Is.EqualTo(new[] { (8, DateTimeKind.Utc), (9, DateTimeKind.Utc), (10, DateTimeKind.Utc) }));
+    }
+
+    private sealed class Moment
+    {
+        public DateTime At { get; set; }
+    }
+
+    [Test]
+    public void A_row_that_no_one_declared_is_not_taken_for_the_one_tested()
+    {
+        var other = Expression.Parameter(typeof(Sample), "other");
+        var tested = Expression.Parameter(typeof(Sample), "tested");
+        var predicate = Expression.Lambda<Func<Sample, bool>>(Expression.Equal(Expression.Property(tested, nameof(Sample.TenantId)), Expression.Property(other, nameof(Sample.TenantId))), tested);
+
+        Assert.That(FilterInterpreter.Interpret(predicate), Is.InstanceOf<ComparisonFilter>().With.Property(nameof(ComparisonFilter.Value)).InstanceOf<ParameterMember>());
+        Assert.Throws<NotSupportedException>(() => FilterInterpreter.Interpret(FilterInterpreter.ToNode(predicate).Body), "a part of a predicate does not say which row is which");
+    }
+
+    [Test]
     public void A_marker_named_Contains_is_a_function()
     {
         var filter = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => FullText.Contains(x.Name, "word"));
@@ -319,25 +385,41 @@ public sealed class FilterInterpreterTests
     }
 
     [Test]
-    public void Instance_function_over_a_member_becomes_a_function_filter()
+    public void Instance_function_over_a_member_becomes_a_computed_value()
     {
         // ToLower()/ToUpper() compared with a value are text tests of their own (QueryPredicateInterpretationTests).
-        var filter = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => x.Name.Trim() == "abc");
+        var filter = (ValueFilter)FilterInterpreter.Interpret<Sample>(x => x.Name.Trim() == "abc");
+        var trimmed = (FunctionValue)filter.Left;
 
-        Assert.That(filter.Function, Is.EqualTo("Trim"));
-        Assert.That(filter.Member, Is.EqualTo("Name"));
+        Assert.That((trimmed.Function, trimmed.Method), Is.EqualTo((ValueFunction.Trim, "Trim")), "an application may have mapped the name");
+        Assert.That(((ColumnValue)trimmed.Arguments.Single()).Path, Is.EqualTo("Name"));
         Assert.That(filter.Operator, Is.EqualTo(ComparisonOperator.Equal));
-        Assert.That(filter.Value, Is.EqualTo("abc"));
+        Assert.That(((ConstantValue)filter.Right).Value, Is.EqualTo("abc"));
     }
 
     [Test]
-    public void Marker_function_with_arguments_becomes_a_function_filter()
+    public void A_function_the_engine_gives_no_meaning_to_stays_a_function_filter()
     {
-        var filter = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => Db.Year(x.CreatedAt) == 2026);
+        var filter = (FunctionFilter)FilterInterpreter.Interpret<Sample>(x => Sound(x.Name) == "abc");
 
-        Assert.That(filter.Function, Is.EqualTo("Year"));
-        Assert.That(filter.Member, Is.EqualTo("CreatedAt"));
-        Assert.That(filter.Value, Is.EqualTo(2026));
+        Assert.That((filter.Function, filter.Member), Is.EqualTo(("Sound", "Name")));
+        Assert.That((filter.Operator, filter.Value), Is.EqualTo((ComparisonOperator.Equal, (object)"abc")));
+
+        var normalized = (FunctionValue)((ValueFilter)FilterInterpreter.Interpret<Sample>(x => x.Name.Normalize() == "abc")).Left;
+        Assert.That((normalized.Function, normalized.Method), Is.EqualTo((ValueFunction.Named, "Normalize")), "a method of a text nobody mapped");
+    }
+
+    private static string Sound(string value) => value;
+
+    [Test]
+    public void Marker_function_of_a_date_is_the_part_it_names()
+    {
+        var filter = (ValueFilter)FilterInterpreter.Interpret<Sample>(x => Db.Year(x.CreatedAt) == 2026);
+        var year = (FunctionValue)filter.Left;
+
+        Assert.That((year.Function, year.Method), Is.EqualTo((ValueFunction.Year, "Year")));
+        Assert.That(((ColumnValue)year.Arguments.Single()).Path, Is.EqualTo("CreatedAt"));
+        Assert.That(((ConstantValue)filter.Right).Value, Is.EqualTo(2026));
     }
 
     [Test]
@@ -361,10 +443,12 @@ public sealed class FilterInterpreterTests
     }
 
     [Test]
-    public void Parameter_referencing_operand_stays_unsupported()
+    public void An_operand_computed_from_the_row_is_a_value_on_its_side()
     {
-        Assert.That(() => FilterInterpreter.Interpret<Sample>(x => x.TenantId == x.Name.Length),
-            Throws.TypeOf<NotSupportedException>());
+        var filter = (ValueFilter)FilterInterpreter.Interpret<Sample>(x => x.TenantId == x.Name.Length);
+
+        Assert.That(((ColumnValue)filter.Left).Path, Is.EqualTo("TenantId"));
+        Assert.That(((FunctionValue)filter.Right).Function, Is.EqualTo(ValueFunction.Length));
     }
 
     [Test]
@@ -393,9 +477,11 @@ public sealed class FilterInterpreterTests
     }
 
     [Test]
-    public void A_negated_comparison_of_two_members_is_refused()
+    public void A_negated_comparison_of_two_members_keeps_the_rows_where_either_is_null()
     {
-        Assert.That(() => FilterInterpreter.Interpret<Ticket>(x => !(x.Escalation > x.Escalation)), Throws.TypeOf<NotSupportedException>());
+        var reversed = (ValueFilter)((NegatedOrderFilter)FilterInterpreter.Interpret<Ticket>(x => !(x.Escalation > x.Escalation))).Reversed;
+
+        Assert.That(reversed.Operator, Is.EqualTo(ComparisonOperator.LessThanOrEqual));
     }
 
     [Test]

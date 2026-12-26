@@ -288,7 +288,7 @@ internal sealed class SqlLevelRenderer<TEntity>
                     ComparisonOperator.NotEqual => $"{left} IS NOT NULL",
                     _ => throw new NotSupportedException("An ordered comparison to null has no defined result."),
                 };
-            case var value when EnumOrder.IsOrdered(filter.Operator) && column is not null && SqlNulls.Labels(_dialect, column) is { } labels:
+            case var value when EnumOrder.IsOrdered(filter.Operator) && column is not null && SqlNulls.EnumAsText(_dialect, column) is { } labels:
                 // The labels whose member satisfies the comparison: their text does not order as the members do.
                 var satisfying = EnumOrder.Satisfying(labels, filter.Operator, value)
                     .Select(label => Bind(SqlFilterRenderer.Stored(_dialect, _configuration, column, label))).ToList();
@@ -351,9 +351,11 @@ internal sealed class SqlLevelRenderer<TEntity>
                     computed = new ColumnValue(projected, type);
                 }
 
-                // A date's declared storage orders as the dates do, so the latest and the earliest are values of the column.
+                // The latest and the earliest of a date column are values of the column, compared as one: a date is computed
+                // with in another form (the wall time in UTC), and its declared storage orders as the dates do.
                 var dated = scalar.Kind is SetScalarKind.Max or SetScalarKind.Min && computed is ColumnValue read
-                                                                                  && _configuration.ColumnFor(read.Path) is { DateStorage: not null } date
+                                                                                  && _configuration.ColumnFor(read.Path) is { } date
+                                                                                  && (date.DateStorage is not null || (date.Converter is null && SqlValueRenderer.IsDate(date.Property.PropertyType)))
                     ? date
                     : null;
                 var value = dated is not null ? Quote(dated.Name) : SqlValueRenderer.Render(_dialect, _configuration, computed, _parameters);

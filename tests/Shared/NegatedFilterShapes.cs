@@ -26,8 +26,8 @@ public sealed class Parcel : IEntity<string>
     /// <summary>A number with a fraction, which a cast to an integer drops.</summary>
     public double? Volume { get; set; }
 
-    /// <summary>A second text, for a comparison between two members that may be null.</summary>
-    [Modeling.Facet(Length = 40)]
+    /// <summary>A second text, for a comparison between two members that may be null, compared character by character as C# does.</summary>
+    [Modeling.Facet(Length = 40, Comparison = Modeling.TextComparison.Ordinal)]
     public string? Alias { get; set; }
 
     /// <summary>Never null.</summary>
@@ -98,6 +98,8 @@ public static class NegatedFilterShapes
     private static readonly string[] Listed = ["alpha", "beta"];
     private static readonly string?[] ListedOrNull = ["alpha", null];
     private static readonly List<int?> ListedWeights = [3, 5];
+    private static readonly ParcelGrade[] Grades = [ParcelGrade.Low, ParcelGrade.High];
+    private static readonly ParcelGrade?[] GradesOrNone = [ParcelGrade.Low, null];
     private static readonly List<int> Weights = [3, 5];
 
     /// <summary>Every combination of the members the filters read, each parcel with up to three items.</summary>
@@ -202,8 +204,8 @@ public static class NegatedFilterShapes
         Case("x.Items.Any(!list.Contains(member))", x => x.Items!.Any(i => !Listed.Contains(i.Label))),
     ];
 
-    /// <summary>The shapes the relational engines refuse without the client-side opt-in: two members of a row, and <c>HasValue</c>.</summary>
-    public static IEnumerable<NegatedCase> OutsideSql() =>
+    /// <summary>The shapes that compare a member with another one of its row, either of which may be null, and <c>HasValue</c>.</summary>
+    public static IEnumerable<NegatedCase> AgainstAnotherMember() =>
     [
         Case("!(member.HasValue && b)", x => !(x.Weight.HasValue && x.Kind == 1)),
         Case("!(a == other)", x => !(x.Name == x.Alias)),
@@ -214,7 +216,25 @@ public static class NegatedFilterShapes
     ];
 
     /// <summary>
-    ///     The shapes over a cast that drops a fraction, which no store makes as C# does: a comparison of the column in its
+    ///     The tests that hold for a null with no negation around them. Cosmos DB takes them apart from the others: they leave out
+    ///     a document that does not have the member there, as its guide says.
+    /// </summary>
+    public static IEnumerable<NegatedCase> ThatHoldForANull() =>
+    [
+        Case("a == null", x => x.Name == null),
+        Case("a != null", x => x.Name != null),
+        Case("a != v", x => x.Name != "beta"),
+        Case("weight != v", x => x.Weight != 3),
+        Case("label != v", x => x.Grade != ParcelGrade.Low),
+        Case("flag != v", x => x.Fragile != true),
+        Case("a == other", x => x.Name == x.Alias),
+        Case("a != other", x => x.Name != x.Alias),
+        Case("list.Contains(member) with a null in the list", x => ListedOrNull.Contains(x.Name)),
+        Case("list.Contains(label)", x => GradesOrNone.Contains(x.Grade)),
+    ];
+
+    /// <summary>
+    ///     The shapes over a cast that drops a fraction, which a store's own cast may round: a comparison of the column in its
     ///     place would answer for 2.9 as if it were not 2.
     /// </summary>
     public static IEnumerable<NegatedCase> OverALossyCast() =>
@@ -286,13 +306,21 @@ public static class NegatedFilterShapes
         Case("(label ?? v) >= w", x => (x.Grade ?? ParcelGrade.High) >= ParcelGrade.Mid),
         Case("(label >= v ? label.Value : w) >= z", x => (x.Grade >= ParcelGrade.Mid ? x.Grade.Value : ParcelGrade.Low) >= ParcelGrade.High),
         Case("z <= (label >= v ? z : w)", x => ParcelGrade.High <= (x.Grade >= ParcelGrade.Mid ? ParcelGrade.High : ParcelGrade.Low)),
+        Case("!((label ?? v) >= w)", x => !((x.Grade ?? ParcelGrade.High) >= ParcelGrade.Mid)),
+        Case("(label ?? v) != w && b", x => (x.Grade ?? ParcelGrade.Low) != ParcelGrade.Low && x.Kind == 1),
+        Case("v < (label ?? w)", x => ParcelGrade.Low < (x.Grade ?? ParcelGrade.Mid)),
+        Case("!((b ? label : v) < w)", x => !((x.Kind == 1 ? x.Grade : ParcelGrade.Low) < ParcelGrade.Mid)),
+        Case("!list.Contains(label)", x => !GradesOrNone.Contains(x.Grade)),
+        Case("list.Contains(label.Value)", x => Grades.Contains(x.Grade!.Value), x => x.Grade is ParcelGrade.Low or ParcelGrade.High),
+        Case("list.Contains(label ?? v)", x => Grades.Contains(x.Grade ?? ParcelGrade.High)),
+        Case("!list.Contains(label ?? v)", x => !Grades.Contains(x.Grade ?? ParcelGrade.High)),
         Case("x.Items.Any((text ?? v) == w)", x => x.Items!.Any(i => (i.Label ?? "a") == "a")),
         Case("x.Items.All((text ?? v) == w)", x => x.Items!.All(i => (i.Label ?? "a") == "a")),
     ];
 
     /// <summary>
-    ///     <c>HasValue</c> as a value of its own, compared or chosen by, apart from the others: MongoDB's driver holds a member the
-    ///     document does not have unequal to null, so it answers wrong there.
+    ///     <c>HasValue</c> as a value of its own, compared or chosen by: MongoDB's driver holds a member the document does not
+    ///     have unequal to null, and so answers wrong when the test is left to it.
     /// </summary>
     public static IEnumerable<NegatedCase> ComputedPresence() =>
     [

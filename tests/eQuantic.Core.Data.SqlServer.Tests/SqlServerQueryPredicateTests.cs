@@ -33,7 +33,7 @@ public sealed class SqlServerQueryPredicateTests : SqlServerIntegrationTest
     public Task No_related_row() => QueryPredicateScenarios.NoRelatedRow(NewScope);
 
     [Test]
-    public void A_relation_test_reading_the_entity_is_refused() => QueryPredicateScenarios.CorrelationIsRefused(NewScope);
+    public Task A_relation_test_reads_the_entity_s_own_members_too() => QueryPredicateScenarios.CorrelationRunsInTheStatement(NewScope);
 
     [Test]
     public void An_upsert_s_conflict_filter_across_a_relation_is_refused() => QueryPredicateScenarios.ConflictFilterAcrossARelationIsRefused(NewScope);

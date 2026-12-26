@@ -157,6 +157,11 @@ internal static class CassandraCqlRenderer
                     "Cassandra CQL has no OR across different columns in a WHERE; model the access pattern with the partition key.");
             case LogicalFilter { Operator: LogicalOperator.Not }:
                 throw new NotSupportedException("Cassandra CQL has no NOT in a WHERE.");
+            case ValueFilter computed when DateRanges.Over(computed, keepsOffsets: false) is { } range && !ReadsPartition(range, configuration):
+                // A date computed from a column, as a range of the column: the one thing it computes that CQL can ask. Not of
+                // the partition key, whose ranges are of its token, which does not order as the dates do.
+                Conjunction(range, configuration, clauses, values, ref requiresFiltering);
+                return;
             case ConstantFilter { Value: true }:
                 return;
             case ConstantFilter:
@@ -195,6 +200,14 @@ internal static class CassandraCqlRenderer
                 throw new NotSupportedException($"Cannot render the filter '{filter.GetType().Name}' to CQL.");
         }
     }
+
+    private static bool ReadsPartition(QueryFilter range, CassandraEntityConfiguration configuration) => range switch
+    {
+        ComparisonFilter bound => configuration.PartitionKeys.Any(key => CassandraEntityConfiguration.Same(key, configuration.ColumnFor(bound.Member))),
+        NegatedOrderFilter negated => ReadsPartition(negated.Reversed, configuration),
+        LogicalFilter logical => logical.Operands.Any(operand => ReadsPartition(operand, configuration)),
+        _ => false,
+    };
 
     /// <summary>
     ///     Resolves a CLR member to its stored column name. A member no column stores (a nested path, a computed

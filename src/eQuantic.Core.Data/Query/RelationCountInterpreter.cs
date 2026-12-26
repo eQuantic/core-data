@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
+using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Query;
 
@@ -13,9 +14,31 @@ namespace eQuantic.Core.Data.Query;
 /// </summary>
 /// <param name="Navigation">The collection navigation counted.</param>
 /// <param name="ElementType">The related entity type.</param>
-/// <param name="Predicate">The filter the counted entities match (<c>Func&lt;TElement, bool&gt;</c>), or <c>null</c> for all.</param>
+/// <param name="Predicate">
+///     The filter the counted entities match (<c>Func&lt;TElement, bool&gt;</c>), or <c>null</c> for all. One that compares them
+///     with the entity's own members (<see cref="ReadsOwner" />) takes the entity as a second parameter.
+/// </param>
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-public sealed record RelationCount(PropertyInfo Navigation, Type ElementType, LambdaExpression? Predicate);
+public sealed record RelationCount(PropertyInfo Navigation, Type ElementType, LambdaExpression? Predicate)
+{
+    /// <summary>
+    ///     Whether the filter compares the counted entities with the entity's own members (<c>x.Legs.Count(leg =&gt;
+    ///     leg.CarrierId == x.CarrierId)</c>), so that only a statement holding both can run it.
+    /// </summary>
+    public bool ReadsOwner => Predicate is { Parameters.Count: > 1 };
+
+    /// <summary>Refuses a count that needs both rows, on an engine that counts the related ones in a read of their own.</summary>
+    /// <exception cref="NotSupportedException">The filter reads the entity's own members.</exception>
+    internal void RequireOwnFilter()
+    {
+        if (ReadsOwner)
+        {
+            throw new NotSupportedException(
+                $"The count of '{Navigation.Name}' compares a related row with the entity's own members ('{Predicate!.Body}'); this store " +
+                "counts the related rows in a read of their own, so the count's filter tests them against values only.");
+        }
+    }
+}
 
 /// <summary>
 ///     A projection whose relation counts were taken out: <see cref="Counts" /> are computed by the store, and
@@ -175,6 +198,11 @@ public static class RelationCountInterpreter
 
         private Expression Slot(PropertyInfo navigation, LambdaExpression? predicate, Type type)
         {
+            if (predicate is not null && predicate.Body.ReadsParameter(entity))
+            {
+                predicate = Expression.Lambda(predicate.Body, [.. predicate.Parameters, entity]);
+            }
+
             Found.Add(new RelationCount(navigation, ElementType(navigation.PropertyType)!, predicate));
             var read = Expression.ArrayIndex(counts, Expression.Constant(Found.Count - 1));
             return type == typeof(long) ? read : Expression.Convert(read, type);

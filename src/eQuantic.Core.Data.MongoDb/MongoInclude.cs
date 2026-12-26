@@ -125,6 +125,7 @@ internal static class MongoInclude
         var foreignKey = ForeignKey(count.ElementType, parentType.Name)
                          ?? throw new InvalidOperationException(
                              $"Cannot count '{count.Navigation.Name}': no foreign key found on '{count.ElementType.Name}' back to '{parentType.Name}'.");
+        count.RequireOwnFilter();
         var pipeline = new BsonArray();
         if (MongoRelations.Conjunction(ignoreFilters ? null : relations.GlobalFilter(count.ElementType), count.Predicate) is { } condition)
         {

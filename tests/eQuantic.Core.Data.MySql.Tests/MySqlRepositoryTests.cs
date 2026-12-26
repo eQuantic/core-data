@@ -97,10 +97,10 @@ public sealed class MySqlRepositoryTests : MySqlIntegrationTest
         var repo = OrderRepo(db);
         await Seed(db, NewOrder("alpha"), NewOrder("beta"));
 
-        Assert.That(async () => await repo.GetFilteredAsync(x => x.Customer.Length > 4),
+        Assert.That(async () => await repo.GetFilteredAsync(x => x.Customer.Normalize().Length > 4),
             Throws.TypeOf<NotSupportedException>().With.Message.Contains("AllowClientEvaluation"));
 
-        var found = await repo.GetFilteredAsync(x => x.Customer.Length > 4,
+        var found = await repo.GetFilteredAsync(x => x.Customer.Normalize().Length > 4,
             new QueryOptions<SaleOrder>().AllowClientEvaluation());
         Assert.That(found.Single().Customer, Is.EqualTo("alpha"));
 
