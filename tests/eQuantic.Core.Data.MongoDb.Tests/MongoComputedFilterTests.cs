@@ -158,8 +158,12 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
                      (x => x.Day == (x.SentAt ?? today), x => x.Day == noon.Date),
                      (x => x.Heard >= value, x => x.Heard >= heard), (x => x.Heard.AddDays(1) >= value.AddDays(1), x => x.Heard >= heard),
                      (x => x.Heard.AddHours(x.Hours) >= value, x => x.Heard >= heard), (x => x.Kept.AddHours(x.Hours + 13) <= value, x => x.Kept.AddHours(13) <= noon),
+                     (x => x.Kept >= value, x => x.Kept >= noon.Date), (x => x.Kept.AddHours(x.Hours) >= value.AddDays(-1).AddHours(1), x => x.Kept >= noon.Date.AddDays(kind == DateTimeKind.Utc ? 0 : -1)),
                      (x => x.Noted >= value, x => x.Noted >= noon), (x => x.Noted.AddDays(1) >= value.AddDays(1), x => x.Noted >= noon),
-                     (x => x.Noted.AddHours(x.Hours) >= value, x => x.Noted >= noon), (x => x.Noted.AddHours(x.Hours) >= value.AddTicks(-9_000_000), x => x.Noted >= noon), (x => values.Contains(x.Noted.AddHours(x.Hours)), x => x.Noted == noon),
+                     (x => x.Noted.AddHours(x.Hours) >= value, x => x.Noted >= noon),
+                     // The serializer keeps whole seconds, of a value beside the member as of one beside a date computed from it.
+                     (x => x.Noted >= value.AddTicks(-9_000_000), x => x.Noted >= noon.AddSeconds(-1)),
+                     (x => x.Noted.AddHours(x.Hours) >= value.AddTicks(-9_000_000), x => x.Noted >= noon.AddSeconds(kind == DateTimeKind.Utc ? 0 : -1)), (x => values.Contains(x.Noted.AddHours(x.Hours)), x => x.Noted == noon),
                  })
         {
             Assert.That((await sendings.GetFilteredAsync(filter)).Select(sending => sending.Id).Order(), Is.EqualTo(rows.Where(expected).Select(sending => sending.Id).Order()), filter.ToString());
