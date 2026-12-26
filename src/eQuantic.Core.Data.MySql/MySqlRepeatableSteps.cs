@@ -1,4 +1,3 @@
-using System.Data;
 using System.Data.Common;
 using eQuantic.Core.Data.Relational;
 using eQuantic.Core.Data.Relational.Migration;
@@ -71,14 +70,21 @@ internal sealed class MySqlRepeatableSteps(SqlDialect dialect) : SqlRepeatableSt
             await ExecuteAsync(context, "SET foreign_key_checks = 0", cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(context, createTable, cancellationToken).ConfigureAwait(false);
         }
-        finally
+        catch
         {
-            // A connection that is lost took the setting with it.
-            if (context.Connection.State == ConnectionState.Open)
+            try
             {
                 await ExecuteAsync(context, "SET foreign_key_checks = 1", CancellationToken.None).ConfigureAwait(false);
             }
+            catch (Exception lost) when (lost is DbException or InvalidOperationException)
+            {
+                // The session is gone, and the setting with it: what is reported is why the table was not created.
+            }
+
+            throw;
         }
+
+        await ExecuteAsync(context, "SET foreign_key_checks = 1", CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

@@ -238,13 +238,17 @@ public abstract class CutMigrationTests : MigrationDatabaseSuite
     ///     An application that gives a step a second, then closes the connection and leaves the server at it, which learns that
     ///     the client is gone when it answers.
     /// </summary>
-    private ServiceProvider OpenAbsent(Action<IMigrationBuilder> steps)
+    private ServiceProvider OpenAbsent(Action<IMigrationBuilder> steps) => OpenThroughRelay(
+        new MySqlConnectionStringBuilder(WithCommandTimeout(Database, Impatience)) { CancellationTimeout = -1 }, steps,
+        new RelationalMigrationOptions { CommandTimeout = TimeSpan.FromSeconds(Impatience) });
+
+    private ServiceProvider OpenThroughRelay(MySqlConnectionStringBuilder way, Action<IMigrationBuilder> steps,
+        RelationalMigrationOptions? options = null)
     {
-        var way = new MySqlConnectionStringBuilder(WithCommandTimeout(Database, Impatience)) { CancellationTimeout = -1 };
         _relay = new AbsenceRelay(way.Server, (int)way.Port);
         way.Server = "127.0.0.1";
         way.Port = (uint)_relay.Port;
-        return Open(way.ConnectionString, steps, new RelationalMigrationOptions { CommandTimeout = TimeSpan.FromSeconds(Impatience) });
+        return Open(way.ConnectionString, steps, options);
     }
 
     /// <summary>Holds back every change on the server, or those of a table that a session is reading.</summary>
@@ -475,6 +479,33 @@ public abstract class CutMigrationTests : MigrationDatabaseSuite
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT @@foreign_key_checks";
         Assert.That(Convert.ToInt32(await command.ExecuteScalarAsync()), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task A_table_that_cannot_be_created_says_why_when_the_session_ends_with_it()
+    {
+        Held? held = null;
+        string? session = null;
+        var run = RunAsync(OpenThroughRelay(new MySqlConnectionStringBuilder(Database), migration =>
+        {
+            migration.Run(async (context, cancellationToken) =>
+            {
+                await using var command = context.AsRelational().CreateCommand("SELECT CONNECTION_ID()");
+                session = Convert.ToString(await command.ExecuteScalarAsync(cancellationToken));
+                held = await HoldAsync();
+            });
+            BerthsThenPorts(migration);
+        }));
+        Assert.That(() => held is null ? 0 : ScalarAsync(
+                $"SELECT COUNT(*) FROM information_schema.processlist WHERE id = {session} AND info LIKE 'CREATE TABLE%berths%'").GetAwaiter().GetResult(),
+            Is.EqualTo(1).After(10_000, 100), "the table waits to be created");
+
+        // The server answers that the statement was interrupted, and nothing after it.
+        _relay!.EndsWithNextAnswer = true;
+        await ScalarAsync($"KILL QUERY {session}");
+
+        Assert.That(async () => await run, Throws.InstanceOf<MySqlException>()
+            .With.Property(nameof(MySqlException.ErrorCode)).EqualTo(MySqlErrorCode.QueryInterrupted));
     }
 
     private static readonly Action<IMigrationBuilder> OverStops =

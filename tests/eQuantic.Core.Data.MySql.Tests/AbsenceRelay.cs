@@ -26,6 +26,9 @@ internal sealed class AbsenceRelay : IDisposable
         _ = AcceptAsync();
     }
 
+    /// <summary>Ends a session once its next answer was passed on, as a server that shuts down does.</summary>
+    public volatile bool EndsWithNextAnswer;
+
     /// <summary>The loopback port clients connect to.</summary>
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
@@ -55,7 +58,7 @@ internal sealed class AbsenceRelay : IDisposable
                 var asking = PumpAsync(client.GetStream(), server.GetStream());
 
                 // Until the server ends the session, or answers a client that is no longer there.
-                await PumpAsync(server.GetStream(), client.GetStream(), () => !asking.IsCompleted);
+                await PumpAsync(server.GetStream(), client.GetStream(), () => !asking.IsCompleted, () => EndsWithNextAnswer);
             }
             catch (Exception over) when (over is IOException or SocketException or OperationCanceledException)
             {
@@ -63,7 +66,7 @@ internal sealed class AbsenceRelay : IDisposable
         }
     }
 
-    private async Task PumpAsync(NetworkStream from, NetworkStream to, Func<bool>? listening = null)
+    private async Task PumpAsync(NetworkStream from, NetworkStream to, Func<bool>? listening = null, Func<bool>? last = null)
     {
         var buffer = new byte[16 * 1024];
         try
@@ -71,6 +74,10 @@ internal sealed class AbsenceRelay : IDisposable
             while (await from.ReadAsync(buffer, _closed.Token) is var read and > 0 && listening?.Invoke() != false)
             {
                 await to.WriteAsync(buffer.AsMemory(0, read), _closed.Token);
+                if (last?.Invoke() == true)
+                {
+                    return;
+                }
             }
         }
         catch (Exception over) when (over is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
