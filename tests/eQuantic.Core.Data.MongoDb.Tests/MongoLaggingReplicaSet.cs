@@ -9,60 +9,69 @@ using MongoDB.Driver;
 namespace eQuantic.Core.Data.MongoDb.Tests;
 
 /// <summary>
-///     A real replica set of two <c>mongod</c>, in one container, whose secondary has stopped applying the primary's writes
-///     and still answers reads: the secondary that lags, for as long as a test takes. The server's own fail point stops it
-///     (<c>rsSyncApplyStop</c>, which its test commands enable), since a member delayed by configuration is one a driver
-///     never reads from. The nodes listen on the ports they are published on, so the names the set gives its members reach
-///     them from the test as from each other.
+///     A real replica set of <c>mongod</c>, in one container, whose secondaries have stopped copying the primary's writes
+///     and still answer reads: secondaries that lag, for as long as a test takes. The server's own fail point stops them
+///     (<c>stopReplProducer</c>, which its test commands enable), since a member delayed by configuration is one a driver
+///     never reads from. What the primary writes meanwhile is on the primary alone, and is gone when it is lost
+///     (<see cref="FailOverAsync" />). The nodes listen on the ports they are published on, so the names the set gives its
+///     members reach them from the test as from each other.
 /// </summary>
 /// <param name="voting">
-///     Whether the secondary votes. When it does not, the primary is the majority. When it does, no write is ever
-///     acknowledged by one, as while every secondary of a larger set lags.
+///     Whether the secondaries vote. When they do not, the primary is the majority. When they do, no write is acknowledged
+///     by one while they lag.
 /// </param>
-internal sealed class MongoLaggingReplicaSet(bool voting) : IAsyncDisposable
+/// <param name="secondaries">How many secondaries it has. With two or more that vote, one is elected when the primary is lost.</param>
+internal sealed class MongoLaggingReplicaSet(bool voting, int secondaries = 1) : IAsyncDisposable
 {
     private readonly List<MongoClient> _clients = [];
     private IContainer? _container;
     private Exception? _startupError;
     private int _primary;
-    private int _secondary;
+    private int[] _secondaries = [];
 
     /// <summary>Starts the set; a failure is kept for <see cref="EnsureAvailable" />, as the shared server's is.</summary>
     public async Task StartAsync()
     {
         try
         {
-            (_primary, _secondary) = FreePorts();
-            // Two nodes with little in them; flow control would slow the primary down to a voter that lags.
+            var ports = FreePorts(1 + secondaries);
+            (_primary, _secondaries) = (ports[0], ports[1..]);
+            // Nodes with little in them; flow control would slow the primary down to a voter that lags.
             const string options = "--replSet rs0 --bind_ip_all --oplogSize 50 --wiredTigerCacheSizeGB 0.25 " +
                                    "--setParameter enableFlowControl=false --setParameter enableTestCommands=1";
-            _container = new ContainerBuilder()
-                .WithImage("mongo:7.0")
-                .WithPortBinding(_primary, _primary)
-                .WithPortBinding(_secondary, _secondary)
+            var nodes = ports.Select(port =>
+                $"mkdir -p /data/{port}; mongod --dbpath /data/{port} --port {port} {options} & echo $! > /data/{port}.pid; ");
+            _container = ports.Aggregate(new ContainerBuilder().WithImage("mongo:7.0"), (builder, port) => builder.WithPortBinding(port, port))
                 .WithEntrypoint("bash", "-c")
-                .WithCommand($"mkdir -p /data/one /data/two; mongod --dbpath /data/one --port {_primary} {options} & " +
-                             $"mongod --dbpath /data/two --port {_secondary} {options} & wait -n")
+                .WithCommand(string.Concat(nodes) + "wait")
                 .Build();
             await _container.StartAsync();
 
             var deadline = DateTime.UtcNow.AddSeconds(60);
-            await UntilAsync(_primary, _ => true, deadline);
-            await UntilAsync(_secondary, _ => true, deadline);
+            foreach (var port in ports)
+            {
+                await UntilAsync(port, _ => true, deadline);
+            }
+
+            var electable = voting && secondaries > 1;
             await Direct(_primary).GetDatabase("admin").RunCommandAsync<BsonDocument>(new BsonDocument("replSetInitiate", new BsonDocument
             {
                 { "_id", "rs0" },
                 {
-                    "members", new BsonArray
+                    "members", new BsonArray(ports.Select((port, index) => new BsonDocument
                     {
-                        new BsonDocument { { "_id", 0 }, { "host", $"127.0.0.1:{_primary}" } },
-                        new BsonDocument { { "_id", 1 }, { "host", $"127.0.0.1:{_secondary}" }, { "priority", 0 }, { "votes", voting ? 1 : 0 } },
-                    }
+                        { "_id", index }, { "host", $"127.0.0.1:{port}" },
+                        { "priority", index == 0 || electable ? 1 : 0 }, { "votes", index == 0 || voting ? 1 : 0 },
+                    }))
                 },
             }));
-            await UntilAsync(_primary, hello => hello.GetValue("isWritablePrimary", false).ToBoolean(), deadline);
-            await UntilAsync(_secondary, hello => hello.GetValue("secondary", false).ToBoolean(), deadline);
-            await StopApplyingAsync();
+            await StepUpAsync(_primary, deadline);
+            foreach (var port in _secondaries)
+            {
+                await UntilAsync(port, hello => hello.GetValue("secondary", false).ToBoolean(), deadline);
+            }
+
+            await LagAsync();
         }
         catch (Exception exception)
         {
@@ -73,31 +82,48 @@ internal sealed class MongoLaggingReplicaSet(bool voting) : IAsyncDisposable
     /// <summary>Skips the calling test, or fails it where databases are required, when the set did not start.</summary>
     public void EnsureAvailable() => TestDatabase.EnsureStarted("The MongoDB replica set", _startupError);
 
-    /// <summary>A client that knows both nodes, as an application's does.</summary>
+    /// <summary>A client that knows every node, as an application's does.</summary>
     /// <param name="options">The connection string's options, such as <c>readPreference=secondary</c>.</param>
     public MongoClient Client(string options) =>
-        Keep(new MongoClient($"mongodb://127.0.0.1:{_primary},127.0.0.1:{_secondary}/?replicaSet=rs0&serverSelectionTimeoutMS=10000&{options}"));
+        Keep(new MongoClient($"mongodb://{string.Join(',', _secondaries.Prepend(_primary).Select(port => $"127.0.0.1:{port}"))}" +
+                             $"/?replicaSet=rs0&serverSelectionTimeoutMS=10000&{options}"));
 
-    /// <summary>The database as the primary has it, asked directly.</summary>
+    /// <summary>The database as the primary has it, asked directly: after a failover, the one that was elected.</summary>
     public IMongoDatabase OnPrimaryNode(string database) => Direct(_primary).GetDatabase(database);
 
-    /// <summary>Lets the secondary apply what the primary has so far, the given document included, and stops it again.</summary>
-    /// <param name="database">The database.</param>
-    /// <param name="collection">The document's collection.</param>
-    /// <param name="id">The document's <c>_id</c>.</param>
-    public async Task CatchUpAsync(string database, string collection, BsonValue id)
+    /// <summary>Lets the secondaries copy the primary's writes again, and waits until they have every one so far.</summary>
+    public async Task CatchUpAsync()
     {
-        await Direct(_secondary).GetDatabase("admin").RunCommandAsync<BsonDocument>(
-            new BsonDocument { { "configureFailPoint", "rsSyncApplyStop" }, { "mode", "off" } });
-        var stored = Direct(_secondary).GetDatabase(database).GetCollection<BsonDocument>(collection);
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (!await stored.Find(new BsonDocument("_id", id)).AnyAsync())
-        {
-            Assert.That(DateTime.UtcNow, Is.LessThan(deadline), "the secondary caught up within 30 seconds");
-            await Task.Delay(100);
-        }
+        await StopCopyingAsync("off");
+        await BeatAsync(new WriteConcern(1 + _secondaries.Length, wTimeout: TimeSpan.FromSeconds(30)));
+    }
 
-        await StopApplyingAsync();
+    /// <summary>
+    ///     Stops the secondaries once they have what the primary has so far, and waits until they have stopped: one that is
+    ///     already waiting for the primary's next write still copies it, and a test's first write would be it.
+    /// </summary>
+    public async Task LagAsync()
+    {
+        await CatchUpAsync();
+        var armed = await StopCopyingAsync("alwaysOn");
+        await BeatAsync(WriteConcern.W1); // The write they are waiting for, so that they get to the fail point now.
+        await Task.WhenAll(_secondaries.Zip(armed, (port, entered) => Admin(port).RunCommandAsync<BsonDocument>(new BsonDocument
+        {
+            { "waitForFailPoint", FailPoint }, { "timesEntered", entered + 1 }, { "maxTimeMS", 30_000 },
+        })));
+    }
+
+    /// <summary>
+    ///     Kills the primary, with what it alone has, and has a secondary elected. The secondaries copy again, from the
+    ///     elected one.
+    /// </summary>
+    public async Task FailOverAsync()
+    {
+        var killed = await _container!.ExecAsync(["bash", "-c", $"kill -9 $(cat /data/{_primary}.pid)"]);
+        Assert.That(killed.ExitCode, Is.Zero, $"the primary was killed: {killed.Stderr}");
+        (_primary, _secondaries) = (_secondaries[0], _secondaries[1..]);
+        await StopCopyingAsync("off", _secondaries.Prepend(_primary));
+        await StepUpAsync(_primary, DateTime.UtcNow.AddSeconds(30));
     }
 
     public async ValueTask DisposeAsync()
@@ -109,20 +135,33 @@ internal sealed class MongoLaggingReplicaSet(bool voting) : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     Stops the secondary, and waits until it has stopped: a batch it was already waiting for is applied after the fail
-    ///     point is set, and a test's first write would be in it.
-    /// </summary>
-    private async Task StopApplyingAsync()
+    private const string FailPoint = "stopReplProducer";
+
+    /// <summary>Sets the fail point on the secondaries, or the given nodes, and says how often each has entered it.</summary>
+    private Task<long[]> StopCopyingAsync(string mode, IEnumerable<int>? ports = null) =>
+        Task.WhenAll((ports ?? _secondaries).Select(async port => (await Admin(port).RunCommandAsync<BsonDocument>(
+            new BsonDocument { { "configureFailPoint", FailPoint }, { "mode", mode } }))["count"].ToInt64()));
+
+    /// <summary>A write of the fixture's own.</summary>
+    private Task BeatAsync(WriteConcern acknowledged) =>
+        Direct(_primary).GetDatabase("fixture").GetCollection<BsonDocument>("beats").WithWriteConcern(acknowledged).InsertOneAsync([]);
+
+    private async Task StepUpAsync(int port, DateTime deadline)
     {
-        var admin = Direct(_secondary).GetDatabase("admin");
-        var armed = await admin.RunCommandAsync<BsonDocument>(
-            new BsonDocument { { "configureFailPoint", "rsSyncApplyStop" }, { "mode", "alwaysOn" } });
-        await admin.RunCommandAsync<BsonDocument>(new BsonDocument
+        await UntilAsync(port, hello =>
         {
-            { "waitForFailPoint", "rsSyncApplyStop" }, { "timesEntered", armed["count"].ToInt64() + 1 }, { "maxTimeMS", 30_000 },
-        });
+            var elected = hello.GetValue("isWritablePrimary", false).ToBoolean();
+            if (!elected)
+            {
+                // Refused until the others know the set, or notice the primary is gone: asked again with the next look.
+                try { Admin(port).RunCommand<BsonDocument>(new BsonDocument("replSetStepUp", 1)); } catch (MongoCommandException) { }
+            }
+
+            return elected;
+        }, deadline);
     }
+
+    private IMongoDatabase Admin(int port) => Direct(port).GetDatabase("admin");
 
     private MongoClient Direct(int port) => Keep(new MongoClient($"mongodb://127.0.0.1:{port}/?directConnection=true&w=1&readPreference=primaryPreferred"));
 
@@ -134,7 +173,7 @@ internal sealed class MongoLaggingReplicaSet(bool voting) : IAsyncDisposable
 
     private async Task UntilAsync(int port, Func<BsonDocument, bool> reached, DateTime deadline)
     {
-        var admin = Direct(port).GetDatabase("admin");
+        var admin = Admin(port);
         while (true)
         {
             try
@@ -158,13 +197,13 @@ internal sealed class MongoLaggingReplicaSet(bool voting) : IAsyncDisposable
         }
     }
 
-    /// <summary>Two ports nothing listens on: the set's members are named by port, so it is chosen before they start.</summary>
-    private static (int First, int Second) FreePorts()
+    /// <summary>Ports nothing listens on: the set's members are named by port, so they are chosen before they start.</summary>
+    private static int[] FreePorts(int count)
     {
-        using var first = new TcpListener(IPAddress.Loopback, 0);
-        using var second = new TcpListener(IPAddress.Loopback, 0);
-        first.Start();
-        second.Start();
-        return (((IPEndPoint)first.LocalEndpoint).Port, ((IPEndPoint)second.LocalEndpoint).Port);
+        var listeners = Enumerable.Range(0, count).Select(_ => new TcpListener(IPAddress.Loopback, 0)).ToList();
+        listeners.ForEach(listener => listener.Start());
+        var ports = listeners.Select(listener => ((IPEndPoint)listener.LocalEndpoint).Port).ToArray();
+        listeners.ForEach(listener => listener.Dispose());
+        return ports;
     }
 }

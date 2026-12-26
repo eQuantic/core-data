@@ -19,11 +19,18 @@ namespace eQuantic.Core.Data.MongoDb.Migration;
 ///     Each step takes effect as it runs, and a migration that stopped before it was recorded runs again whole. A step then
 ///     finds the change an earlier run made, and passes when the database is already as it would leave it. What a
 ///     <see cref="RunOperation" /> does runs again as it was written.
+///     <para>
+///         Each step waits for a majority of the replica set, whatever the client's write concern, as the record does
+///         (<see cref="MongoMigrationHistory" />): a failover then leaves no record of a migration without its steps.
+///     </para>
 /// </remarks>
 public sealed class MongoMigrationExecutor : IMigrationExecutor
 {
     private static readonly MethodInfo ApplyUpdateMethod =
         typeof(MongoMigrationExecutor).GetMethod(nameof(ApplyUpdateAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    /// <summary>What the server answers a rename whose old name is not there.</summary>
+    private const int NamespaceNotFound = 26;
 
     private readonly IMongoDatabase _database;
     private readonly Func<Type, string> _collectionName;
@@ -37,14 +44,16 @@ public sealed class MongoMigrationExecutor : IMigrationExecutor
     /// </param>
     public MongoMigrationExecutor(IMongoDatabase database, Func<Type, string>? collectionName = null)
     {
-        _database = database;
+        _database = database.OnMajority();
         _collectionName = collectionName ?? MongoModeling.CollectionName;
-        _context = new MongoMigrationExecutionContext(database);
+        _context = new MongoMigrationExecutionContext(_database);
     }
 
     /// <inheritdoc />
     public async Task ApplyAsync(IReadOnlyList<MigrationOperation> operations, CancellationToken cancellationToken = default)
     {
+        await StartFromAMajorityAsync(cancellationToken).ConfigureAwait(false);
+
         foreach (var operation in operations)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -98,6 +107,18 @@ public sealed class MongoMigrationExecutor : IMigrationExecutor
     }
 
     // -------------------------------------------------------------- operations
+
+    /// <summary>
+    ///     Waits until a majority has what the primary holds. A step passes over what it finds already made, and an earlier
+    ///     run that was cut short may have left it on the primary alone: a failover would then take it back, after this run
+    ///     passed over it. An update that matches nothing changes nothing, creates nothing, and is acknowledged once a
+    ///     majority has every write before it. The runner's lock does as much when it is taken, but not every runner has one.
+    /// </summary>
+    private Task StartFromAMajorityAsync(CancellationToken cancellationToken) =>
+        _database.GetCollection<BsonDocument>(MongoMigrationHistory.DefaultCollectionName).UpdateOneAsync(
+            Builders<BsonDocument>.Filter.In("_id", Array.Empty<BsonValue>()),
+            Builders<BsonDocument>.Update.Unset("_"),
+            cancellationToken: cancellationToken);
 
     private async Task EnsureCollectionAsync(EnsureCollectionOperation operation, CancellationToken cancellationToken)
     {
@@ -266,7 +287,8 @@ public sealed class MongoMigrationExecutor : IMigrationExecutor
     ///     Renames a collection. The server refuses a rename that is already made, for want of the old name: one an earlier
     ///     run made and did not record, or one the database was created after. So a refusal is held to the collections there
     ///     are: with the old name gone and the new one there the step is done, and otherwise (both, or neither) the refusal
-    ///     stands. They are read after the refusal, not before the rename, so one that lands in between is seen too.
+    ///     stands. They are read after the refusal, not before the rename, so one that lands in between is seen too. Only that
+    ///     refusal is held to them: a rename that was made and got no majority fails with the same names there.
     /// </summary>
     private async Task RenameCollectionAsync(RenameCollectionOperation operation, CancellationToken cancellationToken)
     {
@@ -275,7 +297,7 @@ public sealed class MongoMigrationExecutor : IMigrationExecutor
             await _database.RenameCollectionAsync(operation.CurrentName, operation.NewName, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (MongoCommandException)
+        catch (MongoCommandException refusal) when (refusal.Code == NamespaceNotFound)
         {
             // A view is listed as a collection is. One under the old name is still there, and no rename leaves one under the new.
             var filter = Builders<BsonDocument>.Filter;

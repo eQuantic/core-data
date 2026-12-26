@@ -76,7 +76,9 @@ behind, to run again whole on the next start. MySQL and MariaDB commit DDL as it
 that fails there keeps the steps before the failure, and is not recorded.
 
 On MongoDB and Cosmos DB too, each step takes effect as it runs, and a migration that stops in between
-[runs again](#a-migration-that-was-not-recorded).
+[runs again](#a-migration-that-was-not-recorded). On a MongoDB replica set each step and the record
+[wait for a majority](../providers/mongodb.md#migrations-on-a-replica-set), so a failover never leaves the
+record without the steps.
 
 A `Run` step's SQL takes part in the transaction through the context:
 

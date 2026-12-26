@@ -69,7 +69,8 @@ public sealed record RerunStep(string Name, Action<IMigrationBuilder> Declare)
 [TestFixture]
 public sealed class MongoMigrationRerunTests : MongoIntegrationTest
 {
-    private static readonly RerunStep[] Steps =
+    /// <summary>Every declared step the provider has.</summary>
+    internal static readonly RerunStep[] Steps =
     [
         new("EnsureCollection", migration => migration.For<Coupon>(coupon => coupon.EnsureCollection())),
         Of("Index", voucher => voucher.Index(x => x.Channel)),
@@ -133,10 +134,17 @@ public sealed class MongoMigrationRerunTests : MongoIntegrationTest
         var name = db.Database.DatabaseNamespace.DatabaseName;
         await impatient.GetDatabase(name).RunCommandAsync<BsonDocument>(new BsonDocument("ping", 1)); // Connected before the stall.
 
-        await using (await MongoTestServer.StallAsync(TimeSpan.FromSeconds(3)))
+        IAsyncDisposable? stall = null;
+        var renamesMeanwhile = new RerunMigration
         {
-            Assert.That(() => ApplyAsync(impatient.GetDatabase(name), rename), Throws.InstanceOf<MongoConnectionException>());
-        }
+            Steps = migration =>
+            {
+                migration.Run(async (_, _) => stall = await MongoTestServer.StallAsync(TimeSpan.FromSeconds(3)));
+                rename.Up(migration);
+            },
+        };
+        Assert.That(() => ApplyAsync(impatient.GetDatabase(name), renamesMeanwhile), Throws.InstanceOf<MongoConnectionException>());
+        await stall!.DisposeAsync();
 
         Assert.That(() => NamesAsync(db.Database), Is.EqualTo(new[] { "slips" }).After(15_000, 100), "the server renamed it all the same");
 

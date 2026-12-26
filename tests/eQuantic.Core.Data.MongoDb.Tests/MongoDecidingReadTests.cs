@@ -102,12 +102,12 @@ public sealed class MongoDecidingReadTests
     public async Task A_recorded_migration_does_not_run_again_for_a_client_that_reads_at_majority()
     {
         using var db = ReadingAtMajority();
-        var history = new MongoMigrationHistory(db.Database);
-        await history.EnsureCreatedAsync();
-        await history.RecordAsync(new AppliedMigration("20261226000001_Recorded", "Recorded", DateTime.UtcNow, DateTime.UtcNow));
+        // A run records with a majority. This record is one that stopped waiting for it, or that an earlier version wrote.
+        await _primary.GetCollection<BsonDocument>(MongoMigrationHistory.DefaultCollectionName)
+            .InsertOneAsync(new BsonDocument("_id", "20261226000001_Recorded"));
         await AssertTheClientMisses(db, MongoMigrationHistory.DefaultCollectionName);
 
-        Assert.That(await history.GetAppliedIdsAsync(), Is.EqualTo(new[] { "20261226000001_Recorded" }));
+        Assert.That(await new MongoMigrationHistory(db.Database).GetAppliedIdsAsync(), Is.EqualTo(new[] { "20261226000001_Recorded" }));
     }
 
     // ---------------------------------------------------------------- a counter's start
@@ -228,7 +228,7 @@ public sealed class MongoDecidingReadTests
     {
         using var db = ReadingFromTheSecondary();
         await _primary.GetCollection<BsonDocument>(nameof(WideOwner)).InsertOneAsync(new BsonDocument("_id", "with"));
-        await _behind.CatchUpAsync(_primary.DatabaseNamespace.DatabaseName, nameof(WideOwner), "with");
+        await _behind.LagAsync(); // The secondary has the owner now, and nothing written from here on.
         await _primary.GetCollection<BsonDocument>(nameof(WideChild)).InsertOneAsync(
             new BsonDocument { { "_id", "child" }, { nameof(WideChild.WideOwnerId), "with" } });
 
