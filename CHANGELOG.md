@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.10.0](https://github.com/eQuantic/core-data/compare/v7.9.1...v7.10.0) (2026-12-26)
+
+### Features
+
+* **cosmosdb:** a filter computes in the store, with the answers C# gives ([#63](https://github.com/eQuantic/core-data/issues/63)) ([0811f18](https://github.com/eQuantic/core-data/commit/0811f18169ee94069a7cbc3efda2fd0f42532cfd))
+
 ## [7.9.1](https://github.com/eQuantic/core-data/compare/v7.9.0...v7.9.1) (2026-12-26)
 
 ### Bug Fixes
