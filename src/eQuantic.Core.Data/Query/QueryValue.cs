@@ -149,6 +149,9 @@ internal enum ValueFunction
     /// <summary><c>text.Length</c>, trailing white space counted.</summary>
     Length,
 
+    /// <summary><c>list.Count</c>, <c>array.Length</c> and <c>list.Count()</c>: how many a list of the row itself holds.</summary>
+    Count,
+
     /// <summary><c>a + b</c> between texts, where a null is an empty text.</summary>
     Concat,
 

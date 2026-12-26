@@ -48,47 +48,74 @@ internal sealed class CosmosStoredForms
 
     private readonly CosmosSerializer _serializer;
     private readonly ConcurrentDictionary<Type, CosmosStoredForm> _types = new();
-    private readonly ConcurrentDictionary<PropertyInfo, CosmosStoredForm> _members = new();
-    private readonly ConcurrentDictionary<PropertyInfo, string?> _converters = new();
+    private readonly ConcurrentDictionary<MemberInfo, CosmosStoredForm> _members = new();
+    private readonly ConcurrentDictionary<MemberInfo, string?> _converters = new();
 
     // Each library reads its own attributes alone: which of the two a serializer is made of shows in what it writes.
     private readonly Lazy<bool> _readsNewtonsoft;
     private readonly Lazy<bool> _readsSystemText;
+    private readonly Lazy<bool> _writesFields;
 
     private CosmosStoredForms(CosmosSerializer serializer)
     {
         _serializer = serializer;
-        _readsNewtonsoft = new Lazy<bool>(() => Json(OfNewtonsoft.Asked) is ['"', ..]);
-        _readsSystemText = new Lazy<bool>(() => Json(OfSystemText.Asked) is ['"', ..]);
+        _readsNewtonsoft = new Lazy<bool>(() => Writes(new OfNewtonsoft(), nameof(DayOfWeek.Friday), unasked: true));
+        _readsSystemText = new Lazy<bool>(() => Writes(new OfSystemText(), nameof(DayOfWeek.Friday), unasked: true));
+        _writesFields = new Lazy<bool>(() => Writes(new OfFields(), "\"kept\"", unasked: false));
     }
 
-    [Newtonsoft.Json.JsonConverter(typeof(Newtonsoft.Json.Converters.StringEnumConverter))]
-    private enum OfNewtonsoft
+    private sealed class OfNewtonsoft
     {
-        Asked,
+        [Newtonsoft.Json.JsonConverter(typeof(Newtonsoft.Json.Converters.StringEnumConverter))]
+        public DayOfWeek Asked { get; set; } = DayOfWeek.Friday;
     }
 
-    [JsonConverter(typeof(JsonStringEnumConverter))]
-    private enum OfSystemText
+    private sealed class OfSystemText
     {
-        Asked,
+        [JsonConverter(typeof(JsonStringEnumConverter))]
+        public DayOfWeek Asked { get; set; } = DayOfWeek.Friday;
+    }
+
+    private sealed class OfFields
+    {
+        public string Asked = "kept";
+    }
+
+    /// <summary>Whether what the serializer writes of an object of ours holds a text, or a guess where it writes the application's types alone.</summary>
+    private bool Writes<T>(T asked, string text, bool unasked)
+    {
+        try
+        {
+            return Write(asked).Contains(text, StringComparison.Ordinal);
+        }
+        catch (Exception failure) when (failure is NotSupportedException or InvalidOperationException or JsonException or Newtonsoft.Json.JsonException)
+        {
+            return unasked;
+        }
     }
 
     /// <summary>The forms of a client's documents. A client that was given no serializer answers with the SDK's own.</summary>
     public static CosmosStoredForms Of(CosmosClient client) => BySerializer.GetValue(client.ClientOptions.Serializer, static each => new CosmosStoredForms(each));
 
     /// <summary>What a document holds for a member.</summary>
-    public CosmosStoredForm Of(PropertyInfo member) => _members.GetOrAdd(member, property =>
-        _serializer is CosmosEntitySerializer && DateStorageRules.For(property) is not null && DateStorageRules.IsDate(property.PropertyType) ? CosmosStoredForm.UtcDate
-        : ConverterOf(property) is not null ? CosmosStoredForm.OfTheMember
-        : Of(Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType));
+    /// <exception cref="NotSupportedException">It is a field, and the serializer writes none.</exception>
+    public CosmosStoredForm Of(MemberInfo member) => _members.GetOrAdd(member, asked =>
+        asked is FieldInfo && !_writesFields.Value && !(_readsSystemText.Value && asked.IsDefined(typeof(JsonIncludeAttribute)))
+            ? throw new NotSupportedException($"'{asked.Name}' is a field, and the client's serializer writes no field to a document. Make it a property.")
+        : _serializer is CosmosEntitySerializer && asked is PropertyInfo property && DateStorageRules.For(property) is not null && DateStorageRules.IsDate(property.PropertyType) ? CosmosStoredForm.UtcDate
+        : ConverterOf(asked) is not null ? CosmosStoredForm.OfTheMember
+        : Of(TypeOf(asked)));
+
+    /// <summary>The type of a member's value, under its nullable.</summary>
+    public static Type TypeOf(MemberInfo member) =>
+        (member is FieldInfo field ? field.FieldType : ((PropertyInfo)member).PropertyType) is var type && Nullable.GetUnderlyingType(type) is { } underlying ? underlying : type;
 
     /// <summary>The converter a member alone is given, with what it is given; <c>null</c> for a member written as its type is.</summary>
-    public string? ConverterOf(PropertyInfo member) => _converters.GetOrAdd(member, property =>
-        property.GetCustomAttributesData().FirstOrDefault(attribute => typeof(JsonConverterAttribute).IsAssignableFrom(attribute.AttributeType) ? _readsSystemText.Value
+    public string? ConverterOf(MemberInfo member) => _converters.GetOrAdd(member, asked =>
+        asked.GetCustomAttributesData().FirstOrDefault(attribute => typeof(JsonConverterAttribute).IsAssignableFrom(attribute.AttributeType) ? _readsSystemText.Value
             : typeof(Newtonsoft.Json.JsonConverterAttribute).IsAssignableFrom(attribute.AttributeType) && _readsNewtonsoft.Value) is { } converter ? converter.ToString()
-        : ValueInterpreter.IsNumber(Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType)
-          && (property.GetCustomAttribute<JsonNumberHandlingAttribute>() ?? property.ReflectedType?.GetCustomAttribute<JsonNumberHandlingAttribute>(inherit: false))
+        : ValueInterpreter.IsNumber(TypeOf(asked))
+          && (asked.GetCustomAttribute<JsonNumberHandlingAttribute>() ?? asked.ReflectedType?.GetCustomAttribute<JsonNumberHandlingAttribute>(inherit: false))
               ?.Handling.HasFlag(JsonNumberHandling.WriteAsString) == true && _readsSystemText.Value ? nameof(JsonNumberHandling.WriteAsString)
         : null);
 

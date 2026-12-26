@@ -184,9 +184,9 @@ else, such as a date's year to a property no document has. `Explain` shows the q
   moment they are, whatever digits and offset each document was written with. A sort by a date is still Cosmos DB's, which orders
   the texts: dates within one second, or written with different offsets, may come out of order.
 - **Numbers** are doubles in Cosmos DB. What is computed from decimals is rounded to the 15 digits a double keeps, so
-  `x.Fee + 0.2m == 0.3m` finds a fee of 0.1, and what is computed from floats to the 7 a float keeps.
-- **`Count` of a list** in the document, and the `Length` of an array, count it as `Count()` does. A document without the list
-  meets neither the test nor its negation.
+  `x.Fee + 0.2m == 0.3m` finds a fee of 0.1, and what is computed from floats is rounded to a float, as C# rounds it.
+- **`Count` of a list** in the document, and the `Length` of an array, count it as `Count()` does.
+- **A member of a derived type** is read through its cast: `((Cruise)x).BoardsAt > date`.
 - **`Length`** counts characters as Cosmos DB does: one for an emoji, where C# counts two.
 - **A value a converter writes its own way**, a `TimeSpan` or a `Guid` is compared for equality. Ordering it, or computing with it,
   is refused, since the text the document holds does not sort as the value does. An enum kept as its labels does order, by its

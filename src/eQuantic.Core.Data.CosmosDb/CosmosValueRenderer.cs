@@ -21,8 +21,10 @@ namespace eQuantic.Core.Data.CosmosDb;
 /// </summary>
 /// <param name="row">The parameter whose members are the document's, or the embedded one's.</param>
 /// <param name="enclosing">The parameters of the documents around it, by what identifies each in the filter.</param>
+/// <param name="taken">The members read of one that is taken for another type, by their paths.</param>
 /// <param name="forms">What a document holds for each member.</param>
-internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDictionary<int, ParameterExpression> enclosing, CosmosStoredForms forms)
+internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDictionary<int, ParameterExpression> enclosing,
+    IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken, CosmosStoredForms forms)
 {
     // An offset is at most 14 hours, and a second is left whole on either side.
     private static readonly TimeSpan Farthest = TimeSpan.FromHours(15);
@@ -32,6 +34,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     private readonly List<Expression> _members = [];
     private readonly List<(ParameterExpression Owner, string Path)> _read = [];
     private int _bound;
+
+    // Whether the test being rendered computes with a float, and so with the number a float is and not the digits a document has.
+    private bool _singles;
 
     /// <summary>The members the rendered tests read, in the order <see cref="CosmosMarker.Member" /> counts them.</summary>
     public IReadOnlyList<Expression> Members => _members;
@@ -55,9 +60,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     }
 
     /// <summary>A member of a document, and what the document holds for it.</summary>
-    private readonly record struct Stored(Term Term, PropertyInfo Property)
+    private readonly record struct Stored(Term Term, MemberInfo Member)
     {
-        public Type Type => Unwrapped(Property.PropertyType);
+        public Type Type => CosmosStoredForms.TypeOf(Member);
     }
 
     // ---------------------------------------------------------------- tests
@@ -70,6 +75,20 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private string Test(QueryFilter filter, bool definite, bool holdsForNull)
     {
+        var singles = _singles;
+        _singles = filter is ValueFilter values ? ComputesSingles(values.Left) || ComputesSingles(values.Right) : filter is ValueInFilter among && ComputesSingles(among.Value);
+        try
+        {
+            return Rendered(filter, definite, holdsForNull);
+        }
+        finally
+        {
+            _singles = singles;
+        }
+    }
+
+    private string Rendered(QueryFilter filter, bool definite, bool holdsForNull)
+    {
         switch (filter)
         {
             case ConstantFilter known:
@@ -81,7 +100,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case NegatedOrderFilter negated:
                 return Test(negated.Reversed, definite, holdsForNull: true);
             case ComparisonFilter { Value: ParameterMember outer } comparison:
-                return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new EnclosingValue(outer, Member(enclosing[outer.Parameter], outer.Path).Type)), definite, holdsForNull);
+                return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new EnclosingValue(outer, Member(enclosing[outer.Parameter], outer.Path, taken).Type)), definite, holdsForNull);
             case ComparisonFilter { Value: not SetScalar } comparison:
                 return Compare(comparison, definite, holdsForNull);
             case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right), NotHeldOtherwise, holdsForNull) is { } read:
@@ -238,7 +257,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         var (left, right) = (Comparable(values.Left, stored, moments), Comparable(values.Right, stored, moments));
         if (!left.IsAs(right) || (EnumOrder.IsOrdered(values.Operator) && left.Form is CosmosStoredForm.Label or CosmosStoredForm.Other or CosmosStoredForm.OfTheMember))
         {
-            throw Unsupported($"'{stored?.Property.Name}' here, which a document does not hold as the value it reads as");
+            throw Unsupported($"'{stored?.Member.Name}' here, which a document does not hold as the value it reads as");
         }
 
         return Compare(left, values.Operator, right, definite, holdsForNull);
@@ -372,22 +391,23 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private Term Computed(QueryValue value, Stored? stored) => Value(value, stored) is { Computes: true } term
         ? term
-        : throw Unsupported($"what is computed from '{stored?.Property.Name}', which a document does not hold as the value it reads as");
+        : throw Unsupported($"what is computed from '{stored?.Member.Name}', which a document does not hold as the value it reads as");
 
     private Term Value(QueryValue value, Stored? stored)
     {
         switch (value)
         {
-            case ColumnValue column:
-                return Of(column).Term;
-            case EnclosingValue outer:
-                return Of(outer).Term;
+            case ColumnValue or EnclosingValue:
+                var member = value is ColumnValue column ? Of(column).Term : Of((EnclosingValue)value).Term;
+                return _singles && IsSingle(value.Type) && member.Form == CosmosStoredForm.Value ? Single(member) : member;
             case ConstantValue { Value: DateTimeOffset moment } when stored is not { Term.Form: CosmosStoredForm.UtcDate }:
                 return new Term(Json(moment.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", CultureInfo.InvariantCulture)), Simple: true, Form: CosmosStoredForm.Date);
             case ConstantValue constant:
                 return Constant(constant.Value, stored, moments: false);
             case NegatedValue negated:
                 return Computed(negated.Operand) is var number ? number with { Sql = $"(- {number.Sql})", Simple = false } : default;
+            case WidenedValue widened when IsSingle(widened.Type) && !IsSingle(widened.Operand.Type):
+                return Single(Computed(widened.Operand));
             case WidenedValue widened:
                 return Value(widened.Operand, stored);
             case TruncatedValue truncated:
@@ -448,8 +468,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         var (left, right) = (Computed(arithmetic.Left), Computed(arithmetic.Right));
         var nullable = left.Nullable || right.Nullable;
         // What is computed from whole numbers is one, and a double's last digits are the ones C# gives.
-        var digits = Unwrapped(arithmetic.Type) == typeof(decimal) ? 15 : Unwrapped(arithmetic.Type) == typeof(float) ? 7 : 0;
-        var exact = digits > 0 && !(IsWhole(arithmetic.Left) && IsWhole(arithmetic.Right));
+        var exact = Unwrapped(arithmetic.Type) == typeof(decimal) && !(IsWhole(arithmetic.Left) && IsWhole(arithmetic.Right));
         switch (arithmetic.Operator)
         {
             case ArithmeticOperator.Add when exact:
@@ -457,15 +476,15 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case ArithmeticOperator.Subtract when exact:
                 return new Term(Of("-"), nullable);
             case ArithmeticOperator.Add:
-                return new Term($"({left.Sql} + {right.Sql})", nullable);
+                return OfItsType(new Term($"({left.Sql} + {right.Sql})", nullable));
             case ArithmeticOperator.Subtract:
-                return new Term($"({left.Sql} - {right.Sql})", nullable);
+                return OfItsType(new Term($"({left.Sql} - {right.Sql})", nullable));
             case ArithmeticOperator.Multiply:
-                return Exact(new Term($"({left.Sql} * {right.Sql})", nullable), exact ? digits : 0);
+                return OfItsType(Exact(new Term($"({left.Sql} * {right.Sql})", nullable), exact));
             case ArithmeticOperator.DivideWhole:
                 return new Term($"INTDIV({left.Sql}, {right.Sql})", nullable || !IsKnown(arithmetic.Right));
             case ArithmeticOperator.Divide:
-                return Exact(Divided("/"), digits);
+                return OfItsType(Exact(Divided("/"), Unwrapped(arithmetic.Type) == typeof(decimal)));
             case ArithmeticOperator.Remainder when exact:
                 return Divided("%", Left);
             case ArithmeticOperator.Remainder:
@@ -475,11 +494,15 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         }
 
         // A sum keeps the digits its greater side has, however small it is itself.
-        string Of(string op) => Bind(left, one => Bind(right, other => Rounded($"({one} {op} {other})", $"(ABS({one}) + ABS({other}))", digits)));
+        string Of(string op) => Bind(left, one => Bind(right, other => Rounded($"({one} {op} {other})", $"(ABS({one}) + ABS({other}))")));
 
-        // What a double leaves of 0.3 by 0.1 is a little less than 0.1: the times it goes are counted first.
-        string Left() => Bind(left, one => Bind(right, other =>
-            Rounded($"({one} - {other} * TRUNC({Rounded($"({one} / {other})", $"ABS({one} / {other})", digits)}))", $"ABS({one})", digits)));
+        // What a double leaves of 0.3 by 0.1 is a little less than 0.1, since 0.3 / 0.1 is a little less than 3: a quotient as
+        // near a whole number as a double can miss it by is that number.
+        string Left() => Bind(left, one => Bind(right, other => Bind(new Term($"({one} / {other})"), times =>
+            Rounded($"({one} - {other} * (ABS({times} - ROUND({times})) <= ABS({times}) * 5e-16 ? ROUND({times}) : TRUNC({times})))", $"ABS({one})"))));
+
+        // What is computed from floats is a double, rounded to a float once: for one operation of two floats that is what C# has.
+        Term OfItsType(Term computed) => IsSingle(arithmetic.Type) ? Single(computed) : computed;
 
         // By zero C# throws, and Cosmos DB fails the whole query.
         Term Divided(string op, Func<string>? compute = null) => IsKnown(arithmetic.Right)
@@ -494,18 +517,44 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                                                  || value is WidenedValue widened && IsKnown(widened.Operand);
     }
 
-    /// <summary>A number as its type has it: a decimal of the 15 digits a double is sure of, a float of its own 7.</summary>
-    private Term Exact(Term number, int digits) => digits > 0
-        ? new Term(Bind(number with { Simple = false }, value => Rounded(value, $"ABS({value})", digits)), number.Nullable)
+    /// <summary>A decimal as a decimal has it, of the 15 digits a double is sure of.</summary>
+    private Term Exact(Term number, bool exact) => exact
+        ? new Term(Bind(number with { Simple = false }, value => Rounded(value, $"ABS({value})")), number.Nullable)
         : number;
 
-    /// <summary>A number rounded to as many digits, counted from the first one of a magnitude.</summary>
-    private static string Rounded(string value, string magnitude, int digits)
+    /// <summary>A number rounded to 15 digits, counted from the first one of a magnitude.</summary>
+    private static string Rounded(string value, string magnitude)
     {
         // A small one is rounded as a whole number: how many digits ROUND takes after the point is not documented.
-        var places = $"({digits - 1} - FLOOR(LOG10({magnitude})))";
+        var places = $"(14 - FLOOR(LOG10({magnitude})))";
         return $"({magnitude} = 0 ? 0 : {magnitude} < 1 ? ROUND({value} * POWER(10, {places})) / POWER(10, {places}) : ROUND({value}, {places}))";
     }
+
+    /// <summary>
+    ///     The number a float is: the nearest one of 24 binary digits, and of two as near, the even one. A document holds the
+    ///     fewest decimal digits that tell a float from any other, and as a double 0.1 is not the number 0.1f is.
+    /// </summary>
+    private Term Single(Term number) => new(Bind(number with { Simple = false }, value =>
+        $"({value} = 0 ? 0 : {Bind(new Term($"POWER(2, 23 - FLOOR(LOG(ABS({value}), 2)))"), scale => $"({Bind(new Term($"({value} * {scale})"), ToEven)} / {scale})")})"), number.Nullable);
+
+    private static string ToEven(string value) => $"(ABS({value} - TRUNC({value})) = 0.5 ? 2 * ROUND({value} / 2) : ROUND({value}))";
+
+    private static bool IsSingle(Type type) => Unwrapped(type) == typeof(float);
+
+    /// <summary>Whether a value is computed from a float, or is one that is computed.</summary>
+    private static bool ComputesSingles(QueryValue value) => value switch
+    {
+        ArithmeticValue arithmetic => IsSingle(arithmetic.Type) || Reads(arithmetic.Left) || Reads(arithmetic.Right),
+        FunctionValue function => IsSingle(function.Type) || function.Arguments.Any(Reads),
+        WidenedValue widened => IsSingle(widened.Type) || Reads(widened.Operand),
+        TruncatedValue truncated => Reads(truncated.Operand),
+        NegatedValue negated => ComputesSingles(negated.Operand),
+        DefaultedValue defaulted => ComputesSingles(defaulted.Value) || ComputesSingles(defaulted.Other),
+        ConditionalValue conditional => ComputesSingles(conditional.WhenTrue) || ComputesSingles(conditional.Otherwise),
+        _ => false,
+    };
+
+    private static bool Reads(QueryValue value) => IsSingle(value.Type) || ComputesSingles(value);
 
     private static bool IsWhole(QueryValue value) => value switch
     {
@@ -524,6 +573,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         {
             case ValueFunction.Length:
                 return Call("LENGTH", Computed(arguments[0]));
+            case ValueFunction.Count:
+                return Counted(arguments[0]);
             case ValueFunction.Concat:
                 var parts = arguments.Select(part => part.Type == typeof(string) ? Written(Computed(part)) : Digits(Computed(part))).ToList();
                 return new Term(parts is [var only] ? only : $"CONCAT({string.Join(", ", parts)})");
@@ -572,7 +623,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case ValueFunction.Sign:
                 return Call("SIGN", Computed(arguments[0]));
             case ValueFunction.RoundToEven:
-                return ToDigits(number => Bind(number, value => $"(ABS({value} - TRUNC({value})) = 0.5 ? 2 * ROUND({value} / 2) : ROUND({value}))"));
+                return ToDigits(number => Bind(number, ToEven));
             case ValueFunction.RoundAwayFromZero:
                 return ToDigits(number => $"ROUND({number.Sql})");
             case ValueFunction.Floor:
@@ -622,9 +673,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return new Term(round(number), number.Nullable);
             }
 
-            var (scale, kept) = (Number(Math.Pow(10, digits)), Unwrapped(function.Type) == typeof(decimal) ? 15 : 0);
-            var scaled = Exact(new Term($"({number.Sql} * {scale})", number.Nullable), kept);
-            return Exact(new Term($"({round(scaled)} / {scale})", number.Nullable), kept);
+            var (scale, exact) = (Number(Math.Pow(10, digits)), Unwrapped(function.Type) == typeof(decimal));
+            var scaled = Exact(new Term($"({number.Sql} * {scale})", number.Nullable), exact);
+            return Exact(new Term($"({round(scaled)} / {scale})", number.Nullable), exact);
         }
 
         Term Extreme(string first, string second)
@@ -632,6 +683,23 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             var (one, other) = (Computed(arguments[0]), Computed(arguments[1]));
             return new Term(Bind(one, a => Bind(other, b => $"({a} {first} {b} ? {a} : {a} {second} {b} ? {b} : undefined)")), one.Nullable || other.Nullable);
         }
+    }
+
+    /// <summary>How many a list of the document holds.</summary>
+    private Term Counted(QueryValue list)
+    {
+        var stored = list switch
+        {
+            ColumnValue column => Of(column),
+            EnclosingValue outer => Of(outer),
+            _ => throw Unsupported("the count of a list that is not the document's own"),
+        };
+        return stored.Type == typeof(byte[]) ? throw Unsupported($"the length of '{stored.Member.Name}', whose bytes a document holds as a text")
+            : stored.Type.GetInterfaces().Prepend(stored.Type).Any(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>)
+                                                                          && type.GetGenericArguments()[0] is { IsGenericType: true } pair && pair.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+                ? throw Unsupported($"the count of '{stored.Member.Name}', which a document holds as an object")
+            : stored.Term.Form == CosmosStoredForm.OfTheMember ? throw Unsupported($"the count of '{stored.Member.Name}', which a converter of its own writes")
+            : new Term($"ARRAY_LENGTH({stored.Term.Sql})", stored.Term.Nullable);
     }
 
     /// <summary>A date's year. A number does not start with a zero, so the year of four digits is read with a one before it.</summary>
@@ -781,7 +849,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private bool IsLabelled(ColumnValue column) => Of(column).Term.Form == CosmosStoredForm.Label;
 
-    private ColumnValue Column(string path) => new(path, Member(row, path).Type);
+    private ColumnValue Column(string path) => new(path, Member(row, path, taken).Type);
 
     private Stored Of(ColumnValue column) => Of(row, column.Path);
 
@@ -789,7 +857,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private Stored Of(ParameterExpression owner, string path)
     {
-        var member = Member(owner, path);
+        var member = Member(owner, path, taken);
         var index = _read.IndexOf((owner, path));
         if (index < 0)
         {
@@ -798,20 +866,26 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             _members.Add(member);
         }
 
-        var property = member.Member as PropertyInfo ?? throw Unsupported($"'{member.Member.Name}', which is a field");
         var nullable = false;
-        for (Expression? step = member; !nullable && step is MemberExpression { Member: PropertyInfo each } access;)
+        for (Expression? step = member; !nullable && step is MemberExpression access;)
         {
-            nullable = MemberNullability.CanBeNull(each);
-            step = access.Expression is UnaryExpression { NodeType: ExpressionType.Convert, Operand: var unwrapped } ? unwrapped : access.Expression;
+            // One of a type its document need not be of may not be there.
+            nullable = access.Member is PropertyInfo each ? MemberNullability.CanBeNull(each) : !access.Type.IsValueType || Nullable.GetUnderlyingType(access.Type) is not null;
+            step = access.Expression;
+            while (step is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } cast)
+            {
+                nullable |= !cast.Type.IsValueType;
+                step = cast.Operand;
+            }
         }
 
-        return new Stored(new Term(CosmosMarker.Member(index), nullable, Simple: true, forms.Of(property), forms.ConverterOf(property)), property);
+        return new Stored(new Term(CosmosMarker.Member(index), nullable, Simple: true, forms.Of(member.Member), forms.ConverterOf(member.Member)), member.Member);
     }
 
     /// <summary>A member by its path, read through a nullable as the SDK names it.</summary>
-    public static MemberExpression Member(Expression owner, string path) => (MemberExpression)path.Split('.').Aggregate(owner, (current, name) =>
-        Expression.PropertyOrField(Nullable.GetUnderlyingType(current.Type) is { } type ? Expression.Convert(current, type) : current, name));
+    public static MemberExpression Member(ParameterExpression owner, string path, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken) =>
+        taken.TryGetValue((owner, path), out var member) ? member : (MemberExpression)path.Split('.').Aggregate((Expression)owner, (current, name) =>
+            Expression.PropertyOrField(Nullable.GetUnderlyingType(current.Type) is { } type ? Expression.Convert(current, type) : current, name));
 
     // ---------------------------------------------------------------- constants
 
@@ -826,12 +900,12 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case null:
                 return (stored is { Term.Computes: false } absent ? absent.Term : default).As("null", nullable: true, simple: true);
             case var _ when stored is { Term.Form: CosmosStoredForm.OfTheMember } own:
-                throw Unsupported($"'{own.Property.Name}' beside a value here: a converter of its own writes it. Give the converter to its type");
+                throw Unsupported($"'{own.Member.Name}' beside a value here: a converter of its own writes it. Give the converter to its type");
             case var _ when stored is { Term.Computes: false } member:
                 var typed = member.Type.IsEnum && value.GetType() != member.Type ? Enum.ToObject(member.Type, value) : value;
                 return typed.GetType() == member.Type
                     ? new Term(forms.Json(typed), Simple: true, Form: member.Term.Form)
-                    : throw Unsupported($"'{member.Property.Name}' beside a value of the type '{typed.GetType().Name}'");
+                    : throw Unsupported($"'{member.Member.Name}' beside a value of the type '{typed.GetType().Name}'");
             case DateTime or DateTimeOffset when stored is { Term.Form: CosmosStoredForm.UtcDate }:
                 return Literal(Clock(DateStorageRules.ToUtc(value, precision: -1)!.Value));
             case DateTimeOffset moment:
@@ -842,6 +916,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return Literal(value.ToString()!);
             case bool flag:
                 return new Term(flag ? "true" : "false", Simple: true);
+            case float single when _singles:
+                return new Term(Number((double)single), Simple: true);
             case var _ when value.GetType().IsEnum || ValueInterpreter.IsNumber(value.GetType()):
                 return new Term(Number(value), Simple: true);
             default:

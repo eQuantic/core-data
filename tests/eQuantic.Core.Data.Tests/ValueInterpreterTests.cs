@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Linq.Expressions;
 using eQuantic.Core.Data.Query;
 
@@ -27,6 +28,35 @@ public sealed class ValueInterpreterTests
         public DateTime? ShippedAt { get; set; }
 
         public DateTimeOffset CalledAt { get; set; }
+    }
+
+    /// <summary>A mapped type that can also be walked.</summary>
+    public sealed class Basket : IEnumerable<int>
+    {
+        public decimal Total { get; set; }
+
+        public int Count { get; set; }
+
+        public List<int> Numbers { get; } = [];
+
+        public int[] Sizes { get; } = [];
+
+        public IEnumerator<int> GetEnumerator() => Numbers.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Test]
+    public void What_a_list_of_the_row_holds_is_counted_and_a_type_that_can_be_walked_has_columns()
+    {
+        Assert.That(((ColumnValue)Of(basket => basket.Total)).Path, Is.EqualTo("Total"));
+        Assert.That(((ColumnValue)Of(basket => basket.Count)).Path, Is.EqualTo("Count"));
+        foreach (var counted in new[] { Of(basket => basket.Numbers.Count), Of(basket => basket.Numbers.Count()), Of(basket => basket.Sizes.Length) })
+        {
+            Assert.That(counted, Is.TypeOf<FunctionValue>().With.Property(nameof(FunctionValue.Function)).EqualTo(ValueFunction.Count));
+        }
+
+        static QueryValue Of<TValue>(Expression<Func<Basket, TValue>> selector) => ValueInterpreter.Interpret(selector.Body, ValueScope.Of(selector.Parameters[0]));
     }
 
     [Test]

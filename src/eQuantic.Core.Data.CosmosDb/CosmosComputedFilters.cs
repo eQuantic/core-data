@@ -113,7 +113,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     {
         // The innermost document a test reads is the one it is a test of: x.Stops.Any(stop => stop.Quantity > 2 && x.LeftAt.Year == 2026).
         var depth = _enclosing.FindLastIndex(parameter => test.ReadsParameter(parameter));
-        if (_forms is null || depth < 0 || Foreign.IsIn(test))
+        if (_forms is null || depth < 0 )
         {
             return null;
         }
@@ -131,7 +131,8 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
             return null;
         }
 
-        if (!Computes(filter, row) || !IsKnown(filter))
+        var taken = Taken.In(test);
+        if (!Computes(filter, row, taken) || !IsKnown(filter))
         {
             return null;
         }
@@ -142,66 +143,82 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
             filter = new NegatedOrderFilter(comparison);
         }
 
-        var renderer = new CosmosValueRenderer(row, _enclosing.Select((outer, index) => (outer, index)).ToDictionary(pair => pair.index, pair => pair.outer), _forms);
+        var renderer = new CosmosValueRenderer(row, _enclosing.Select((outer, index) => (outer, index)).ToDictionary(pair => pair.index, pair => pair.outer), taken, _forms);
         var sql = renderer.Test(filter, definite);
-        
+
         // The SDK works a call that reads no member out by itself, and this one is no method: a test of an empty list reads the document.
         return CosmosMarker.Create(sql, renderer.Members.Count > 0 ? renderer.Members : [row]);
     }
 
     /// <summary>Whether a test is one the SDK is not to translate: it computes, or compares a date.</summary>
-    private bool Computes(QueryFilter filter, ParameterExpression row) => filter switch
+    private bool Computes(QueryFilter filter, ParameterExpression row, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken) => filter switch
     {
         // x.Name.Equals(x.Alias, ignoring case): the SDK has STRINGEQUALS for it, and says what a null on either side answers.
         ValueFilter { Left: FunctionValue { Method: null, Arguments: [ColumnValue] }, Right: FunctionValue { Function: ValueFunction.Lower, Method: null, Arguments: [ColumnValue] } } => false,
         ValueFilter or ValueInFilter or ValueTextFilter or EmptyTextFilter => true,
         // The SDK compares a date as its text, and "10:00:00Z" is after "10:00:00.5Z" as one.
-        ComparisonFilter { Value: DateTime or DateTimeOffset } comparison => IsText(comparison.Member, row, ordered: true),
-        InFilter among => among.Values.Any(value => value is DateTime or DateTimeOffset) && IsText(among.Member, row, ordered: true),
-        ComparisonFilter { Value: ParameterMember } comparison => IsText(comparison.Member, row, EnumOrder.IsOrdered(comparison.Operator)),
-        NegatedOrderFilter negated => Computes(negated.Reversed, row),
-        LogicalFilter logical => logical.Operands.Any(operand => Computes(operand, row)),
+        ComparisonFilter { Value: DateTime or DateTimeOffset } comparison => IsText(comparison.Member, row, taken, ordered: true),
+        InFilter among => among.Values.Any(value => value is DateTime or DateTimeOffset) && IsText(among.Member, row, taken, ordered: true),
+        ComparisonFilter { Value: ParameterMember } comparison => IsText(comparison.Member, row, taken, EnumOrder.IsOrdered(comparison.Operator)),
+        NegatedOrderFilter negated => Computes(negated.Reversed, row, taken),
+        LogicalFilter logical => logical.Operands.Any(operand => Computes(operand, row, taken)),
         _ => false,
     };
 
     /// <summary>
-    ///     Finds a member that is not one of the document's by its name: of another type the document is taken for, what a list
-    ///     says of itself (its <c>Count</c>), or a field.
+    ///     The members a test reads of a document, or of a part of one, that it takes for another type (<c>((Cruise)x).Boards</c>),
+    ///     by the path each is known by: the document's own type has no such member.
     /// </summary>
-    private sealed class Foreign : ExpressionVisitor
+    private sealed class Taken : ExpressionVisitor
     {
-        private bool _found;
+        private readonly Dictionary<(ParameterExpression Owner, string Path), MemberExpression> _members = [];
 
-        public static bool IsIn(Expression test)
+        public static IReadOnlyDictionary<(ParameterExpression Owner, string Path), MemberExpression> In(Expression test)
         {
-            var foreign = new Foreign();
-            foreign.Visit(test);
-            return foreign._found;
+            var taken = new Taken();
+            taken.Visit(test);
+            return taken._members;
         }
 
         protected override Expression VisitMember(MemberExpression node)
         {
-            _found |= node.Expression is { } owner && owner.ReadsParameter()
-                      && (node.Member is FieldInfo || typeof(IEnumerable).IsAssignableFrom(node.Member.DeclaringType) && node.Member.DeclaringType != typeof(string) || IsOfAnotherType(owner, node.Member));
+            var parts = new Stack<string>();
+            var otherwise = false;
+            Expression? current = node;
+            while (current is MemberExpression member)
+            {
+                if (Nullable.GetUnderlyingType(member.Member.DeclaringType!) is null)
+                {
+                    parts.Push(member.Member.Name);
+                }
+
+                current = member.Expression;
+                while (current is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } cast)
+                {
+                    otherwise |= !cast.Type.IsValueType;
+                    current = cast.Operand;
+                }
+            }
+
+            if (otherwise && current is ParameterExpression owner)
+            {
+                // The SDK has no "as", and a cast is as much to it: the member's name.
+                _members.TryAdd((owner, string.Join('.', parts)), (MemberExpression)new Casts().Visit(node));
+            }
+
             return base.VisitMember(node);
         }
 
-        private static bool IsOfAnotherType(Expression owner, MemberInfo member)
+        private sealed class Casts : ExpressionVisitor
         {
-            var taken = owner;
-            while (taken is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } cast)
-            {
-                taken = cast.Operand;
-            }
-
-            var type = Nullable.GetUnderlyingType(taken.Type) ?? taken.Type;
-            return !ReferenceEquals(taken, owner) && taken is ParameterExpression or MemberExpression && type.GetProperty(member.Name) is null;
+            protected override Expression VisitUnary(UnaryExpression node) =>
+                node.NodeType == ExpressionType.TypeAs ? Expression.Convert(Visit(node.Operand), node.Type) : base.VisitUnary(node);
         }
     }
 
     /// <summary>Whether a document holds a member as a text that does not compare as the member does: a date, or a label by its order.</summary>
-    private bool IsText(string path, ParameterExpression row, bool ordered) =>
-        CosmosValueRenderer.Member(row, path).Member is PropertyInfo member
+    private bool IsText(string path, ParameterExpression row, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken, bool ordered) =>
+        CosmosValueRenderer.Member(row, path, taken).Member is var member
         && _forms!.Of(member) is var form && (form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (ordered && form == CosmosStoredForm.Label));
 
     /// <summary>Whether every function a test calls is one this engine knows, and everything it asks is one a document can be asked.</summary>
@@ -243,24 +260,14 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         protected override Expression VisitMember(MemberExpression node) =>
             node is not { Expression: { } owner, Member.DeclaringType: { } declaring } || !owner.ReadsParameter() ? base.VisitMember(node)
             : Dates.Contains(declaring) ? throw Refused(node, "a document holds the date as a text, which has no such member")
-            : node.Member.Name == nameof(ICollection.Count) && typeof(IEnumerable).IsAssignableFrom(declaring) ? Counted(node, owner)
+            : node.Member.Name == nameof(ICollection.Count) && typeof(IEnumerable).IsAssignableFrom(declaring)
+                ? throw Refused(node, "a document holds the list, and the SDK reads a count of it as a member of the list; call Count()")
             : base.VisitMember(node);
 
         protected override Expression VisitUnary(UnaryExpression node) =>
             !node.ReadsParameter() ? base.VisitUnary(node)
             : ValueInterpreter.DropsFraction(node) ? throw Refused(node, "the cast would keep the fraction C# drops")
-            : node.NodeType == ExpressionType.ArrayLength ? Counted(node, node.Operand)
             : base.VisitUnary(node);
-
-        /// <summary>x.Lines.Count: the SDK reads it as a property of the list, which no document has, and Count() as what it is.</summary>
-        private Expression Counted(Expression node, Expression list)
-        {
-            var element = list.Type.GetInterfaces().Prepend(list.Type).Where(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
-                .Select(type => type.GetGenericArguments()[0]).FirstOrDefault();
-            return outside || element is null || element is { IsGenericType: true } && element.GetGenericTypeDefinition() == typeof(KeyValuePair<,>)
-                ? throw Refused(node, "a document holds the list, and no count of it; call Count()")
-                : Expression.Call(typeof(Enumerable), nameof(Enumerable.Count), [element], Visit(list));
-        }
 
         protected override Expression VisitBinary(BinaryExpression node) =>
             node.NodeType == ExpressionType.Divide && ValueInterpreter.Integral(node.Type) && node.ReadsParameter()
