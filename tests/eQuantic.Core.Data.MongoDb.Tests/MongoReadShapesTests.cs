@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Collections.Concurrent;
 using eQuantic.Core.Data.MongoDb.Repository;
 using eQuantic.Core.Data.Repository;
@@ -161,6 +162,35 @@ public sealed class MongoReadShapesTests : MongoIntegrationTest
 
         var filtered = await Repo<ShapeInvoice>().GetAllAsync(new QueryOptions<ShapeInvoice>().Where(x => x.Lines.Any(line => line.Quantity > 5)));
         Assert.That(filtered.Select(x => x.Name), Is.EqualTo(new[] { "full" }), "a filter reads the embedded array too");
+    }
+
+    /// <summary>The driver drops the cast, and the double is not the float.</summary>
+    [Test]
+    public async Task A_double_of_an_embedded_line_cast_to_a_float_is_compared_as_CSharp_casts_it()
+    {
+        var invoices = new[] { 2.9, 2.5, double.NaN }.Select(weight =>
+        {
+            var invoice = new ShapeInvoice { Name = $"w{weight}" };
+            invoice.Lines.Add(new ShapeInvoiceLine { ShapeInvoiceId = invoice.Id, Weight = weight, Volume = weight == 2.5 ? null : weight });
+            return invoice;
+        }).ToArray();
+        await Add(invoices);
+        await Commit();
+        double?[] some = [2.9000000953674316, null];
+
+        foreach (var filter in new Expression<Func<ShapeInvoice, bool>>[]
+                 {
+                     x => x.Lines.Any(line => (float)line.Weight == 2.9f), x => x.Lines.Any(line => (float)line.Weight != 2.9f), x => x.Lines.Any(line => (float)line.Weight > 2.9),
+                     x => x.Lines.Any(line => 2.9 >= (float)line.Weight), x => x.Lines.Any(line => new[] { 2.9f, 7f }.Contains((float)line.Weight)), x => x.Lines.Any(line => some.Contains((float?)line.Volume)),
+                     x => x.Lines.Any(line => (float?)line.Volume == null), x => x.Lines.All(line => (float)line.Weight < 2.9f),
+                 })
+        {
+            var found = await Repo<ShapeInvoice>().GetFilteredAsync(filter);
+            var expected = invoices.Where(filter.Compile()).Select(x => x.Name).ToList();
+
+            Assert.That(expected, Is.Not.Empty.And.Count.LessThan(invoices.Length));
+            Assert.That(found.Select(x => x.Name), Is.EquivalentTo(expected), filter.ToString());
+        }
     }
 
     [Test]

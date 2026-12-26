@@ -165,6 +165,7 @@ public sealed class PostgreSqlDialect : SqlDialect
             : "ARRAY[" + string.Join(", ", items.Cast<object?>().Select(item => Literal(BindValue(item)))) + "]",
         IEnumerable items and not string when AsArray(items) is { } array => Literal(array),
         // A bare 0.1 is a decimal, which compares with a real as a double: with digits the real has not.
+        double number when !double.IsFinite(number) => $"'{number.ToString("R", global::System.Globalization.CultureInfo.InvariantCulture)}'::float8",
         float single => $"'{single.ToString("R", global::System.Globalization.CultureInfo.InvariantCulture)}'::real",
         _ => base.Literal(value),
     };
@@ -180,10 +181,10 @@ public sealed class PostgreSqlDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>Two floats are computed as floats, and one that was cast from a double as the double it is held as.</remarks>
-    internal override string InItsDigits(string value, Type type, bool casts) =>
+    internal override string InItsDigits(string value, Type type, bool casts, bool alone) =>
         !casts || (Nullable.GetUnderlyingType(type) ?? type) != typeof(float) ? value
         // The planner writes a subquery's value wherever its name is, but for one that has an OFFSET.
-        : value.Length > LongestWrittenAgain ? $"(SELECT {Single("r.n")} FROM (SELECT {value} AS n OFFSET 0) AS r)"
+        : value.Length > LongestWrittenAgain && !alone ? $"(SELECT {Single("r.n")} FROM (SELECT {value} AS n OFFSET 0) AS r)"
         : Single(value);
 
     private static string Single(string number) =>

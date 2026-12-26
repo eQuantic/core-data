@@ -1,3 +1,4 @@
+using eQuantic.Core.Data.Repository.Read;
 using System.Linq.Expressions;
 using eQuantic.Core.Data.ComputedFilters.Contract;
 using eQuantic.Core.Data.Query;
@@ -81,6 +82,24 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
                 Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found, ComputedFilterShapes.Extremes().Where(filter.Compile())), Is.Null);
             }
         });
+    }
+
+    /// <summary>What is no number is unequal to any, and a list of nothing reads no document.</summary>
+    [Test]
+    public async Task A_double_that_is_no_number_is_unequal_to_any_float()
+    {
+        using var scope = (await SeededAsync(absent: false)).NewScope();
+        var row = ComputedFilterShapes.Rows()[0];
+        (row.Id, row.Code, row.Weight, row.Volume) = ("none", "none", double.NaN, double.NaN);
+        await Shipments(scope).AddAsync(row);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Code == "none" && (float)x.Weight != 2.9f && (float?)x.Volume != 2.9)).Count(), Is.EqualTo(1));
+        Assert.That(await Shipments(scope).GetFilteredAsync(x => x.Code == "none" && ((float)x.Weight == 2.9f || (float)x.Weight > 2.9f || (float)x.Weight <= 2.9f)), Is.Empty);
+
+        decimal[] none = [];
+        var plan = ((IExplainableRepository<Shipment>)Shipments(scope)).Explain(new QueryOptions<Shipment>().Where(x => none.Contains(x.Total)));
+        Assert.That(plan.Statement, Does.Contain("$in").And.Not.Contain("$expr"));
     }
 
     [Test]

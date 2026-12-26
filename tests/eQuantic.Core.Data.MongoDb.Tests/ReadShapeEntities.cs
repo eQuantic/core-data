@@ -149,4 +149,8 @@ public sealed class ShapeInvoiceLine
     public string ShapeInvoiceId { get; set; } = "";
 
     public int Quantity { get; set; }
+
+    public double Weight { get; set; }
+
+    public double? Volume { get; set; }
 }

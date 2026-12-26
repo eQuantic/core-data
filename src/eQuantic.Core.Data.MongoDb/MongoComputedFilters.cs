@@ -28,7 +28,10 @@ internal sealed class MongoComputedFilters : ExpressionVisitor
 
     /// <summary>Rewrites a predicate over a document, or the predicates of a query of documents.</summary>
     /// <param name="expression">The predicate or the query, normalized.</param>
-    public static Expression Rewrite(Expression expression) =>
+    /// <remarks>What is left to the driver, as an embedded list's predicate is, has a double cast to a float in it as a range.</remarks>
+    public static Expression Rewrite(Expression expression) => SingleCasts.All.Visit(OfDocuments(expression));
+
+    private static Expression OfDocuments(Expression expression) =>
         expression is LambdaExpression { Parameters.Count: 1 } predicate && predicate.ReturnType == typeof(bool)
             ? Predicate(predicate)
             : new MongoComputedFilters().Visit(expression);

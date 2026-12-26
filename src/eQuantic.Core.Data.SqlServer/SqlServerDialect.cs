@@ -360,10 +360,10 @@ public class SqlServerDialect : SqlDialect
     ///     Two floats are computed as floats, and one that was cast from a double as the double it is held as: a float past the
     ///     largest fails the statement, and the server has no infinity. <see cref="Infinite" /> stands for it.
     /// </remarks>
-    internal override string InItsDigits(string value, Type type, bool casts) =>
+    internal override string InItsDigits(string value, Type type, bool casts, bool alone) =>
         !casts || (Nullable.GetUnderlyingType(type) ?? type) != typeof(float) ? value
         // The optimizer writes a subquery's value wherever its name is, but for one it aggregates.
-        : value.Length > LongestWrittenAgain ? $"(SELECT {Single("r.n")} FROM (SELECT MAX(q.m) AS n FROM (VALUES ({value})) AS q(m)) AS r)"
+        : value.Length > LongestWrittenAgain && !alone ? $"(SELECT {Single("r.n")} FROM (SELECT MAX(q.m) AS n FROM (VALUES ({value})) AS q(m)) AS r)"
         : Single(value);
 
     /// <summary>The float a double is. The server has the largest one end where its digits do, and C# halfway to the next.</summary>

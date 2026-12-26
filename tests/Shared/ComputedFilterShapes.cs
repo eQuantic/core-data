@@ -268,6 +268,7 @@ public static class ComputedFilterShapes
             x => new[] { 2.9, 2.9000000953674316 }.Contains((float)x.Weight), x => !((float?)x.Volume <= float.PositiveInfinity), x => !((float?)x.Volume >= float.NegativeInfinity),
             x => (float?)x.Volume > float.PositiveInfinity, x => !((float?)x.Volume > float.PositiveInfinity), x => (float)x.Weight >= double.NegativeInfinity,
             x => (float)x.Weight * 3f > 1f, x => (float)x.Weight * 3f == 2.9f * 3f, x => (float)x.Weight * 3f == float.PositiveInfinity, x => (float)x.Weight - x.Draft < 1f,
+            x => new float?[] { 2.9f, null }.Contains((float?)x.Volume) && x.Weight != 0, x => !new float?[] { 2.9f, null }.Contains((float?)x.Volume), x => new double?[] { 2.9000000953674316, null }.Contains((float?)x.Volume),
             x => (float)x.Weight * 2f == 0f, x => ((float)x.Weight * 0.7f + 1f) * 1.3f == (2.9f * 0.7f + 1f) * 1.3f,
         ];
     }

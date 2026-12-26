@@ -73,6 +73,28 @@ public static class PredicateNormalizer
 
     private static bool HasUnknownLabel(Type enumType) => Modeling.EnumLabels.Unknown(enumType) is not null;
 
+    /// <summary>The list and the value of a <c>Contains</c> with no comparer; <c>null</c> for anything else.</summary>
+    internal static (Expression Source, Expression Item)? Membership(Expression node)
+    {
+        if (node is not MethodCallExpression { Method.Name: nameof(Enumerable.Contains) } call)
+        {
+            return null;
+        }
+
+        Expression[] operands = call.Object is { } list ? [list, .. call.Arguments] : [.. call.Arguments];
+        return operands.Length == 2 || operands is [_, _, ConstantExpression { Value: null }] ? (operands[0], operands[1]) : null;
+    }
+
+    /// <summary>A comparison read from its other side.</summary>
+    internal static ExpressionType Turned(ExpressionType comparison) => comparison switch
+    {
+        ExpressionType.LessThan => ExpressionType.GreaterThan,
+        ExpressionType.LessThanOrEqual => ExpressionType.GreaterThanOrEqual,
+        ExpressionType.GreaterThan => ExpressionType.LessThan,
+        ExpressionType.GreaterThanOrEqual => ExpressionType.LessThanOrEqual,
+        _ => comparison,
+    };
+
     /// <summary><c>Enumerable.Contains(values, item, null)</c> as <c>Enumerable.Contains(values, item)</c>, which translators know.</summary>
     private sealed class NoComparer : ExpressionVisitor
     {
@@ -94,7 +116,7 @@ public static class PredicateNormalizer
     private sealed class Predicates(Func<Expression, bool>? keep) : ExpressionVisitor
     {
         protected override Expression VisitLambda<T>(Expression<T> node) =>
-            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(Singles.Instance.Visit(node.EvaluateValues(keep))) : base.VisitLambda(node);
+            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(SingleCasts.OfSets.Visit(Singles.Instance.Visit(node.EvaluateValues(keep)))) : base.VisitLambda(node);
     }
 
     /// <summary>
@@ -123,18 +145,6 @@ public static class PredicateNormalizer
             return Membership(visited) is { } test && Doubles(test.Source) is { } values && Widened(test.Item) is { } single && single.Type == typeof(float)
                 ? Expression.Call(Contains, Expression.Constant(values.Where(value => (float)value == value || double.IsNaN(value)).Select(value => (float)value).ToArray()), single)
                 : visited;
-        }
-
-        /// <summary>The list and the value of a <c>Contains</c> with no comparer; <c>null</c> for anything else.</summary>
-        private static (Expression Source, Expression Item)? Membership(Expression node)
-        {
-            if (node is not MethodCallExpression { Method.Name: nameof(Enumerable.Contains) } call)
-            {
-                return null;
-            }
-
-            Expression[] operands = call.Object is { } list ? [list, .. call.Arguments] : [.. call.Arguments];
-            return operands.Length == 2 || operands is [_, _, ConstantExpression { Value: null }] ? (operands[0], operands[1]) : null;
         }
 
         /// <summary>The values of a list the application gave, or wrote in the filter.</summary>
@@ -179,15 +189,6 @@ public static class PredicateNormalizer
             && Nullable.GetUnderlyingType(number.Type) == bare.Type
                 ? bare
                 : number;
-
-        private static ExpressionType Turned(ExpressionType comparison) => comparison switch
-        {
-            ExpressionType.LessThan => ExpressionType.GreaterThan,
-            ExpressionType.LessThanOrEqual => ExpressionType.GreaterThanOrEqual,
-            ExpressionType.GreaterThan => ExpressionType.LessThan,
-            ExpressionType.GreaterThanOrEqual => ExpressionType.LessThanOrEqual,
-            _ => comparison,
-        };
     }
 
     /// <summary>

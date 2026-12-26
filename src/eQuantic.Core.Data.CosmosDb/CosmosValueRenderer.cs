@@ -185,8 +185,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         }
 
         // Each year of a list is a range of its own, and so is each day.
-        if (among.Values.All(value => value is not null) && !(among.Value is WidenedValue && among.Values.Count > LongestOfRanges)
-            && among.Values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList() is var ranges
+        if (!(among.Value is WidenedValue && among.Values.Count > LongestOfRanges)
+            && among.Values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value?.GetType() ?? typeof(object))))).ToList() is var ranges
             && ranges.TrueForAll(range => range is not null))
         {
             return Test(new LogicalFilter(LogicalOperator.Or, ranges!), definite);

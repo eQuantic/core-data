@@ -19,6 +19,9 @@ internal sealed class ColumnValue(string path, Type type) : QueryValue(type)
 {
     /// <summary>The member path.</summary>
     public string Path { get; } = path;
+
+    /// <summary>Whether the member takes a null, which <see cref="QueryValue.Type" /> does not say.</summary>
+    public bool TakesNull { get; } = !type.IsValueType || Nullable.GetUnderlyingType(type) is not null;
 }
 
 /// <summary>A constant.</summary>

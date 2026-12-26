@@ -9,17 +9,18 @@ namespace eQuantic.Core.Data.Relational.Translation;
 /// <param name="qualifier">What the statement calls the row, or null to leave its columns unqualified.</param>
 /// <param name="relations">The model's relations, for a test inside a value that crosses one.</param>
 /// <param name="context">What a value that reads an enclosing row needs of the query around it.</param>
+/// <param name="alone">Whether the statement takes no subquery in the value (<see cref="SqlDialect.InItsDigits" />).</param>
 internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfiguration configuration, List<object?> parameters,
-    string? qualifier = null, RelationalRelations? relations = null, SqlRenderContext? context = null)
+    string? qualifier = null, RelationalRelations? relations = null, SqlRenderContext? context = null, bool alone = false)
 {
-    /// <summary>Renders a value.</summary>
+    /// <summary>Renders a value to be aggregated.</summary>
     /// <param name="dialect">The dialect.</param>
     /// <param name="configuration">The mapping of the row.</param>
     /// <param name="value">The value.</param>
     /// <param name="parameters">The statement's bound values, appended to.</param>
     /// <param name="qualifier">What the statement calls the row, or null to leave its columns unqualified.</param>
     public static string Render(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryValue value,
-        List<object?> parameters, string? qualifier = null) => new SqlValueRenderer(dialect, configuration, parameters, qualifier).Render(value);
+        List<object?> parameters, string? qualifier = null) => new SqlValueRenderer(dialect, configuration, parameters, qualifier, alone: true).Render(value);
 
     /// <summary>Renders a value.</summary>
     public string Render(QueryValue value)
@@ -39,11 +40,11 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
             case DefaultedValue defaulted:
                 return $"COALESCE({string.Join(", ", InOneCollation([defaulted.Value, defaulted.Other], Render))})";
             case ConditionalValue conditional:
-                var test = SqlFilterRenderer.Render(dialect, configuration, conditional.Test, parameters, relations, qualifier, context);
+                var test = SqlFilterRenderer.Render(dialect, configuration, conditional.Test, parameters, relations, qualifier, context, alone: alone);
                 var sides = InOneCollation([conditional.WhenTrue, conditional.Otherwise], Render);
                 return $"CASE WHEN {test} THEN {sides[0]} ELSE {sides[1]} END";
             case ArithmeticValue arithmetic:
-                return dialect.InItsDigits(Computed(arithmetic), arithmetic.Type, Casts(arithmetic));
+                return dialect.InItsDigits(Computed(arithmetic), arithmetic.Type, Casts(arithmetic), alone);
             case FunctionValue function:
                 return Computed(function);
             default:

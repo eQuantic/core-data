@@ -162,7 +162,8 @@ public abstract class SqlDialect
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type C# gives it.</param>
     /// <param name="casts">Whether a double cast to a float is computed with.</param>
-    internal virtual string InItsDigits(string value, Type type, bool casts) => value;
+    /// <param name="alone">Whether the statement takes no subquery there: in an aggregate, an index's predicate or a check.</param>
+    internal virtual string InItsDigits(string value, Type type, bool casts, bool alone) => value;
 
     /// <summary>
     ///     How long a number is written again where a statement needs it more than once. A longer one, computed of many, is computed

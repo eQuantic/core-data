@@ -95,11 +95,12 @@ internal static class SqlFilterRenderer
     ///     Whether a negated test, and a function compared with <c>!=</c>, says what it answers for a null. <c>false</c>
     ///     renders the form these had before they did, which the predicate of an index created then is written in.
     /// </param>
+    /// <param name="alone">Whether the statement takes no subquery in a value the filter computes (<see cref="SqlDialect.InItsDigits" />).</param>
     public static string Render(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
         List<object?> parameters, RelationalRelations? relations = null, string? qualifier = null,
-        SqlRenderContext? context = null, bool answersNulls = true)
+        SqlRenderContext? context = null, bool answersNulls = true, bool alone = false)
     {
-        var computed = new SqlValueRenderer(dialect, configuration, parameters, qualifier, relations, context);
+        var computed = new SqlValueRenderer(dialect, configuration, parameters, qualifier, relations, context, alone);
         return Visit(filter, NullAnswer.Unknown);
 
         // What a null answers matters under a NOT alone, however deep: anywhere else unknown reads as false already.
@@ -433,7 +434,7 @@ internal static class SqlFilterRenderer
             if (ranges.Count > 0 && ranges.TrueForAll(range => range is not null))
             {
                 var any = "(" + string.Join(" OR ", ranges.Select(range => Visit(range!, nulls))) + ")";
-                return hasNull ? $"({any} OR {computed.Render(among.Value)} IS NULL)" : any;
+                return hasNull ? $"({any} OR {computed.Render(among.Value is WidenedValue cast ? cast.Operand : among.Value)} IS NULL)" : any;
             }
 
             var sql = computed.Render(among.Value);
@@ -656,7 +657,7 @@ internal static class SqlFilterRenderer
         bool answersNulls, Func<object?, string> literal)
     {
         var values = new List<object?>();
-        var fragment = Render(dialect, configuration, filter, values, answersNulls: answersNulls);
+        var fragment = Render(dialect, configuration, filter, values, answersNulls: answersNulls, alone: true);
 
         // One pass over the markers: a literal whose text holds a marker is never read as one.
         return System.Text.RegularExpressions.Regex.Replace(fragment, @"@p(\d+)\b", marker =>

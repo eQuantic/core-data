@@ -129,6 +129,54 @@ public abstract class ComputedFilterContract
             Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found, expected), Is.Null);
             Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
         }
+
+        // An aggregate takes no subquery on every engine.
+        Expression<Func<Shipment, float>> chain = x => (((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f;
+        var seeded = new QueryOptions<Shipment>().Where(x => x.Code != "extreme");
+        Assert.That(await Shipments(scope).SumAsync(chain, seeded), Is.EqualTo(InMemory().Sum(chain.Compile())).Within(0.01f));
+        Assert.That(await ((IAggregateReadRepository<Shipment>)Shipments(scope)).MaxAsync(chain, seeded), Is.EqualTo(InMemory().Max(chain.Compile())));
+    }
+
+    /// <summary>Nor does a check, whose values are written in it.</summary>
+    [Test]
+    public async Task A_rule_over_a_double_cast_to_a_float_is_created_and_held()
+    {
+        double? most = 2.9;
+        using var scope = (await SeededAsync(declare: shipment => shipment
+            .Check("ck_shipments_number", x => (float)x.Weight >= float.NegativeInfinity && (float)x.Weight <= float.PositiveInfinity)
+            .Check("ck_shipments_chain", x => (((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f < 1000f)
+            .Check("ck_shipments_most", x => x.Quantity != 77 || !((float)x.Weight > most))))();
+
+        foreach (var (quantity, weight, rule) in new[] { (1, 5000, "ck_shipments_chain"), (77, 2.9, "ck_shipments_most") })
+        {
+            var refused = ComputedFilterShapes.Rows()[0];
+            (refused.Id, refused.Quantity, refused.Weight) = ("refused", quantity, weight);
+            using var other = scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            await Shipments(other).AddAsync(refused);
+            var refusal = Assert.CatchAsync(() => other.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync(), rule);
+
+            Assert.That(refusal!.ToString(), Does.Contain(rule));
+        }
+    }
+
+    /// <summary>What the queried set answers is cast as a member is.</summary>
+    [Test]
+    public async Task A_double_of_the_queried_set_cast_to_a_float_is_compared_as_CSharp_casts_it()
+    {
+        using var scope = await ReadingAsync();
+        foreach (var customization in new Func<IQueryable<Shipment>, IQueryable<Shipment>>[]
+                 {
+                     rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) == 2.9f),
+                     rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) > 2.9),
+                     rows => rows.Where(row => !((float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) != 2.9f)),
+                 })
+        {
+            var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(customization));
+            Assert.That(found.Count(), Is.EqualTo(InMemory().Count));
+        }
+
+        Assert.That(await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(
+            rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) != 2.9f))), Is.Empty);
     }
 
     /// <summary>What a converter writes orders in its own way: a cast of it is no range of the column, and is refused rather than answered wrong.</summary>

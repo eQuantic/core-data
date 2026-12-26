@@ -33,10 +33,13 @@ internal sealed class MongoValueRenderer(Type document)
 
     private BsonDocument? Ranged(QueryFilter filter) => filter switch
     {
+        // What is no number is unequal to any, and in no range.
+        ValueFilter { Operator: ComparisonOperator.NotEqual } values when SingleRange.Over(values, NotHeldOtherwise, hasInfinities: true) is not null =>
+            Ranged(new ValueFilter(values.Left, ComparisonOperator.Equal, values.Right)) is { } equal ? new BsonDocument("$nor", new BsonArray { equal }) : null,
         ValueFilter values => (SingleRange.Over(values, NotHeldOtherwise, hasInfinities: true) ?? DateRanges.Over(values, keepsOffsets: false, Beside)) is { } range ? Range(range) : null,
         // Each year of a list is a range of its own.
-        ValueInFilter { Values: { Count: > 0 } values } among when values.All(value => value is not null) =>
-            values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList() is var ranges
+        ValueInFilter { Values: { Count: > 0 } values } among =>
+            values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value?.GetType() ?? typeof(object))))).ToList() is var ranges
             && ranges.All(range => range is not null)
                 ? new BsonDocument("$or", new BsonArray(ranges))
                 : null,
@@ -66,6 +69,10 @@ internal sealed class MongoValueRenderer(Type document)
     {
         switch (range)
         {
+            case ConstantFilter known:
+                return new BsonDocument(known.Value ? "$nor" : "$or", new BsonArray { new BsonDocument("_id", new BsonDocument("$in", new BsonArray())) });
+            case ComparisonFilter { Value: null } absent:
+                return new BsonDocument(Field(absent.Member).Name, absent.Operator == ComparisonOperator.Equal ? BsonNull.Value : new BsonDocument("$ne", BsonNull.Value));
             case ComparisonFilter { Value: double } single:
                 var (number, held) = Field(single.Member);
                 return Representation(held) == BsonType.Double ? new BsonDocument(number, new BsonDocument(Operator(single.Operator), Constant(single.Value))) : null;
@@ -108,7 +115,7 @@ internal sealed class MongoValueRenderer(Type document)
         {
             ComparisonFilter { Value: double value } comparison when Cast(comparison.Member) is { } cast =>
                 new ValueFilter(cast, comparison.Operator, new ConstantValue(value, typeof(double))),
-            InFilter among when among.Values.All(value => value is null or double) && Cast(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
+            InFilter among when among.Values.Any(value => value is double) && among.Values.All(value => value is null or double) && Cast(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
             _ => null,
         };
 

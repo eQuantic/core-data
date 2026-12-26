@@ -153,6 +153,8 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
         using var scope = await ReadingAsync();
         foreach (Expression<Func<Shipment, bool>> filter in new Expression<Func<Shipment, bool>>[]
                  {
+                     // CQL takes one bound on each side of a column.
+                     x => (float)x.Weight == 2.9f && x.Weight > 0, x => x.Weight >= 2.5 && (float)x.Weight >= 2.9f && x.Weight < 100, x => (float)x.Weight < 2.9f && x.Weight < 2 && x.Weight >= -2.5 && x.Weight > -2.5,
                      x => (float)x.Weight >= 2.9f, x => (float)x.Weight < 2.9f, x => (float)x.Weight == 2.9f, x => (float)x.Weight > 2.9, x => 2.9 >= (float)x.Weight,
                  })
         {

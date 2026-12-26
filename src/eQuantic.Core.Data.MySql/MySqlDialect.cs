@@ -172,7 +172,7 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>A cast has a name of its own for a whole number (<c>signed</c>).</remarks>
-    internal override string Widened(string value, Type from, Type to) => to == typeof(float) && !ValueInterpreter.Integral(from) ? InItsDigits(value, to, casts: true)
+    internal override string Widened(string value, Type from, Type to) => to == typeof(float) && !ValueInterpreter.Integral(from) ? InItsDigits(value, to, casts: true, alone: false)
         : $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : to == typeof(float) ? "float" : to == typeof(double) ? "double" : "signed")})";
 
     /// <inheritdoc />
@@ -188,7 +188,7 @@ public class MySqlDialect : SqlDialect
     ///     which the server has not: <see cref="Infinite" /> stands for it. That writes the number three times, so one computed of
     ///     many is rounded by its half instead, which leaves any that is past the largest float past it still.
     /// </remarks>
-    internal override string InItsDigits(string value, Type type, bool casts)
+    internal override string InItsDigits(string value, Type type, bool casts, bool alone)
     {
         if (!IsSingle(type))
         {

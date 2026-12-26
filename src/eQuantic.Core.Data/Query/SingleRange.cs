@@ -52,54 +52,66 @@ internal readonly record struct SingleRange(double From, double To, bool HoldsIt
 
     private static QueryFilter? Beside(ColumnValue column, ComparisonOperator op, object? value, bool hasInfinities)
     {
-        switch (value)
+        switch (op)
         {
-            case float single when !float.IsNaN(single):
-                return Over(column, op, single, hasInfinities);
-            case double number when !double.IsNaN(number):
-                // No float is a double between two of them, and each is on one side of it.
-                var nearest = (float)number;
-                return nearest == number ? Over(column, op, nearest, hasInfinities) : op switch
-                {
-                    ComparisonOperator.Equal => new ConstantFilter(false),
-                    ComparisonOperator.NotEqual => new ConstantFilter(true),
-                    ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual =>
-                        Over(column, nearest > number ? ComparisonOperator.GreaterThanOrEqual : ComparisonOperator.GreaterThan, nearest, hasInfinities),
-                    _ => Over(column, nearest < number ? ComparisonOperator.LessThanOrEqual : ComparisonOperator.LessThan, nearest, hasInfinities),
-                };
+            case ComparisonOperator.Equal or ComparisonOperator.NotEqual when value is null:
+                // What is cast is null where the member is.
+                return column.TakesNull ? new ComparisonFilter(column.Path, op, null) : new ConstantFilter(op == ComparisonOperator.NotEqual);
+            case ComparisonOperator.NotEqual:
+                // C# finds a null unequal to any number: what the first bound says of a null is that it holds.
+                return Asked(ComparisonOperator.LessThan) is { } below && Asked(ComparisonOperator.GreaterThan) is { } above
+                    ? new LogicalFilter(LogicalOperator.Or, [new NegatedOrderFilter(below), above])
+                    : null;
             default:
-                return null;
+                return Asked(op);
         }
+
+        QueryFilter? Asked(ComparisonOperator asked) => Of(asked, value, hasInfinities,
+            QueryFilter (ordered, bound) => new ComparisonFilter(column.Path, ordered, bound),
+            (from, to) => new LogicalFilter(LogicalOperator.And, [from, to]));
     }
 
-    private static QueryFilter Over(ColumnValue column, ComparisonOperator op, float value, bool hasInfinities)
+    /// <summary>What a double, cast to a float, is asked of itself; <c>null</c> for what is no number, or <c>!=</c>.</summary>
+    /// <param name="op">The comparison.</param>
+    /// <param name="value">The float it is compared with, or the double C# compares it with as one.</param>
+    /// <param name="hasInfinities">Whether the store has infinities.</param>
+    /// <param name="bound">The double compared with one end of the range.</param>
+    /// <param name="both">Two such comparisons.</param>
+    public static T? Of<T>(ComparisonOperator op, object? value, bool hasInfinities, Func<ComparisonOperator, double, T> bound, Func<T, T, T> both) where T : class
     {
-        var (from, to, holdsItsEnds) = Of(value);
+        if (op == ComparisonOperator.Equal)
+        {
+            return Of(ComparisonOperator.GreaterThanOrEqual, value, hasInfinities, bound, both) is { } least
+                   && Of(ComparisonOperator.LessThanOrEqual, value, hasInfinities, bound, both) is { } greatest
+                ? both(least, greatest)
+                : null;
+        }
+
+        // No float is a double between two of them, and each is on one side of it.
+        var (nearest, number) = value switch
+        {
+            float single => (single, single),
+            double given => ((float)given, given),
+            _ => (float.NaN, double.NaN),
+        };
+        if (float.IsNaN(nearest))
+        {
+            return null;
+        }
+
+        var (from, to, holdsItsEnds) = Of(nearest);
         return op switch
         {
-            ComparisonOperator.Equal when double.IsInfinity(from) => AtMost(),
-            ComparisonOperator.Equal when double.IsInfinity(to) => AtLeast(),
-            ComparisonOperator.Equal => new LogicalFilter(LogicalOperator.And, [AtLeast(), AtMost()]),
-            // C# finds a null unequal to any number: what the first bound says of a null is that it holds.
-            ComparisonOperator.NotEqual when double.IsInfinity(from) => new NegatedOrderFilter(Above()),
-            ComparisonOperator.NotEqual when double.IsInfinity(to) => new NegatedOrderFilter(Below()),
-            ComparisonOperator.NotEqual => new LogicalFilter(LogicalOperator.Or, [new NegatedOrderFilter(Below()), Above()]),
-            ComparisonOperator.GreaterThan => Above(),
-            ComparisonOperator.GreaterThanOrEqual => AtLeast(),
-            ComparisonOperator.LessThan => Below(),
-            _ => AtMost(),
+            ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual => nearest > number || (nearest == number && op == ComparisonOperator.GreaterThanOrEqual)
+                ? Bound(holdsItsEnds ? ComparisonOperator.GreaterThanOrEqual : ComparisonOperator.GreaterThan, from)
+                : Bound(holdsItsEnds ? ComparisonOperator.GreaterThan : ComparisonOperator.GreaterThanOrEqual, to),
+            ComparisonOperator.LessThan or ComparisonOperator.LessThanOrEqual => nearest < number || (nearest == number && op == ComparisonOperator.LessThanOrEqual)
+                ? Bound(holdsItsEnds ? ComparisonOperator.LessThanOrEqual : ComparisonOperator.LessThan, to)
+                : Bound(holdsItsEnds ? ComparisonOperator.LessThan : ComparisonOperator.LessThanOrEqual, from),
+            _ => null,
         };
 
-        ComparisonFilter AtLeast() => Bound(holdsItsEnds ? ComparisonOperator.GreaterThanOrEqual : ComparisonOperator.GreaterThan, from);
-
-        ComparisonFilter AtMost() => Bound(holdsItsEnds ? ComparisonOperator.LessThanOrEqual : ComparisonOperator.LessThan, to);
-
-        ComparisonFilter Above() => Bound(holdsItsEnds ? ComparisonOperator.GreaterThan : ComparisonOperator.GreaterThanOrEqual, to);
-
-        ComparisonFilter Below() => Bound(holdsItsEnds ? ComparisonOperator.LessThan : ComparisonOperator.LessThanOrEqual, from);
-
-        ComparisonFilter Bound(ComparisonOperator ordered, double bound) =>
-            new(column.Path, ordered, hasInfinities ? bound : Math.Clamp(bound, double.MinValue, double.MaxValue));
+        T Bound(ComparisonOperator ordered, double end) => bound(ordered, hasInfinities ? end : Math.Clamp(end, double.MinValue, double.MaxValue));
     }
 
     /// <summary>Past the largest float comes the one it would be with a digit more.</summary>
