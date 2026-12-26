@@ -308,9 +308,12 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Assert.That(rows.Any(computed.InMemory) && !rows.All(computed.InMemory), "a filter that every row meets, or none, proves nothing");
     }
 
-    /// <summary>A member declared with <c>[DateStorage]</c> is a moment, and so is what is compared with it, on whichever side it is written.</summary>
+    /// <summary>
+    ///     A member declared with <c>[DateStorage]</c> is a moment, and so is what is compared with it, on whichever side it is
+    ///     written. Any other member is a clock, and a value beside it is one too, in the same comparison.
+    /// </summary>
     [Test]
-    public async Task A_value_beside_a_date_kept_in_UTC_is_one_moment_wherever_it_is_written([Values] DateTimeKind kind)
+    public async Task A_value_is_what_it_is_beside_the_member_it_is_compared_with([Values] DateTimeKind kind)
     {
         var (partition, rows) = await ReadingAsync();
         var value = DateTime.SpecifyKind(Midnight, kind);
@@ -320,7 +323,9 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         foreach (var (filter, expected) in new (Expression<Func<Voyage, bool>>, Func<Voyage, bool>)[]
                  {
                      (x => x.PaidAt >= value, x => x.PaidAt >= moment),
-                     (x => (x.PaidAt ?? value) > x.LeftAt, x => (x.PaidAt ?? moment) > x.LeftAt), (x => x.LeftAt < (x.PaidAt ?? value), x => (x.PaidAt ?? moment) > x.LeftAt),
+                     (x => (x.PaidAt ?? value) > x.LeftAt, x => (x.PaidAt ?? Midnight) > x.LeftAt), (x => x.LeftAt < (x.PaidAt ?? value), x => (x.PaidAt ?? Midnight) > x.LeftAt),
+                     (x => (x.PaidAt ?? x.LeftAt) >= value, x => x.PaidAt == null ? x.LeftAt >= Midnight : x.PaidAt >= moment),
+                     (x => values.Contains(x.PaidAt ?? x.LeftAt), x => x.PaidAt == null ? x.LeftAt == Midnight : x.PaidAt == moment),
                      (x => values.Contains(x.PaidAt ?? value), x => (x.PaidAt ?? moment) == moment),
                      (x => (x.PaidAt ?? value).AddDays(x.Total - x.Total) >= value, x => (x.PaidAt ?? moment) >= moment),
                      (x => x.PaidAt!.Value.Date == value, x => x.PaidAt?.Date == Midnight), (x => x.PaidAt!.Value.AddDays(1) >= last, x => x.PaidAt >= moment),

@@ -77,6 +77,10 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new EnclosingValue(outer, Member(enclosing[outer.Parameter], outer.Path).Type)), definite, holdsForNull);
             case ComparisonFilter { Value: not SetScalar } comparison:
                 return Compare(comparison, definite, holdsForNull);
+            case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right)) is { } read:
+                return Test(read, definite, holdsForNull);
+            case ValueInFilter own when OwnDates.Read(own, Beside, Alone(own.Value)) is { } read:
+                return Test(read, definite);
             case ValueFilter chosen when ValueChoices.Apart(chosen, IsLabelled, holdsForNull) is { } apart:
                 return Test(apart, definite);
             case ValueInFilter chosen when ValueChoices.Apart(chosen, IsLabelled) is { } apart:
@@ -118,18 +122,18 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     private QueryFilter? Ranged(ValueFilter values) =>
         (Kept(values.Left) ?? Kept(values.Right))?.Term.Form == CosmosStoredForm.UtcDate
             // A member declared with a date storage holds moments; any other is compared by the clock its text starts with.
-            ? DateRanges.Over(values, keepsOffsets: false, (_, date) => Moment(date))
+            ? DateRanges.Over(values, keepsOffsets: false, (_, date) => OwnDates.Moment(date))
             : DateRanges.Over(values, keepsOffsets: true, (_, date) => date);
 
     /// <summary>
-    ///     What a date of the application's is beside the values it is compared with: the moment it is where a member they are
-    ///     computed from is kept in UTC, whichever side that one is on, and its clock beside any other.
+    ///     What a date of the application's is beside a member: the moment it is where the member is kept in UTC, and its clock
+    ///     beside any other, which is compared by the clock its text starts with.
     /// </summary>
-    private Func<DateTime, DateTime> Beside(params QueryValue[] values) =>
-        values.Any(value => OwnDates.Any(value, source => Kept(source)?.Term.Form == CosmosStoredForm.UtcDate)) ? Moment : OwnDates.Clock;
+    private Func<DateTime, DateTime>? Beside(QueryValue source) => source is not (ColumnValue or EnclosingValue) ? null
+        : Kept(source)?.Term.Form == CosmosStoredForm.UtcDate ? OwnDates.Moment : OwnDates.Clock;
 
-    /// <summary>One of no kind is in UTC already, as the member is.</summary>
-    private static DateTime Moment(DateTime date) => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : OwnDates.Clock(date);
+    private Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
+        values.SelectMany(OwnDates.Sources).Any(source => Beside(source) == OwnDates.Moment) ? OwnDates.Moment : OwnDates.Clock;
 
     private string Among(ValueInFilter among, bool definite)
     {
@@ -153,10 +157,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         }
 
         var stored = Kept(among.Value);
-        var beside = Beside(among.Value);
-        var value = Comparable(OwnDates.Read(among.Value, beside), stored, IsMoment(among.Value.Type));
+        var value = Comparable(among.Value, stored, IsMoment(among.Value.Type));
         var values = string.Join(", ", among.Values
-            .Select(each => Constant(each is DateTime { Kind: not DateTimeKind.Utc } date ? beside(date) : each, stored, IsMoment(among.Value.Type)).Sql).Distinct());
+            .Select(each => Constant(each, stored, IsMoment(among.Value.Type)).Sql).Distinct());
         return value.Nullable ? Definite($"({Present(value)} IN ({values}))", definite) : $"({value.Sql} IN ({values}))";
     }
 
@@ -218,8 +221,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     {
         var stored = Kept(values.Left) ?? Kept(values.Right);
         var moments = IsMoment(values.Left.Type) || IsMoment(values.Right.Type);
-        var beside = Beside(values.Left, values.Right);
-        var (left, right) = (Comparable(OwnDates.Read(values.Left, beside), stored, moments), Comparable(OwnDates.Read(values.Right, beside), stored, moments));
+        var (left, right) = (Comparable(values.Left, stored, moments), Comparable(values.Right, stored, moments));
         if (left.Form != right.Form || (EnumOrder.IsOrdered(values.Operator) && left.Form is CosmosStoredForm.Label or CosmosStoredForm.Other))
         {
             throw Unsupported($"'{stored?.Property.Name}' here, which a document does not hold as the value it reads as");
