@@ -27,7 +27,7 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
         _unitOfWork = unitOfWork;
         _container = container;
         _configuration = unitOfWork.Configuration<TEntity>();
-        _queryable = container.GetItemLinqQueryable<TEntity>(allowSynchronousQueryExecution: true);
+        _queryable = CosmosQueries.Open<TEntity>(container, synchronous: true);
     }
 
     // ---------------------------------------------------------------- IQueryable
@@ -97,7 +97,7 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
 
         var scoped = await Ready(filter, cancellationToken).ConfigureAwait(false);
         var where = SqlFilter.Of(_queryable.Where(scoped));
-        var matches = await MaterializeAsync(_queryable.Where(scoped), cancellationToken).ConfigureAwait(false);
+        var matches = await CosmosQueries.ReadAsync(_queryable.Where(scoped), cancellationToken).ConfigureAwait(false);
         var deleted = await ForEachItemAsync(matches, item => DeleteMatchingAsync(item, where, cancellationToken), cancellationToken)
             .ConfigureAwait(false);
         return deleted.Sum();
@@ -191,10 +191,13 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
         // A text test that ignores case is never a patch's condition: the store's condition evaluator answers it with 412
         // (the vNext emulator does), which reads as "no longer matches" and patches nothing, silently. Nor is a filter the
         // SDK translates with a JOIN (a test over an embedded array), which the evaluator refuses. Such a filter patches
-        // each item under the _etag of a read that finds it matching.
+        // each item under the _etag of a read that finds it matching. So does one that computes: a condition takes few of the
+        // functions a query does.
         var where = SqlFilter.Of(_queryable.Where(scoped));
-        var condition = CosmosPredicates.TestsTextIgnoringCase(scoped) || !where.OverRootAlone ? null : "FROM root WHERE " + where.Predicate;
-        var matches = await MaterializeAsync(_queryable.Where(scoped), cancellationToken).ConfigureAwait(false);
+        var condition = CosmosPredicates.TestsTextIgnoringCase(scoped) || !where.OverRootAlone || !CosmosMarker.In(scoped).ComparesOnly
+            ? null
+            : "FROM root WHERE " + where.Predicate;
+        var matches = await CosmosQueries.ReadAsync(_queryable.Where(scoped), cancellationToken).ConfigureAwait(false);
         var patched = await ForEachItemAsync(matches, item => PatchMatchingAsync(item, patch, condition, where, cancellationToken),
             cancellationToken).ConfigureAwait(false);
         return patched.Where(item => item is not null).Select(item => item!).ToList();
@@ -427,14 +430,14 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
         }
 
         var target = Expression.Lambda<Func<TEntity, bool>>(body!, parameter);
-        return _container.GetItemLinqQueryable<TEntity>(requestOptions: new QueryRequestOptions { PartitionKey = partitionKey })
+        return CosmosQueries.Open<TEntity>(_container, new QueryRequestOptions { PartitionKey = partitionKey })
             .Where(conflictFilter is null ? target : CosmosPredicates.Rendered(target.AndAlso(conflictFilter), _unitOfWork));
     }
 
     private async Task<(TEntity Resource, string ETag)?> QueryTargetAsync(IQueryable<TEntity> query, PartitionKey partitionKey,
         CancellationToken cancellationToken)
     {
-        var found = (await MaterializeAsync(query.Take(1), cancellationToken).ConfigureAwait(false)).FirstOrDefault();
+        var found = (await CosmosQueries.ReadAsync(query.Take(1), cancellationToken).ConfigureAwait(false)).FirstOrDefault();
         return found is null
             ? null
             : await ReadAsync(_configuration.GetId(found), partitionKey, cancellationToken).ConfigureAwait(false);
@@ -486,7 +489,7 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
 
         public static SqlFilter Of(IQueryable<TEntity> query)
         {
-            var text = query.ToQueryDefinition().QueryText;
+            var text = CosmosQueries.Definition(query).QueryText;
             if (!text.StartsWith(Select, StringComparison.Ordinal))
             {
                 throw new NotSupportedException($"The SDK translated the filter as '{text}', which a set-based write does not recognise.");
@@ -586,17 +589,5 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
         }
 
         return created.Sum();
-    }
-
-    private static async Task<List<TEntity>> MaterializeAsync(IQueryable<TEntity> query, CancellationToken cancellationToken)
-    {
-        var results = new List<TEntity>();
-        using var iterator = query.ToFeedIterator();
-        while (iterator.HasMoreResults)
-        {
-            results.AddRange(await iterator.ReadNextAsync(cancellationToken).ConfigureAwait(false));
-        }
-
-        return results;
     }
 }

@@ -251,18 +251,12 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
     {
         var configuration = _model.For(typeof(TEntity));
         var container = _database.GetContainer(configuration.ContainerName);
-        var predicate = (Expression<Func<TEntity, bool>>)operation.Predicate;
+        var predicate = CosmosPredicates.Rendered((Expression<Func<TEntity, bool>>)operation.Predicate, _model, CosmosStoredForms.Of(_database.Client));
         var patch = operation.Sets
             .Select(assignment => PatchOperation.Set(FieldPath(assignment.Field), assignment.Value))
             .ToList();
 
-        var items = new List<TEntity>();
-        using var iterator = container.GetItemLinqQueryable<TEntity>().Where(predicate).ToFeedIterator();
-        while (iterator.HasMoreResults)
-        {
-            items.AddRange(await iterator.ReadNextAsync(cancellationToken).ConfigureAwait(false));
-        }
-
+        var items = await CosmosQueries.ReadAsync(CosmosQueries.Open<TEntity>(container).Where(predicate), cancellationToken).ConfigureAwait(false);
         await Task.WhenAll(items.Select(item => container.PatchItemAsync<TEntity>(
                 configuration.GetId(item), configuration.GetPartitionKey(item), patch, cancellationToken: cancellationToken)))
             .ConfigureAwait(false);

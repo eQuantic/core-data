@@ -1,0 +1,212 @@
+using System.Linq.Expressions;
+using System.Reflection;
+using eQuantic.Core.Data.Query;
+using eQuantic.Linq.Expressions;
+using Microsoft.Azure.Cosmos.Linq;
+
+namespace eQuantic.Core.Data.CosmosDb;
+
+/// <summary>
+///     Puts a test of this engine's in place of each one that computes (<c>x.Total * x.Quantity &gt; 100</c>,
+///     <c>x.PlacedAt.Year == 2026</c>), carried through the SDK's translator by a <see cref="CosmosMarker" />. The SDK
+///     translates a part of them, and not as C# means it: a date's year becomes a property no document has, a cast that drops
+///     a fraction does nothing, and two whole numbers divided keep theirs. A test that computes nothing stays the SDK's, and so
+///     does one that calls a function this engine doesn't know and the SDK may; what the SDK would answer wrongly in it is
+///     refused.
+/// </summary>
+internal sealed class CosmosComputedFilters : ExpressionVisitor
+{
+    private readonly CosmosStoredForms? _forms;
+    private readonly List<ParameterExpression> _enclosing = [];
+    private Expression? _source;
+
+    private CosmosComputedFilters(CosmosStoredForms? forms) => _forms = forms;
+
+    /// <summary>Rewrites a predicate over a document, or the predicates of a query.</summary>
+    /// <param name="expression">The predicate or the query, normalized, each relation in it resolved.</param>
+    /// <param name="forms">What a document holds for each member.</param>
+    /// <exception cref="NotSupportedException">A test computes what Cosmos DB has no exact expression for.</exception>
+    public static TExpression Rewrite<TExpression>(TExpression expression, CosmosStoredForms forms) where TExpression : Expression
+    {
+        var filters = new CosmosComputedFilters(forms);
+        return (TExpression)(expression is LambdaExpression { Parameters.Count: 1 } predicate && predicate.ReturnType == typeof(bool)
+            ? filters.Predicate(predicate)
+            : filters.Visit(expression));
+    }
+
+    /// <summary>
+    ///     Refuses what this provider put on a query the application runs itself, where the SDK would translate a predicate of
+    ///     it to something else than C# means.
+    /// </summary>
+    /// <param name="shaped">The query.</param>
+    /// <param name="source">What the application gave, which is its own.</param>
+    /// <exception cref="NotSupportedException">One of them computes what the SDK gets wrong without a word.</exception>
+    public static void Refuse(Expression shaped, Expression source) => new CosmosComputedFilters(null) { _source = source }.Visit(shaped);
+
+    public override Expression? Visit(Expression? node) => ReferenceEquals(node, _source) ? node : base.Visit(node);
+
+    /// <summary>The predicates of a query's own operators, and of an embedded list's (<c>x.Lines.Any(line => …)</c>).</summary>
+    protected override Expression VisitMethodCall(MethodCallExpression node)
+    {
+        if (node.Method.DeclaringType != typeof(Queryable) && node.Method.DeclaringType != typeof(Enumerable))
+        {
+            return base.VisitMethodCall(node);
+        }
+
+        var parameters = node.Method.GetParameters();
+        var arguments = node.Arguments.Select((argument, index) => parameters[index].Name != "predicate" ? Visit(argument) : argument switch
+        {
+            LambdaExpression { Parameters.Count: 1 } predicate => Predicate(predicate),
+            UnaryExpression { NodeType: ExpressionType.Quote, Operand: LambdaExpression { Parameters.Count: 1 } predicate } =>
+                Predicate(predicate) is var rewritten && ReferenceEquals(rewritten, predicate) ? argument : Expression.Quote(rewritten),
+            _ => Visit(argument),
+        }).ToList();
+        return node.Update(Visit(node.Object), arguments);
+    }
+
+    private LambdaExpression Predicate(LambdaExpression predicate)
+    {
+        _enclosing.Add(predicate.Parameters[0]);
+        try
+        {
+            var body = Clause(predicate.Body, negated: false);
+            return ReferenceEquals(body, predicate.Body) ? predicate : Expression.Lambda(predicate.Type, body, predicate.Parameters);
+        }
+        finally
+        {
+            _enclosing.RemoveAt(_enclosing.Count - 1);
+        }
+    }
+
+    private Expression Clause(Expression clause, bool negated)
+    {
+        switch (clause)
+        {
+            case BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } logical when logical.Type == typeof(bool):
+                var (left, right) = (Clause(logical.Left, negated), Clause(logical.Right, negated));
+                return logical.Update(left, logical.Conversion, right);
+            case UnaryExpression { NodeType: ExpressionType.Not, Operand: BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } or UnaryExpression { NodeType: ExpressionType.Not } } not
+                when not.Type == typeof(bool):
+                return not.Update(Clause(not.Operand, negated: true));
+            default:
+                // A negated test goes whole, so that one a range answers is a range still.
+                return Computed(clause, negated) ?? Visit(new Mistaken(_forms is null).Visit(clause));
+        }
+    }
+
+    private Expression? Computed(Expression test, bool definite)
+    {
+        var row = _enclosing[^1];
+        if (_forms is null || !test.ReadsParameter(row))
+        {
+            return null;
+        }
+
+        QueryFilter filter;
+        try
+        {
+            filter = FilterInterpreter.Interpret(test, new ValueScope(row, _enclosing.Take(_enclosing.Count - 1).Select((outer, index) => (outer, index)).ToDictionary(pair => pair.outer, pair => pair.index)));
+        }
+        catch (NotSupportedException)
+        {
+            // Not one of this engine's: the SDK may read it.
+            return null;
+        }
+
+        if (!Computes(filter) || !IsKnown(filter))
+        {
+            return null;
+        }
+
+        var renderer = new CosmosValueRenderer(row, _enclosing.Select((outer, index) => (outer, index)).ToDictionary(pair => pair.index, pair => pair.outer), _forms);
+        var sql = renderer.Test(filter, definite);
+        return CosmosMarker.Create(sql, renderer.Members);
+    }
+
+    private static bool Computes(QueryFilter filter) => filter switch
+    {
+        ValueFilter or ValueInFilter or ValueTextFilter or EmptyTextFilter => true,
+        NegatedOrderFilter negated => Computes(negated.Reversed),
+        LogicalFilter logical => logical.Operands.Any(Computes),
+        _ => false,
+    };
+
+    /// <summary>Whether every function a test calls is one this engine knows, and everything it asks is one a document can be asked.</summary>
+    private static bool IsKnown(QueryFilter filter) => filter switch
+    {
+        ValueFilter values => IsKnown(values.Left) && IsKnown(values.Right),
+        ValueInFilter among => IsKnown(among.Value),
+        ValueTextFilter text => IsKnown(text.Text) && IsKnown(text.Part),
+        EmptyTextFilter empty => IsKnown(empty.Text),
+        NegatedOrderFilter negated => IsKnown(negated.Reversed),
+        LogicalFilter logical => logical.Operands.All(IsKnown),
+        ConstantFilter or ComparisonFilter { Value: not SetScalar } or InFilter or StringFilter or TextFilter => true,
+        _ => false,
+    };
+
+    private static bool IsKnown(QueryValue value) => value switch
+    {
+        FunctionValue function => function.Function != ValueFunction.Named && function.Arguments.All(IsKnown),
+        ArithmeticValue arithmetic => IsKnown(arithmetic.Left) && IsKnown(arithmetic.Right),
+        NegatedValue negated => IsKnown(negated.Operand),
+        WidenedValue widened => IsKnown(widened.Operand),
+        TruncatedValue truncated => IsKnown(truncated.Operand),
+        DefaultedValue defaulted => IsKnown(defaulted.Value) && IsKnown(defaulted.Other),
+        ConditionalValue conditional => IsKnown(conditional.Test) && IsKnown(conditional.WhenTrue) && IsKnown(conditional.Otherwise),
+        _ => true,
+    };
+
+    // ---------------------------------------------------------------- what stays the SDK's
+
+    /// <summary>Refuses, in a clause the SDK translates, what it gets wrong without a word.</summary>
+    /// <param name="outside">Whether the application runs the query itself, where a repository would have rendered it.</param>
+    private sealed class Mistaken(bool outside) : ExpressionVisitor
+    {
+        private static readonly HashSet<Type> Dates = [typeof(DateTime), typeof(DateTimeOffset), typeof(TimeSpan), typeof(DateOnly), typeof(TimeOnly)];
+
+        /// <summary>An embedded list's predicate answers for itself.</summary>
+        protected override Expression VisitLambda<T>(Expression<T> node) => node;
+
+        protected override Expression VisitMember(MemberExpression node) =>
+            node is { Expression: { } date, Member.DeclaringType: { } declaring } && Dates.Contains(declaring) && date.ReadsParameter()
+                ? throw Refused(node, "a document holds the date as a text, which has no such member")
+                : base.VisitMember(node);
+
+        protected override Expression VisitUnary(UnaryExpression node) =>
+            ValueInterpreter.DropsFraction(node) && node.ReadsParameter()
+                ? throw Refused(node, "the cast would keep the fraction C# drops")
+                : base.VisitUnary(node);
+
+        protected override Expression VisitBinary(BinaryExpression node) =>
+            node.NodeType == ExpressionType.Divide && ValueInterpreter.Integral(node.Type) && node.ReadsParameter()
+                ? throw Refused(node, "the division would keep the fraction C# drops")
+                : base.VisitBinary(node);
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (node.ReadsParameter())
+            {
+                if ((node.Method.DeclaringType == typeof(Math) || node.Method.DeclaringType == typeof(decimal)) && node.Method.Name == nameof(Math.Round))
+                {
+                    throw Refused(node, "Cosmos DB rounds a half away from zero, and C# to the even neighbour");
+                }
+
+                if (node.Method.DeclaringType == typeof(string) && node.Method.Name == "get_Chars")
+                {
+                    throw Refused(node, "a letter would be compared as its number; compare Substring(index, 1) with a text");
+                }
+
+                if (node is { Object: MethodCallExpression or BinaryExpression, Method.Name: nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains) }
+                    && node.Method.DeclaringType == typeof(string) && CosmosNulls.IsNull(node.Arguments[0]))
+                {
+                    throw Refused(node, "C# throws over a null text, and Cosmos DB would find neither the document nor its opposite");
+                }
+            }
+
+            return base.VisitMethodCall(node);
+        }
+
+        private NotSupportedException Refused(Expression part, string reason) =>
+            new($"'{part}' has no exact translation to Cosmos DB in this filter: {reason}." + (outside ? " Read through the repository, which writes it out." : string.Empty));
+    }
+}

@@ -146,7 +146,7 @@ internal static class CosmosInclude
             query = query.Where(CosmosPredicates.Rendered(filter, unitOfWork));
         }
 
-        var elements = await ReadAllAsync(query, cancellationToken).ConfigureAwait(false);
+        var elements = await CosmosQueries.ReadAsync(query, cancellationToken).ConfigureAwait(false);
         var byParent = elements.GroupBy(element => KeyText(foreignKey.GetValue(element)))
             .ToDictionary(group => group.Key, group => (IEnumerable<TElement>)group);
 
@@ -179,7 +179,7 @@ internal static class CosmosInclude
             return [];
         }
 
-        var targets = await ReadAllAsync(await RelatedAsync(unitOfWork, In<TTarget>(targetKey, ids), ignoreFilters, cancellationToken)
+        var targets = await CosmosQueries.ReadAsync(await RelatedAsync(unitOfWork, In<TTarget>(targetKey, ids), ignoreFilters, cancellationToken)
             .ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
         // A document's id is unique within its partition only: two documents of one id leave the reference ambiguous, and
         // attaching either could attach another partition's (another tenant's) document. That is refused, not guessed.
@@ -213,7 +213,7 @@ internal static class CosmosInclude
     private static async Task<IQueryable<TRelated>> RelatedAsync<TRelated>(CosmosUnitOfWork unitOfWork, Expression<Func<TRelated, bool>> keys,
         bool ignoreFilters, CancellationToken cancellationToken) where TRelated : class
     {
-        var query = unitOfWork.GetContainer<TRelated>().GetItemLinqQueryable<TRelated>().Where(keys);
+        var query = CosmosQueries.Open<TRelated>(unitOfWork.GetContainer<TRelated>()).Where(keys);
         return ignoreFilters || unitOfWork.GlobalFilter<TRelated>() is not { } global
             ? query
             : query.Where(await CosmosPredicates.ReadyAsync(global, unitOfWork, cancellationToken).ConfigureAwait(false));
@@ -233,7 +233,7 @@ internal static class CosmosInclude
         }
 
         var container = unitOfWork.GetContainer<TElement>();
-        var query = container.GetItemLinqQueryable<TElement>().Where(In<TElement>(foreignKey, keys));
+        var query = CosmosQueries.Open<TElement>(container).Where(In<TElement>(foreignKey, keys));
         if (!ignoreFilters && unitOfWork.GlobalFilter<TElement>() is { } global)
         {
             // Those a read of the related documents would return.
@@ -248,8 +248,7 @@ internal static class CosmosInclude
         }
 
         var parameter = Expression.Parameter(typeof(TElement), "element");
-        var definition = query.Select(Expression.Lambda<Func<TElement, TKey>>(Expression.Property(parameter, foreignKey), parameter))
-            .ToQueryDefinition();
+        var definition = CosmosQueries.Definition(query.Select(Expression.Lambda<Func<TElement, TKey>>(Expression.Property(parameter, foreignKey), parameter)));
 
         // The SDK renders "SELECT VALUE <fk> FROM root WHERE <filter>": the grouped count keeps both parts.
         const string select = "SELECT VALUE ";
@@ -303,18 +302,6 @@ internal static class CosmosInclude
         var contains = Expression.Call(typeof(Enumerable), nameof(Enumerable.Contains), [type],
             Expression.Constant(list), Expression.Property(parameter, member));
         return Expression.Lambda<Func<T, bool>>(contains, parameter);
-    }
-
-    private static async Task<List<T>> ReadAllAsync<T>(IQueryable<T> query, CancellationToken cancellationToken)
-    {
-        var results = new List<T>();
-        using var iterator = query.ToFeedIterator();
-        while (iterator.HasMoreResults)
-        {
-            results.AddRange(await iterator.ReadNextAsync(cancellationToken).ConfigureAwait(false));
-        }
-
-        return results;
     }
 
     private static object Shaped<TElement>(List<TElement> kept, Type navigationType) =>

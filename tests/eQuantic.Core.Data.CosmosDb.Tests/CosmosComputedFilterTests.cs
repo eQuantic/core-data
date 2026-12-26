@@ -8,6 +8,7 @@ using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Core.Data.Repository.Read;
 using Microsoft.Azure.Cosmos;
+using Microsoft.Azure.Cosmos.Linq;
 
 namespace eQuantic.Core.Data.CosmosDb.Tests;
 
@@ -76,8 +77,10 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
     public static IEnumerable<ComputedCase> Shapes() =>
     [
         .. ComputedFilterShapes.Numbers(), .. ComputedFilterShapes.Mathematics(), .. ComputedFilterShapes.Texts(), .. ComputedFilterShapes.Dated(),
-        .. ComputedFilterShapes.AcrossAReference().Where(shape => shape.Text == "a reference's member computed"),
+        .. ComputedFilterShapes.AcrossAReference().Where(AgainstValues),
     ];
+
+    private static bool AgainstValues(ComputedCase shape) => shape.Text == "a reference's member computed" || shape.Text.StartsWith("guarded", StringComparison.Ordinal);
 
     private static Expression<Func<Shipment, bool>> Within(string partition, Expression<Func<Shipment, bool>> filter)
     {
@@ -125,11 +128,81 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
     public async Task A_related_document_beside_the_entity_s_own_members_is_refused()
     {
         await ReadingAsync(absent: false);
-        foreach (var computed in ComputedFilterShapes.AcrossAReference().Where(shape => shape.Text != "a reference's member computed"))
+        foreach (var computed in ComputedFilterShapes.AcrossAReference().Where(shape => !AgainstValues(shape)))
         {
             var refusal = Assert.CatchAsync<NotSupportedException>(() => Shipments.GetFilteredAsync(computed.Filter), computed.Text);
             Assert.That(refusal!.Message, Does.Contain("entity's own members").Or.Contain("another set"), computed.Text);
         }
+    }
+
+    /// <summary>What has no exact form here, each beside a word its refusal says.</summary>
+    private static IEnumerable<(Expression<Func<Shipment, bool>> Filter, string Reason)> Inexact() =>
+    [
+        (x => x.PlacedAt.Millisecond == 0, "Millisecond"),
+        (x => !(x.PlacedAt.Millisecond == 0), "Millisecond"),
+        (x => (x.ShippedAt!.Value - x.PlacedAt).TotalDays > 1, "TotalDays"),
+        (x => x.Name!.IndexOf("o") + (int)x.Total > 3, "the fraction C# drops"),
+        (x => x.Quantity / (x.Name!.IndexOf("o") + 2) > 1, "the fraction C# drops"),
+        (x => Math.Round(x.Total * x.Name!.IndexOf("o")) == 2, "away from zero"),
+        (x => x.Name![0] == 'o', "Substring"),
+        (x => x.Name!.Trim().StartsWith(null!), "a null text"),
+        (x => x.Quantity > 100 || !x.Name!.Trim().Contains(null!), "a null text"),
+    ];
+
+    /// <summary>The SDK takes each of these, and answers it wrongly without a word.</summary>
+    [Test]
+    public async Task What_the_SDK_would_answer_wrongly_is_refused_by_every_read_and_before_any_write()
+    {
+        var partition = await ReadingAsync(absent: false);
+        foreach (var (filter, reason) in Inexact())
+        {
+            foreach (var run in new Func<Task>[]
+                     {
+                         () => Shipments.GetFilteredAsync(filter), () => Shipments.CountAsync(new QueryOptions<Shipment>().Where(filter)),
+                         () => Shipments.UpdateManyAsync(Within(partition, filter), x => new Shipment { Marked = true }), () => Shipments.DeleteManyAsync(Within(partition, filter)),
+                     })
+            {
+                Assert.That(Assert.CatchAsync<NotSupportedException>(() => run(), filter.ToString())!.Message, Does.Contain(reason), filter.ToString());
+            }
+        }
+
+        var rows = (await Shipments.GetFilteredAsync(x => x.Category == partition)).ToList();
+        Assert.That(rows, Has.Count.EqualTo(ComputedFilterShapes.Rows().Count));
+        Assert.That(rows.Any(row => row.Marked), Is.False);
+    }
+
+    [Test]
+    public async Task What_the_SDK_alone_knows_is_left_to_it()
+    {
+        var partition = await ReadingAsync(absent: false);
+        var rows = ComputedFilterShapes.Related();
+
+        var found = await Shipments.GetFilteredAsync(x => x.Category == partition && x.Name!.IndexOf("o") == 1 && x.Total * 2 > 3);
+        Assert.That(ComputedFilterShapes.Difference("IndexOf beside a clause that computes", found.Select(row => row.Id),
+            rows.Where(row => row.Name?.IndexOf('o') == 1 && row.Total * 2 > 3)), Is.Null);
+        Assert.That(found, Is.Not.Empty);
+
+        var matched = await Shipments.GetFilteredAsync(x => x.Category == partition && x.Name.RegexMatch("^o\\d$"));
+        Assert.That(ComputedFilterShapes.Difference("RegexMatch", matched.Select(row => row.Id), rows.Where(row => row.Name == "o1")), Is.Null);
+    }
+
+    /// <summary>The application's own query is the SDK's to run, so what this provider would have written out is refused there.</summary>
+    [Test]
+    public void A_filter_put_on_the_application_s_own_query_is_refused_where_the_SDK_would_answer_it_wrongly()
+    {
+        var own = Database.GetContainer(CosmosTestServer.ShipmentsContainer).GetItemLinqQueryable<Shipment>();
+
+        foreach (var filter in new Expression<Func<Shipment, bool>>[] { x => x.PlacedAt.Year == 2026, x => (int)x.Total == 10, x => x.Quantity / 2 == 1, x => Math.Round(x.Total) == 2 })
+        {
+            Assert.That(() => own.ApplyQueryOptions(new QueryOptions<Shipment>().Where(filter)),
+                Throws.TypeOf<NotSupportedException>().With.Message.Contain("Read through the repository"), filter.ToString());
+        }
+
+        Assert.That(() => own.ApplyQueryOptions(new QueryOptions<Shipment>().Where(x => x.Total * 2 > 3 && x.Name!.ToLower() == "o1")), Throws.Nothing);
+        Assert.That(() => own.Where(x => x.PlacedAt.Year == 2026).ApplyQueryOptions(new QueryOptions<Shipment>().Where(x => x.Quantity > 1)), Throws.Nothing,
+            "what the application wrote itself is its own");
+        Assert.That(ComputedFilterShapes.Rows().AsQueryable().ApplyQueryOptions(new QueryOptions<Shipment>().Where(x => x.PlacedAt.Year == 2026)).Count(),
+            Is.GreaterThan(0), "a query in memory computes as C# does");
     }
 
     /// <summary>One shape of each kind: a write by a filter renders it as a read does, and an update's as each patch's condition too.</summary>

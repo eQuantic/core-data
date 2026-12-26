@@ -1,0 +1,301 @@
+using System.Globalization;
+using System.Linq.Expressions;
+using eQuantic.Core.Data.Modeling;
+using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Read;
+
+namespace eQuantic.Core.Data.CosmosDb.Tests;
+
+/// <summary>A voyage whose members a document holds in each of the forms the provider's serializer writes.</summary>
+public sealed class Voyage : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    public string Category { get; set; } = "";
+
+    /// <summary>At the kind it was written with.</summary>
+    public DateTime LeftAt { get; set; }
+
+    public DateTime? ArrivedAt { get; set; }
+
+    /// <summary>At the offset it was written with.</summary>
+    public DateTimeOffset CalledAt { get; set; }
+
+    public DateTimeOffset? AnsweredAt { get; set; }
+
+    /// <summary>Always in UTC.</summary>
+    [DateStorage]
+    public DateTimeOffset BookedAt { get; set; }
+
+    [DateStorage]
+    public DateTime? PaidAt { get; set; }
+
+    /// <summary>As its label.</summary>
+    public Channel Via { get; set; }
+
+    public Channel? Before { get; set; }
+
+    /// <summary>As a converter writes it.</summary>
+    public GadgetGrade Grade { get; set; }
+
+    public GadgetGrade? Wanted { get; set; }
+
+    public Guid Token { get; set; }
+
+    public Guid? Other { get; set; }
+
+    public DateOnly Day { get; set; }
+
+    public DateOnly? Until { get; set; }
+
+    /// <summary>As a text that does not sort as it does.</summary>
+    public TimeSpan Took { get; set; }
+
+    public TimeSpan? Planned { get; set; }
+
+    public int Total { get; set; }
+
+    public decimal? Fee { get; set; }
+
+    /// <summary>In the voyage's own document.</summary>
+    public List<Stop> Stops { get; set; } = [];
+
+    public Stop? Last { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
+}
+
+/// <summary>A stop, a part of its voyage's document.</summary>
+public sealed class Stop
+{
+    public string? Port { get; set; }
+
+    public decimal Price { get; set; }
+
+    public int Quantity { get; set; }
+
+    public DateTime At { get; set; }
+}
+
+/// <summary>A filter that computes with what a document does not hold as C# does: dates at each edge, offsets, labels, a converter's values, embedded lists.</summary>
+[TestFixture]
+public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
+{
+    private static readonly DateTime[] Moments =
+    [
+        new(1, 1, 1, 0, 0, 0, DateTimeKind.Utc), new(1500, 2, 28, 23, 0, 0, DateTimeKind.Utc), new(1600, 12, 31, 23, 59, 59, DateTimeKind.Utc),
+        new(1970, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), new(2026, 3, 8, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 3, 8, 0, 0, 0, DateTimeKind.Utc).AddTicks(1),
+        new DateTime(2026, 3, 8, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(500), new DateTime(2026, 3, 8, 0, 0, 0, DateTimeKind.Unspecified).AddMilliseconds(50),
+        new DateTime(2026, 3, 7, 23, 59, 59, DateTimeKind.Utc).AddTicks(9_999_999), new(2026, 3, 8, 0, 0, 0, DateTimeKind.Unspecified),
+        new DateTime(2026, 3, 8, 12, 30, 15, DateTimeKind.Local).AddMilliseconds(120), new(2026, 3, 8, 0, 0, 0, DateTimeKind.Local), new(4000, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+        new(9998, 12, 31, 23, 59, 59, DateTimeKind.Utc),
+    ];
+
+    private static readonly double[] Offsets = [0, 1, -5.5, 14, -12];
+
+    private static readonly DateTime Midnight = new(2026, 3, 8, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset Called = new(2026, 3, 8, 1, 0, 0, TimeSpan.FromHours(1));
+    private static readonly Guid Known = new("8c3fbd6e-6c55-4f3a-8f0e-0d8c2a7a9b11");
+
+    private static string? _read;
+
+    private IAsyncRepository<Voyage, string> Voyages => Resolve<IAsyncRepository<Voyage, string>>();
+
+    private static List<Voyage> Rows(string partition) => Enumerable.Range(0, Moments.Length * 6).Select(index => new Voyage
+    {
+        Id = $"v{index:D3}",
+        Category = partition,
+        LeftAt = Moments[index % Moments.Length],
+        ArrivedAt = index % 3 == 0 ? null : Moments[index * 5 % Moments.Length],
+        CalledAt = new DateTimeOffset(Midnight).AddMinutes(index % 7 * 30 - 60).AddMilliseconds(index % 4 * 250).ToOffset(TimeSpan.FromHours(Offsets[index % Offsets.Length])),
+        AnsweredAt = index % 4 == 0 ? null : new DateTimeOffset(Midnight).AddMinutes(index % 5 * 30 - 60).ToOffset(TimeSpan.FromHours(Offsets[(index + 2) % Offsets.Length])),
+        BookedAt = new DateTimeOffset(index % 7 == 0 ? new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) : Midnight).AddMinutes(index % 5 * 30 - 60).AddMilliseconds(index % 3 * 500).ToOffset(TimeSpan.FromHours(Offsets[(index + 1) % Offsets.Length])),
+        PaidAt = index % 5 == 0 ? null : Midnight.AddDays(index % 4 - 1).AddMilliseconds(index % 3 * 500),
+        Via = (Channel)(index % 2),
+        Before = (index % 3) switch { 0 => null, 1 => Channel.Email, _ => Channel.Sms },
+        Grade = Enum.GetValues<GadgetGrade>()[index % Enum.GetValues<GadgetGrade>().Length],
+        Wanted = index % 4 == 0 ? null : Enum.GetValues<GadgetGrade>()[index / 2 % Enum.GetValues<GadgetGrade>().Length],
+        Token = index % 2 == 0 ? Known : new Guid(index, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
+        Other = (index % 3) switch { 0 => null, 1 => Known, _ => new Guid(index, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10) },
+        Day = DateOnly.FromDateTime(Midnight.AddDays(index % 5 - 2)),
+        Until = index % 4 == 0 ? null : DateOnly.FromDateTime(Midnight.AddDays(index % 3 - 1)),
+        Took = TimeSpan.FromHours(index % 5),
+        Planned = index % 4 == 0 ? null : TimeSpan.FromHours(index % 3),
+        Total = index % 9 * 5,
+        Fee = (index % 4) switch { 0 => null, 1 => 0.1m, 2 => 0.2m, _ => 19.99m },
+        Stops = Enumerable.Range(0, index % 4).Select(stop => new Stop
+        {
+            Port = (index + stop) % 3 == 0 ? null : (index + stop) % 3 == 1 ? "porto " : "\u00c9vora",
+            Price = 2.5m * (stop + 1),
+            Quantity = (index + stop) % 6 - 1,
+            At = Moments[(index + stop) % Moments.Length],
+        }).ToList(),
+        Last = index % 5 == 0 ? null : new Stop { Port = index % 2 == 0 ? null : " faro", Price = index % 3, Quantity = index % 4, At = Moments[(index + 3) % Moments.Length] },
+    }).ToList();
+
+    /// <summary>A filter, and what it answers in memory where C# would throw on a null.</summary>
+    public sealed record FormCase(string Text, Expression<Func<Voyage, bool>> Filter, Func<Voyage, bool> InMemory)
+    {
+        public override string ToString() => Text;
+    }
+
+    private static FormCase Case(string text, Expression<Func<Voyage, bool>> filter, Func<Voyage, bool>? inMemory = null) => new(text, filter, inMemory ?? filter.Compile());
+
+    public static IEnumerable<FormCase> Dates() =>
+    [
+        Case("the first year there is", x => x.LeftAt.Year == 1),
+        Case("a year before 1601", x => x.LeftAt.Year < 1601),
+        Case("a late year", x => x.LeftAt.Year >= 4000),
+        Case("a day, its fractions and each kind", x => x.LeftAt.Date == new DateTime(2026, 3, 8)),
+        Case("a day of a member that may be null", x => x.ArrivedAt!.Value.Date != new DateTime(2026, 3, 8), x => x.ArrivedAt?.Date != new DateTime(2026, 3, 8)),
+        Case("after a day that starts between two fractions", x => x.LeftAt.AddTicks(0) > Midnight),
+        Case("from a fraction", x => x.LeftAt.Year > 1 && x.LeftAt.AddMilliseconds(-50) >= Midnight),
+        Case("until a fraction", x => x.LeftAt.Year > 1 && x.LeftAt.AddMilliseconds(-50) <= Midnight),
+        Case("before a fraction", x => x.LeftAt.Year > 1 && x.LeftAt.AddTicks(-1) < Midnight),
+        Case("moved to a fraction exactly", x => x.LeftAt.Year > 1 && x.LeftAt.AddTicks(-1) == Midnight),
+        Case("moved from before 1601", x => x.LeftAt.Year < 1700 && x.LeftAt.AddDays(x.Total).Month == 3, x => x.LeftAt.Year < 1700 && x.LeftAt.AddDays(x.Total).Month == 3),
+        Case("moved by months from before 1601", x => x.LeftAt.Year == 1500 && x.LeftAt.AddMonths(x.Total) > new DateTime(1501, 1, 1)),
+        Case("moved back over 4000", x => x.LeftAt.Year == 4000 && x.LeftAt.AddDays(-x.Total) < new DateTime(4000, 1, 1)),
+        Case("moved by a part of a second", x => x.LeftAt.AddSeconds(x.Total / 10.0) >= new DateTime(2026, 3, 8, 0, 0, 2).AddMilliseconds(500)),
+        Case("two dates of any kind equal", x => x.LeftAt == x.ArrivedAt),
+        Case("two dates of any kind unequal", x => x.LeftAt != x.ArrivedAt),
+        Case("two dates by their fractions", x => x.LeftAt < x.ArrivedAt),
+        Case("a second and a minute beside a fraction", x => x.LeftAt.Second == 59 || x.LeftAt.Minute == 30),
+        Case("the day of the week before 1601", x => x.LeftAt.DayOfWeek == DayOfWeek.Sunday),
+        Case("the day of the year", x => x.LeftAt.DayOfYear > 60),
+        Case("a default beside a fraction", x => (x.ArrivedAt ?? x.LeftAt) > Midnight),
+        Case("a choice of two dates", x => (x.Total > 10 ? x.LeftAt : x.ArrivedAt) <= Midnight, x => (x.Total > 10 ? x.LeftAt : x.ArrivedAt) <= Midnight),
+    ];
+
+    public static IEnumerable<FormCase> OffsetDates() =>
+    [
+        Case("two moments in their own offsets", x => x.AnsweredAt < x.CalledAt),
+        Case("two moments equal in other offsets", x => x.AnsweredAt == x.BookedAt),
+        Case("two moments unequal", x => x.AnsweredAt != x.BookedAt),
+        Case("a moment moved", x => x.CalledAt.AddMinutes(30) > Called),
+        Case("a moment moved by a member", x => x.CalledAt.AddMinutes(x.Total) >= Called),
+        Case("a moment moved against another", x => x.CalledAt.AddMinutes(x.Total) >= x.AnsweredAt),
+        Case("an hour as its own clock has it", x => x.CalledAt.Hour == 1),
+        Case("a day as its own clock has it", x => x.CalledAt.Day == 7),
+        Case("a year as its own clock has it", x => x.AnsweredAt!.Value.Year == 2026, x => x.AnsweredAt?.Year == 2026),
+        Case("a default of a moment", x => (x.AnsweredAt ?? x.CalledAt) > Called),
+        Case("a year kept in UTC", x => x.BookedAt.Year == 2026),
+        Case("a day kept in UTC", x => x.PaidAt!.Value.Date == Midnight, x => x.PaidAt?.Date == Midnight),
+        Case("a moment kept in UTC, moved", x => x.BookedAt.AddMinutes(30) > Called),
+        Case("a moment kept in UTC, moved by a member", x => x.BookedAt.AddMinutes(x.Total) > Called),
+        Case("a date kept in UTC, moved over a null", x => x.PaidAt!.Value.AddDays(x.Total) != Midnight, x => x.PaidAt?.AddDays(x.Total) != Midnight),
+        Case("a date kept in UTC beside one kept at its kind", x => x.PaidAt > x.LeftAt),
+    ];
+
+    public static IEnumerable<FormCase> Kept() =>
+    [
+        Case("a label's default", x => (x.Before ?? x.Via) == Channel.Sms),
+        Case("two labels", x => x.Before == x.Via),
+        Case("two labels unequal", x => x.Before != x.Via),
+        Case("a label chosen", x => (x.Total > 10 ? x.Via : Channel.Email) == Channel.Sms),
+        Case("a label's default, in its order", x => (x.Before ?? Channel.Email) >= Channel.Sms),
+        Case("a label's default, in a list", x => new[] { Channel.Sms }.Contains(x.Before ?? x.Via)),
+        Case("two of a converter's values", x => x.Wanted == x.Grade),
+        Case("two of a converter's values unequal", x => x.Wanted != x.Grade),
+        Case("a converter's value by default", x => (x.Wanted ?? x.Grade) == GadgetGrade.Premium),
+        Case("a converter's value by default, in its order", x => (x.Wanted ?? x.Grade) > GadgetGrade.Basic),
+        Case("two spans of time", x => x.Took == x.Planned),
+        Case("two spans of time unequal", x => x.Took != x.Planned),
+        Case("two identifiers", x => x.Other == x.Token),
+        Case("an identifier by default", x => (x.Other ?? x.Token) == Known),
+        Case("an identifier by default, in a list", x => new[] { Known }.Contains(x.Other ?? x.Token)),
+        Case("two days", x => x.Until > x.Day),
+        Case("two days equal or later", x => x.Until >= x.Day),
+        Case("a day by default", x => (x.Until ?? x.Day) == new DateOnly(2026, 3, 8)),
+        Case("a sum a double does not hold", x => x.Fee + 0.2m == 0.3m),
+        Case("a product a double does not hold", x => x.Fee * 3 == 59.97m),
+        Case("a sum a double does not hold, unequal", x => x.Fee + 0.2m != 0.3m),
+    ];
+
+    public static IEnumerable<FormCase> Embedded() =>
+    [
+        Case("any embedded one computed", x => x.Stops.Any(stop => stop.Price * stop.Quantity > 10)),
+        Case("no embedded one computed", x => !x.Stops.Any(stop => stop.Price * stop.Quantity > 10)),
+        Case("any embedded one beside the document's own", x => x.Stops.Any(stop => stop.Price * stop.Quantity > x.Total)),
+        Case("no embedded one beside the document's own", x => !x.Stops.Any(stop => stop.Price * stop.Quantity > x.Total)),
+        Case("any embedded one's year", x => x.Stops.Any(stop => stop.At.Year == 2026 && stop.Port!.Trim() == "porto"), x => x.Stops.Any(stop => stop.At.Year == 2026 && stop.Port?.Trim() == "porto")),
+        Case("any embedded one's year beside the document's", x => x.Stops.Any(stop => stop.At.Year == x.LeftAt.Year)),
+        Case("an embedded value computed", x => x.Last!.Price * 2 > x.Last.Quantity, x => x.Last is { } last && last.Price * 2 > last.Quantity),
+        Case("an embedded text computed", x => x.Last!.Port!.Trim() == "faro", x => x.Last?.Port?.Trim() == "faro"),
+        Case("an embedded date's year", x => x.Last!.At.Year == 2026, x => x.Last?.At.Year == 2026),
+        Case("an embedded clause beside one of the document's", x => x.Stops.Any(stop => stop.Quantity > 2) && x.Total * 2 > 20),
+    ];
+
+    /// <summary>The rows, and what they read back as: a date kept in UTC has no offset of its own.</summary>
+    private async Task<(string Partition, List<Voyage> Rows)> ReadingAsync()
+    {
+        if (_read is null)
+        {
+            foreach (var row in Rows(Partition))
+            {
+                await Voyages.AddAsync(row);
+            }
+
+            await Uow.CommitAsync();
+            _read = Partition;
+        }
+
+        var rows = Rows(_read);
+        rows.ForEach(row => row.BookedAt = row.BookedAt.ToUniversalTime());
+        return (_read, rows);
+    }
+
+    private static string Text(Voyage row) => string.Create(CultureInfo.InvariantCulture,
+        $"[{row.Id} left={row.LeftAt:O} arrived={row.ArrivedAt:O} called={row.CalledAt:O} answered={row.AnsweredAt:O} booked={row.BookedAt:O} paid={row.PaidAt:O} total={row.Total}]");
+
+    [TestCaseSource(nameof(Dates)), TestCaseSource(nameof(OffsetDates)), TestCaseSource(nameof(Kept)), TestCaseSource(nameof(Embedded))]
+    public async Task A_filter_computes_with_what_the_document_holds(FormCase computed)
+    {
+        var (partition, rows) = await ReadingAsync();
+        var negated = Expression.Lambda<Func<Voyage, bool>>(Expression.Not(computed.Filter.Body), computed.Filter.Parameters);
+        foreach (var (filter, expected) in new[] { (computed.Filter, rows.Where(computed.InMemory).ToList()), (negated, rows.Where(row => !computed.InMemory(row)).ToList()) })
+        {
+            var found = (await Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition))).Select(row => row.Id).ToHashSet();
+            var wrong = rows.Where(row => found.Contains(row.Id) != expected.Contains(row)).ToList();
+            Assert.That(wrong, Is.Empty, $"{filter}: {wrong.Count} rows wrong, such as\n{string.Join("\n", wrong.Take(3).Select(row => (found.Contains(row.Id) ? "too many " : "left out ") + Text(row)))}");
+        }
+
+        Assert.That(rows.Any(computed.InMemory) && !rows.All(computed.InMemory), "a filter that every row meets, or none, proves nothing");
+    }
+
+    /// <summary>A span of time is a text that does not sort as it does (<c>"1.00:00:00"</c> is before <c>"23:00:00"</c>), and neither does an identifier.</summary>
+    [Test]
+    public async Task What_a_document_does_not_hold_as_it_reads_is_neither_ordered_nor_computed_with()
+    {
+        var (partition, _) = await ReadingAsync();
+        foreach (var (filter, member) in new (Expression<Func<Voyage, bool>>, string)[]
+                 {
+                     (x => x.Took > x.Planned, nameof(Voyage.Took)), (x => !(x.Took <= x.Planned), nameof(Voyage.Took)),
+                     (x => (x.Planned ?? x.Took) > TimeSpan.FromHours(1), nameof(Voyage.Planned)), (x => x.Token >= x.Other, nameof(Voyage.Token)),
+                 })
+        {
+            var options = new QueryOptions<Voyage>().Where(x => x.Category == partition);
+            var refusal = Assert.CatchAsync<NotSupportedException>(() => Voyages.GetFilteredAsync(filter, options), filter.ToString());
+            Assert.That(refusal!.Message, Does.Contain($"'{member}'").And.Contain("Cosmos DB has no exact expression"), filter.ToString());
+        }
+    }
+
+    [Test]
+    public async Task A_window_over_labels_in_their_order_skips_the_rows_a_computed_filter_finds()
+    {
+        var (partition, rows) = await ReadingAsync();
+        var expected = rows.Where(row => row.Total * 2 > 10 && row.LeftAt.Year == 2026).OrderByDescending(row => row.Via).ThenBy(row => row.Id).Select(row => row.Id).ToList();
+        var first = expected.Count(id => rows.Single(row => row.Id == id).Via == Channel.Sms);
+        Assert.That(first, Is.GreaterThan(2));
+
+        // Each label is a query of its own, and one the window passes whole is counted.
+        var found = await Voyages.GetAllAsync(new QueryOptions<Voyage>().Where(x => x.Category == partition && x.Total * 2 > 10 && x.LeftAt.Year == 2026)
+            .OrderByDescending(x => x.Via).ThenBy(x => x.Id).Skip(first + 2).Take(5));
+
+        Assert.That(found.Select(row => row.Id).ToList(), Is.EqualTo(expected.Skip(first + 2).Take(5)).And.Count.EqualTo(5));
+    }
+}

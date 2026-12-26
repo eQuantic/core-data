@@ -105,34 +105,34 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         AllAsync(predicate, options).GetAwaiter().GetResult();
 
     /// <inheritdoc />
-    public int Sum(Expression<Func<TEntity, int>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public int Sum(Expression<Func<TEntity, int>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public int? Sum(Expression<Func<TEntity, int?>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public int? Sum(Expression<Func<TEntity, int?>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public long Sum(Expression<Func<TEntity, long>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public long Sum(Expression<Func<TEntity, long>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public long? Sum(Expression<Func<TEntity, long?>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public long? Sum(Expression<Func<TEntity, long?>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public double Sum(Expression<Func<TEntity, double>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public double Sum(Expression<Func<TEntity, double>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public double? Sum(Expression<Func<TEntity, double?>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public double? Sum(Expression<Func<TEntity, double?>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public float Sum(Expression<Func<TEntity, float>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public float Sum(Expression<Func<TEntity, float>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public float? Sum(Expression<Func<TEntity, float?>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public float? Sum(Expression<Func<TEntity, float?>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public decimal Sum(Expression<Func<TEntity, decimal>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public decimal Sum(Expression<Func<TEntity, decimal>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     /// <inheritdoc />
-    public decimal? Sum(Expression<Func<TEntity, decimal?>> selector, QueryOptions<TEntity>? options = null) => Ready(Whole(options, "Sum").Select(Summed(selector))).AsEnumerable().Sum();
+    public decimal? Sum(Expression<Func<TEntity, decimal?>> selector, QueryOptions<TEntity>? options = null) => CosmosQueries.Read(Ready(Whole(options, "Sum").Select(Summed(selector)))).Sum();
 
     // ---------------------------------------------------------------- asynchronous reads
 
@@ -201,7 +201,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
 
     /// <inheritdoc />
     public async Task<long> CountAsync(QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "CountAsync"), cancellationToken).ConfigureAwait(false)).CountAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.CountAsync(await ReadyAsync(Whole(options, "CountAsync"), cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<bool> AnyAsync(QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
@@ -216,43 +216,43 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
 
     /// <inheritdoc />
     public async Task<int> SumAsync(Expression<Func<TEntity, int>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<int?> SumAsync(Expression<Func<TEntity, int?>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<long> SumAsync(Expression<Func<TEntity, long>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<long?> SumAsync(Expression<Func<TEntity, long?>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<double> SumAsync(Expression<Func<TEntity, double>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<double?> SumAsync(Expression<Func<TEntity, double?>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<float> SumAsync(Expression<Func<TEntity, float>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<float?> SumAsync(Expression<Func<TEntity, float?>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<decimal> SumAsync(Expression<Func<TEntity, decimal>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<decimal?> SumAsync(Expression<Func<TEntity, decimal?>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
-        await (await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false)).SumAsync(cancellationToken).ConfigureAwait(false);
+        await CosmosQueries.SumAsync(await ReadyAsync(Whole(options, "SumAsync").Select(Summed(selector)), cancellationToken).ConfigureAwait(false), CosmosLinqExtensions.SumAsync, cancellationToken).ConfigureAwait(false);
 
     // ---------------------------------------------------------------- min / max / average
 
@@ -264,7 +264,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     public async Task<TResult?> MinAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         LabelEnumOf(NotNull(selector)) is { } labels
             ? EnumOrder.FromValue<TResult>(labels, EnumOrder.Extreme(await MembersPresentAsync(selector, options, "MinAsync", cancellationToken).ConfigureAwait(false), largest: false))
-            : await (await ReadyAsync(Whole(options, "MinAsync").Select(selector), cancellationToken).ConfigureAwait(false)).MinAsync(cancellationToken).ConfigureAwait(false);
+            : await CosmosQueries.MinAsync(await ReadyAsync(Whole(options, "MinAsync").Select(selector), cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     /// <remarks>
@@ -274,7 +274,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     public async Task<TResult?> MaxAsync<TResult>(Expression<Func<TEntity, TResult>> selector, QueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default) =>
         LabelEnumOf(NotNull(selector)) is { } labels
             ? EnumOrder.FromValue<TResult>(labels, EnumOrder.Extreme(await MembersPresentAsync(selector, options, "MaxAsync", cancellationToken).ConfigureAwait(false), largest: true))
-            : await (await ReadyAsync(Whole(options, "MaxAsync").Select(selector), cancellationToken).ConfigureAwait(false)).MaxAsync(cancellationToken).ConfigureAwait(false);
+            : await CosmosQueries.MaxAsync(await ReadyAsync(Whole(options, "MaxAsync").Select(selector), cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
     /// <summary>The enum a selector reads the labels of (a member stored as its labels, converted or not), or <c>null</c>.</summary>
     private Type? LabelEnumOf(LambdaExpression selector) => EnumOrder.LabelEnumOf(selector, UnitOfWork.EntityModel.IsLabelEnum);
@@ -325,16 +325,16 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         var selected = (await ReadyAsync(Whole(options, "AverageAsync").Select(selector), cancellationToken).ConfigureAwait(false));
         return selected switch
         {
-            IQueryable<int> value => await value.AverageAsync(cancellationToken).ConfigureAwait(false),
-            IQueryable<int?> value => (double?)await value.AverageAsync(cancellationToken).ConfigureAwait(false) ?? 0d,
-            IQueryable<long> value => await value.AverageAsync(cancellationToken).ConfigureAwait(false),
-            IQueryable<long?> value => (double?)await value.AverageAsync(cancellationToken).ConfigureAwait(false) ?? 0d,
-            IQueryable<double> value => await value.AverageAsync(cancellationToken).ConfigureAwait(false),
-            IQueryable<double?> value => (double?)await value.AverageAsync(cancellationToken).ConfigureAwait(false) ?? 0d,
-            IQueryable<float> value => (float)await value.AverageAsync(cancellationToken).ConfigureAwait(false),
-            IQueryable<float?> value => (double?)(float?)await value.AverageAsync(cancellationToken).ConfigureAwait(false) ?? 0d,
-            IQueryable<decimal> value => (double)(decimal)await value.AverageAsync(cancellationToken).ConfigureAwait(false),
-            IQueryable<decimal?> value => (double?)(decimal?)await value.AverageAsync(cancellationToken).ConfigureAwait(false) ?? 0d,
+            IQueryable<int> value => await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false),
+            IQueryable<int?> value => (double?)await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false) ?? 0d,
+            IQueryable<long> value => await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false),
+            IQueryable<long?> value => (double?)await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false) ?? 0d,
+            IQueryable<double> value => await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false),
+            IQueryable<double?> value => (double?)await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false) ?? 0d,
+            IQueryable<float> value => (float)await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false),
+            IQueryable<float?> value => (double?)(float?)await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false) ?? 0d,
+            IQueryable<decimal> value => (double)(decimal)await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false),
+            IQueryable<decimal?> value => (double?)(decimal?)await CosmosQueries.AverageAsync(value, CosmosLinqExtensions.AverageAsync, cancellationToken).ConfigureAwait(false) ?? 0d,
             _ => throw new NotSupportedException(
                 $"Average over '{typeof(TValue).Name}' is not supported; select a numeric member."),
         };
@@ -392,16 +392,14 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         }
 
         // The SDK walks its native continuation: one ReadNextAsync per call, resumed by the (opaque) token.
-        var query = Container
-            .GetItemLinqQueryable<TEntity>(continuationToken: continuationToken, requestOptions: requestOptions)
-            .ApplyQueryOptions(options);
+        var query = CosmosQueries.Open<TEntity>(Container, requestOptions, continuationToken).Shaped(options);
         if (global is not null)
         {
             query = query.Where(global);
         }
 
         query = await ReadyAsync(query, cancellationToken).ConfigureAwait(false);
-        using var iterator = query.ToFeedIterator();
+        using var iterator = CosmosQueries.Feed(query);
         if (!iterator.HasMoreResults)
         {
             return new ContinuedResult<TEntity>([], null);
@@ -432,7 +430,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         RefuseSplitNulls(options, "GetStreamAsync");
 
         // Streams through the FeedIterator: one response page in memory at a time.
-        using var iterator = (await ReadyAsync(Query(options), cancellationToken).ConfigureAwait(false)).ToFeedIterator();
+        using var iterator = CosmosQueries.Feed(await ReadyAsync(Query(options), cancellationToken).ConfigureAwait(false));
         while (iterator.HasMoreResults)
         {
             foreach (var entity in await iterator.ReadNextAsync(cancellationToken).ConfigureAwait(false))
@@ -479,12 +477,10 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
             notes.Add("A global query filter is ANDed into this query; IgnoringQueryFilters() opts out.");
         }
 
-        var shaped = Container
-            .GetItemLinqQueryable<TEntity>(allowSynchronousQueryExecution: true)
-            .ApplyQueryOptions(options, nullsPlaced: true);
+        var shaped = CosmosQueries.Open<TEntity>(Container, synchronous: true).ApplyQueryOptions(options, nullsPlaced: true);
         var filtered = global is null ? shaped : shaped.Where(global);
         notes.AddRange(CosmosPredicates.Notes(filtered.Expression, UnitOfWork));
-        var definition = CosmosPredicates.Unresolved(filtered, UnitOfWork).ToQueryDefinition();
+        var definition = CosmosQueries.Definition(CosmosPredicates.Unresolved(filtered, UnitOfWork));
 
         var partitionKey = CosmosPartitionKeyInference.Infer(_partitionKeyPath, global, options?.Filter, options?.Specification?.SatisfiedBy());
         notes.Add(partitionKey is not null
@@ -590,8 +586,8 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
                 // The window began inside this part when it returned rows; otherwise the skip passes it whole.
                 skip = rows.Count > 0
                     ? 0
-                    : Math.Max(0, skip - await (await ReadyAsync(Query(options, segment), cancellationToken).ConfigureAwait(false))
-                        .CountAsync(cancellationToken).ConfigureAwait(false));
+                    : Math.Max(0, skip - await CosmosQueries.CountAsync(await ReadyAsync(Query(options, segment), cancellationToken).ConfigureAwait(false),
+                        cancellationToken).ConfigureAwait(false));
             }
         }
 
@@ -763,8 +759,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     protected IQueryable<TEntity> Query(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter = null)
     {
         var global = GlobalFilter(options);
-        var query = Container
-            .GetItemLinqQueryable<TEntity>(allowSynchronousQueryExecution: true, requestOptions: RequestOptions(options, extraFilter, global))
+        var query = CosmosQueries.Open<TEntity>(Container, RequestOptions(options, extraFilter, global), synchronous: true)
             .ApplyQueryOptions(options, nullsPlaced: true);
         if (global is not null)
         {
@@ -826,17 +821,8 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         return Expression.Lambda<Func<TEntity, bool>>(body, _idSelector.Parameters);
     }
 
-    private async Task<List<T>> MaterializeAsync<T>(IQueryable<T> query, CancellationToken cancellationToken)
-    {
-        var results = new List<T>();
-        using var iterator = (await ReadyAsync(query, cancellationToken).ConfigureAwait(false)).ToFeedIterator();
-        while (iterator.HasMoreResults)
-        {
-            results.AddRange(await iterator.ReadNextAsync(cancellationToken).ConfigureAwait(false));
-        }
-
-        return results;
-    }
+    private async Task<List<T>> MaterializeAsync<T>(IQueryable<T> query, CancellationToken cancellationToken) =>
+        await CosmosQueries.ReadAsync(await ReadyAsync(query, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     ///     The query as the SDK translates it: an array's <c>Contains</c> and <c>string.Equals(a, b, comparison)</c> in the

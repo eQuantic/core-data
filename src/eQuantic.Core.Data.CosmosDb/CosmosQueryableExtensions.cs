@@ -28,9 +28,25 @@ public static class CosmosQueryableExtensions
     /// <param name="source">The source query (typically the container).</param>
     /// <param name="options">The query options, or <c>null</c> for no shaping.</param>
     /// <returns>The shaped query.</returns>
-    /// <exception cref="NotSupportedException">An order by a member stored as an enum's labels, or by an enum when the query's serializer cannot be read.</exception>
+    /// <exception cref="NotSupportedException">
+    ///     An order by a member stored as an enum's labels, or by an enum when the query's serializer cannot be read; or a filter
+    ///     that computes what the SDK translates to something else than C# means (a date's year, a cast that drops a fraction).
+    /// </exception>
     public static IQueryable<TEntity> ApplyQueryOptions<TEntity>(this IQueryable<TEntity> source,
         QueryOptions<TEntity>? options)
+        where TEntity : class
+    {
+        var shaped = source.Shaped(options);
+        if (!ReferenceEquals(shaped, source) && Labels.Of(source).IsLabelEnum is not null)
+        {
+            CosmosComputedFilters.Refuse(shaped.Expression, source.Expression);
+        }
+
+        return shaped;
+    }
+
+    /// <summary>The query shaped as <see cref="ApplyQueryOptions{TEntity}(IQueryable{TEntity}, QueryOptions{TEntity}?)" /> shapes it, for one whose filters this provider renders.</summary>
+    internal static IQueryable<TEntity> Shaped<TEntity>(this IQueryable<TEntity> source, QueryOptions<TEntity>? options)
         where TEntity : class
     {
         if (options is null)

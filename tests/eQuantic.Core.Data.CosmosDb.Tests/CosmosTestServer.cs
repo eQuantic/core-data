@@ -183,7 +183,8 @@ public sealed class CosmosTestServer
         .Entity<NegatedFilters.Contract.ParcelItem>(entity => entity.Container(ParcelItemsContainer).PartitionKey(x => x.Category))
         .Entity<ComputedFilters.Contract.Shipment>(entity => entity.Container(ShipmentsContainer).PartitionKey(x => x.Category))
         .Entity<ComputedFilters.Contract.Carrier>(entity => entity.Container(CarriersContainer).PartitionKey(x => x.Category))
-        .Entity<ComputedFilters.Contract.Leg>(entity => entity.Container(LegsContainer).PartitionKey(x => x.Category));
+        .Entity<ComputedFilters.Contract.Leg>(entity => entity.Container(LegsContainer).PartitionKey(x => x.Category))
+        .Entity<Voyage>(entity => entity.Container(ContainerName).PartitionKey(x => x.Category));
 
     [OneTimeTearDown]
     public async Task StopAsync()

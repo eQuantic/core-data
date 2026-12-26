@@ -51,6 +51,9 @@ public abstract partial class CosmosUnitOfWork : IQueryableUnitOfWork
     /// <summary>The model the client's serializer was built from (its renames and conversions).</summary>
     internal CosmosModel EntityModel => Model;
 
+    /// <summary>What the client's serializer writes for each member, which a filter that computes reads.</summary>
+    internal CosmosStoredForms StoredForms => CosmosStoredForms.Of(Client);
+
     internal Container GetContainer<TEntity>() => Database.GetContainer(Configuration<TEntity>().ContainerName);
 
     internal bool Maps(Type entityType) => Model.Configurations.ContainsKey(entityType);

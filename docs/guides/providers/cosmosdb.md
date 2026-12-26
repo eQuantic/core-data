@@ -102,8 +102,8 @@ model.Entity<Order>(entity => entity
   count is the patches applied: a compare-and-set. `DeleteManyAsync` deletes each item under the
   `_etag` of a read that still finds it matching. (Before, the patch and the delete applied
   unconditionally to whatever the query had found.) A filter the store cannot evaluate as a patch's
-  condition (text compared ignoring case, or a test over an embedded array, which the SDK writes as a
-  `JOIN`) patches under the `_etag` of a read instead, and a
+  condition (text compared ignoring case, a test that [computes](#filters-that-compute), or one over an
+  embedded array, which the SDK writes as a `JOIN`) patches under the `_etag` of a read instead, and a
   unique key taken that way is a `DuplicateKeyException` too. Both work on **at most 32 items at
   once**: each item is a read and a write of its own, and every match at once would be throttled
   (429) past the SDK's retries. Any number of paths: beyond the ten Cosmos DB
@@ -166,6 +166,31 @@ it ([Querying](../querying/includes.md) has the full tables):
 - **Text ignoring case** is `STRINGEQUALS`/`CONTAINS`/`STARTSWITH`/`ENDSWITH` with the case-insensitive
   flag; `string.Equals(a, b, comparison)` is rewritten to the instance form the SDK reads, and an
   array's `Contains` (which C# 14 binds to a span the SDK cannot evaluate) to `Enumerable.Contains`.
+
+## Filters that compute
+
+A filter may compute with the document (`x.Total * x.Quantity > 100`, `x.PlacedAt.Year == 2026`, `x.Name.Trim() == "ab"`), and
+answers as C# does, whether a member without a value is null or absent. [Filters that compute](../querying/predicates.md#filters-that-compute)
+lists the operations. The provider writes these tests in Cosmos DB's SQL itself: the SDK translates a part of them to something
+else, such as a date's year to a property no document has. `Explain` shows the query that runs.
+
+- **A date against a value** (`x.PlacedAt.Year == 2026`, `x.PlacedAt.Date == day`, `x.PlacedAt.AddDays(10) > since`) is a range of
+  the property itself, which its index serves.
+- **Any other computed test** is evaluated for each document the rest of the filter leaves, and is charged for them. Keep the
+  partition key, or another selective clause, beside it.
+- **A set-based update** by such a test patches each item under the `_etag` of a read that finds it matching: two round trips an
+  item, where a filter that only compares members with values takes one.
+- **Dates** are compared as C# compares them: two `DateTime` by their clocks, two `DateTimeOffset` by the moment they are, at
+  whatever offset each document was written.
+- **Numbers** are doubles in Cosmos DB. What is computed from decimals is rounded to the 15 digits a double keeps, so
+  `x.Fee + 0.2m == 0.3m` finds a fee of 0.1.
+- **`Length`** counts characters as Cosmos DB does: one for an emoji, where C# counts two.
+- **A value a converter writes its own way**, a `TimeSpan` or a `Guid` is compared for equality. Ordering it, or computing with it,
+  is refused, since the text the document holds does not sort as the value does. An enum kept as its labels does order, by its
+  members' values.
+
+A query you write over the container or the set yourself is the SDK's to translate. A filter put on one with `ApplyQueryOptions` is
+refused where the SDK would answer it wrongly.
 
 ## What is honestly rejected
 

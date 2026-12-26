@@ -75,7 +75,7 @@ x => x.Legs.Any(leg => leg.Distance > x.Quantity)   // a related row beside the 
 |---|---|
 | PostgreSQL, SQL Server, MySQL, MariaDB | in the statement's `WHERE`: reads, counts, aggregates, set-based writes, global filters, filtered includes |
 | MongoDB | in the `$match`, as an `$expr`: the same operations (`AddMonths` and `AddYears` need MongoDB 5.0 or later). A related document is tested against values only |
-| Cosmos DB | what the SDK translates. It has no form for the parts of a date, for moving one, or for `Math.Min` and `Math.Max`, and it does not always answer as C# over a null |
+| Cosmos DB | in the query's `WHERE`: the same operations. A related document is tested against values only. What a document holds and what each filter costs is in [Filters that compute](../providers/cosmosdb.md#filters-that-compute) |
 | Cassandra | CQL computes nothing in a `WHERE`: behind `.AllowClientEvaluation()`, with the same answers. A write by such a filter is refused before it writes. A date against a value is the exception (below) |
 
 **A null** computes to a null, and a comparison answers for it what C# answers for a nullable operand: `x.Discount * 2 > 5`
@@ -102,7 +102,8 @@ which its index serves, and which Cassandra runs too:
 
 **What no store computes** is refused by name, and runs behind `.AllowClientEvaluation()`: a method of your own that the
 dialect has no `Functions.Map(…)` for, `Normalize()`, `ToLower` and `ToUpper` of a given culture, a decimal or a date turned into a text, whose form depends on the
-culture. PostgreSQL and SQL Server have no remainder of a `double`, and refuse it too.
+culture. PostgreSQL and SQL Server have no remainder of a `double`, and refuse it too. Cosmos DB has no client evaluation to opt into: a
+function its SDK translates (`IndexOf`, `RegexMatch`) still runs, and what the SDK would answer wrongly is refused.
 
 ## Filters across relations
 
