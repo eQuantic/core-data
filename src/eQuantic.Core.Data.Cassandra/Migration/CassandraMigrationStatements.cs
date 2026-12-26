@@ -61,27 +61,8 @@ internal static class CassandraMigrationStatements
         var statement = new SimpleStatement(cql, values);
         statement.SetReadTimeoutMillis((int)timeout.TotalMilliseconds);
         statement.SetIdempotence(false); // Only an idempotent statement runs speculatively.
-        statement.SetRetryPolicy(new SentOnceRetryPolicy(session.Cluster.Configuration.Policies.RetryPolicy));
+        statement.SetRetryPolicy(new HeldBackRetryPolicy(session.Cluster.Configuration.Policies.RetryPolicy,
+            error => error is not (OperationTimedOutException or SocketException))); // Not once its answer was lost.
         return statement;
-    }
-
-    /// <summary>The session's retry policy, except that a statement whose answer was lost is not sent again.</summary>
-    private sealed class SentOnceRetryPolicy(IRetryPolicy policy) : IExtendedRetryPolicy
-    {
-        public RetryDecision OnReadTimeout(IStatement query, ConsistencyLevel cl, int requiredResponses, int receivedResponses,
-            bool dataRetrieved, int nbRetry) =>
-            policy.OnReadTimeout(query, cl, requiredResponses, receivedResponses, dataRetrieved, nbRetry);
-
-        public RetryDecision OnWriteTimeout(IStatement query, ConsistencyLevel cl, string writeType, int requiredAcks,
-            int receivedAcks, int nbRetry) =>
-            policy.OnWriteTimeout(query, cl, writeType, requiredAcks, receivedAcks, nbRetry);
-
-        public RetryDecision OnUnavailable(IStatement query, ConsistencyLevel cl, int requiredReplica, int aliveReplica, int nbRetry) =>
-            policy.OnUnavailable(query, cl, requiredReplica, aliveReplica, nbRetry);
-
-        public RetryDecision OnRequestError(IStatement statement, Configuration config, Exception ex, int nbRetry) =>
-            ex is OperationTimedOutException or SocketException ? RetryDecision.Rethrow()
-            : policy is IExtendedRetryPolicy extended ? extended.OnRequestError(statement, config, ex, nbRetry)
-            : RetryDecision.Retry(null, false); // What the driver does for a policy that does not say.
     }
 }

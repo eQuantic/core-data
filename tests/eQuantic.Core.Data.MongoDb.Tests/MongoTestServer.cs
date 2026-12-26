@@ -90,6 +90,10 @@ public sealed class MongoTestServer
         }
     }
 
+    /// <summary>Stops the server answering for a while (see <see cref="ServerStall" />).</summary>
+    /// <param name="length">How long it answers nothing.</param>
+    public static Task<IAsyncDisposable> StallAsync(TimeSpan length) => ServerStall.BeginAsync(_container!, length);
+
     /// <summary>Skips the calling test when the container could not start (Docker unavailable).</summary>
     public static void EnsureAvailable()
     {

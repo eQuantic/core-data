@@ -67,6 +67,20 @@ that dies mid-run keeps it until the lease runs out. There the lock comes from t
 needs the repositories registered (`Add…Repositories()`); without them the history write is the only
 guard.
 
+### A run that loses the lock
+
+A lease that is not renewed in time is lost, and the instance that waited for it starts its own run. It
+happens when the store answers nothing for about as long as the lease lasts (30 seconds by default). The
+run that lost it **stops**: the step under way sees its `CancellationToken` cancelled, no other step
+starts, and the migration is not recorded, even when its last step finished. `RunAsync` throws an
+`InvalidOperationException` that names the migration. Those recorded before it stay recorded.
+
+The next run applies that migration from its first step, as it does after any failure on these stores, so
+write a `Run` step so that it can run again, and pass its token on. When the store can go silent for longer than
+that during a migration, give the lease more time with
+[`NamedLockOptions.LeaseDuration`](../writing/locks.md#tuning). The relational engines hold their lock with
+the runner's session, and never report it lost.
+
 ### A migration commits as a whole
 
 PostgreSQL and SQL Server run DDL in a transaction, so there each migration runs in one: its steps
