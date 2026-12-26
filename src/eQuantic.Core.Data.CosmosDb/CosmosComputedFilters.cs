@@ -132,6 +132,8 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     /// <summary>Whether a test is one the SDK is not to translate: it computes, or compares a date.</summary>
     private static bool Computes(QueryFilter filter) => filter switch
     {
+        // x.Name.Equals(x.Alias, ignoring case): the SDK has STRINGEQUALS for it, and says what a null on either side answers.
+        ValueFilter { Left: FunctionValue { Method: null, Arguments: [ColumnValue] }, Right: FunctionValue { Function: ValueFunction.Lower, Method: null, Arguments: [ColumnValue] } } => false,
         ValueFilter or ValueInFilter or ValueTextFilter or EmptyTextFilter => true,
         // The SDK compares a date as its text, and "10:00:00Z" is after "10:00:00.5Z" as one.
         ComparisonFilter { Value: DateTime or DateTimeOffset } => true,

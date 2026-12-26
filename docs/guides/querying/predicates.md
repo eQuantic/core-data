@@ -88,8 +88,8 @@ trailing space counts in `Length`, a day added is 24 hours across a change to su
 in **UTC**, whatever the session's time zone.
 
 **A date of yours** beside a computed one counts as it does beside the member itself. A `DateTime.Now` is the moment it is on
-PostgreSQL, MongoDB and Cassandra, and beside a member declared with `[DateStorage]` on every store; MySQL, MariaDB and SQL
-Server compare any other member with its clock. `DateTime.UtcNow` is the same on all of them. A day (`x.PlacedAt.Date`, or one
+PostgreSQL, MongoDB and Cassandra, and beside a member declared with `[DateStorage]` on every store; MySQL, MariaDB, SQL
+Server and Cosmos DB compare any other member with its clock. `DateTime.UtcNow` is the same on all of them. A day (`x.PlacedAt.Date`, or one
 moved from it) is read off a calendar: `DateTime.Today` beside it is that day, on every store. So are the year, the hour and
 the other parts of a date of yours: `(x.ShippedAt ?? DateTime.Now).Hour` is the hour on your clock where there is no `ShippedAt`.
 
