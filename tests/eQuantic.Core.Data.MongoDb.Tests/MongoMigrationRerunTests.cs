@@ -162,6 +162,7 @@ public sealed class MongoMigrationRerunTests : MongoIntegrationTest
                 .With.Property(nameof(MongoCommandException.CodeName)).EqualTo("NamespaceNotFound"), "neither name is there");
             Assert.That(() => RenameAsync("nowhere", "seen"), Throws.InstanceOf<MongoCommandException>()
                 .With.Property(nameof(MongoCommandException.CodeName)).EqualTo("NamespaceNotFound"), "the new name is a view's, which no rename leaves");
+            Assert.That(() => RenameAsync("seen", "slips"), Throws.InstanceOf<MongoCommandException>(), "both names are there, the old one a view's");
             Assert.That(() => RenameAsync("vouchers", "vouchers"), Throws.InstanceOf<MongoCommandException>(), "the two names are one");
         });
         Assert.That(await ContentsAsync(db.Database), Is.EqualTo(before), "and nothing changed");

@@ -277,11 +277,11 @@ public sealed class MongoMigrationExecutor : IMigrationExecutor
         }
         catch (MongoCommandException)
         {
-            // A view is listed as a collection is, and no rename leaves one.
+            // A view is listed as a collection is. One under the old name is still there, and no rename leaves one under the new.
             var filter = Builders<BsonDocument>.Filter;
             var options = new ListCollectionNamesOptions
             {
-                Filter = filter.In("name", new[] { operation.CurrentName, operation.NewName }) & filter.Ne("type", "view"),
+                Filter = filter.Eq("name", operation.CurrentName) | (filter.Eq("name", operation.NewName) & filter.Ne("type", "view")),
             };
             using var cursor = await _database.ListCollectionNamesAsync(options, cancellationToken).ConfigureAwait(false);
             var names = await cursor.ToListAsync(cancellationToken).ConfigureAwait(false);
