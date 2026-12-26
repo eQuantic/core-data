@@ -143,8 +143,14 @@ public sealed class MongoMigrationRerunTests : MongoIntegrationTest
                 rename.Up(migration);
             },
         };
-        Assert.That(() => ApplyAsync(impatient.GetDatabase(name), renamesMeanwhile), Throws.InstanceOf<MongoConnectionException>());
-        await stall!.DisposeAsync();
+        try
+        {
+            Assert.That(() => ApplyAsync(impatient.GetDatabase(name), renamesMeanwhile), Throws.InstanceOf<MongoConnectionException>());
+        }
+        finally
+        {
+            await (stall?.DisposeAsync() ?? ValueTask.CompletedTask);
+        }
 
         Assert.That(() => NamesAsync(db.Database), Is.EqualTo(new[] { "slips" }).After(15_000, 100), "the server renamed it all the same");
 

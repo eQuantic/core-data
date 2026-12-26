@@ -28,6 +28,7 @@ internal sealed class MongoLaggingReplicaSet(bool voting, int secondaries = 1) :
     private Exception? _startupError;
     private int _primary;
     private int[] _secondaries = [];
+    private Dictionary<int, MongoClient> _nodes = []; // Made once: a test asks one node while its migration asks others.
 
     /// <summary>Starts the set; a failure is kept for <see cref="EnsureAvailable" />, as the shared server's is.</summary>
     public async Task StartAsync()
@@ -36,6 +37,8 @@ internal sealed class MongoLaggingReplicaSet(bool voting, int secondaries = 1) :
         {
             var ports = FreePorts(1 + secondaries);
             (_primary, _secondaries) = (ports[0], ports[1..]);
+            _nodes = ports.ToDictionary(port => port, port =>
+                Keep(new MongoClient($"mongodb://127.0.0.1:{port}/?directConnection=true&w=1&readPreference=primaryPreferred")));
             // Nodes with little in them; flow control would slow the primary down to a voter that lags.
             const string options = "--replSet rs0 --bind_ip_all --oplogSize 50 --wiredTigerCacheSizeGB 0.25 " +
                                    "--setParameter enableFlowControl=false --setParameter enableTestCommands=1";
@@ -163,7 +166,7 @@ internal sealed class MongoLaggingReplicaSet(bool voting, int secondaries = 1) :
 
     private IMongoDatabase Admin(int port) => Direct(port).GetDatabase("admin");
 
-    private MongoClient Direct(int port) => Keep(new MongoClient($"mongodb://127.0.0.1:{port}/?directConnection=true&w=1&readPreference=primaryPreferred"));
+    private MongoClient Direct(int port) => _nodes[port];
 
     private MongoClient Keep(MongoClient client)
     {
@@ -190,7 +193,7 @@ internal sealed class MongoLaggingReplicaSet(bool voting, int secondaries = 1) :
 
             if (DateTime.UtcNow >= deadline)
             {
-                throw new TimeoutException($"The node on port {port} did not reach its state within a minute.");
+                throw new TimeoutException($"The node on port {port} did not reach its state in time.");
             }
 
             await Task.Delay(100);
