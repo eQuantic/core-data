@@ -32,16 +32,21 @@ public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
         Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Code == "huge" && x.Draft * 2f < -5f)).Select(row => row.Draft), Is.EqualTo(new[] { -3e38f }));
         Assert.That(await Shipments(scope).GetFilteredAsync(x => x.Code == "huge" && x.Draft > 0f && (x.Draft * 2f <= float.MaxValue || x.Draft * 2f == float.MaxValue)), Is.Empty, "infinity is past the largest one");
         Assert.That(await ((IAggregateReadRepository<Shipment>)Shipments(scope)).MaxAsync(x => x.Draft * 2f, new QueryOptions<Shipment>().Where(x => x.Code == "huge")), Is.EqualTo(float.PositiveInfinity));
-        // Written once, one computed of many fails on MySQL as on the other engines, and is the largest one on MariaDB.
-        Expression<Func<Shipment, bool>> many = x => x.Code == "huge" && (((((x.Draft * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f > 5f;
-        if (this is MySqlComputedFilterTests)
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => x.Draft * 2f == x.Draft * 3f, x => x.Draft * 2f / 4f == float.PositiveInfinity, x => new[] { 2.5f, float.PositiveInfinity }.Contains(x.Draft * 2f), x => !new[] { 2.5f, float.NegativeInfinity }.Contains(x.Draft * 2f),
+                     x => x.Draft < float.PositiveInfinity, x => (((((x.Draft * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f > 5f,
+                 })
         {
-            Assert.That(() => Shipments(scope).GetFilteredAsync(many), Throws.InstanceOf<MySqlException>());
+            Assert.That((await Shipments(scope).GetFilteredAsync(filter)).Where(row => row.Code == "huge" && row.Draft > 0f).Select(row => row.Draft), Is.EquivalentTo(new[] { 3e38f, 3.1e38f }), filter.ToString());
         }
-        else
-        {
-            Assert.That((await Shipments(scope).GetFilteredAsync(many)).Select(row => row.Draft), Is.EquivalentTo(new[] { 3e38f, 3.1e38f }));
-        }
+
+        // The largest float as it is usually written is a little more than it, and is it still.
+        var largest = ComputedFilterShapes.Rows()[0];
+        (largest.Id, largest.Weight) = ("largest", 3.4028235E38);
+        await Shipments(scope).AddAsync(largest);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.That((await Shipments(scope).GetFilteredAsync(x => (float)x.Weight == float.MaxValue)).Select(row => row.Id), Is.EqualTo(new[] { "largest" }));
         Assert.That(await Shipments(scope).SumAsync(x => x.Draft, new QueryOptions<Shipment>().Where(x => x.Code == "huge" && x.Draft > 0f)), Is.EqualTo(float.PositiveInfinity));
     }
 

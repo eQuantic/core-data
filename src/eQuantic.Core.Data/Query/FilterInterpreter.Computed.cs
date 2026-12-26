@@ -90,6 +90,10 @@ public static partial class FilterInterpreter
         return ValueInterpreter.Interpret(lambda.Body, new ValueScope(row is null ? Expression.Parameter(typeof(object)) : lambda.Parameters[0], enclosing));
     }
 
+    /// <summary>Whether an operand is a member cast to a type of fewer digits, which is not the member itself.</summary>
+    private static bool IsRounded(ExpressionNode node) =>
+        node is UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } && Read(node) is WidenedValue { Operand: ColumnValue or EnclosingValue, Rounds: true };
+
     private static bool IsRow(ParameterNode parameter) => _row is not { } row || parameter.Id == row;
 
     /// <summary>

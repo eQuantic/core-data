@@ -94,7 +94,8 @@ in **UTC**, whatever the session's time zone.
 
 **A `float`** is computed, compared and read with the digits C# has of it: `x.Reading == 0.1f` finds what was saved as `0.1f`, and
 `x.Reading * 3f == 0.3f` answers as C# does. Beside a `double` (`x.Reading > 0.1`), the value is turned into the `float` that
-answers the same, so that the column's own index still serves it.
+answers the same, so that the column's own index still serves it. A cast of a wider member, `(float)x.Weight == 2.9f`, is
+computed for each row, which no index serves.
 
 **A date of yours** beside a computed one counts as it does beside the member itself. A `DateTime.Now` is the moment it is on
 PostgreSQL, MongoDB and Cassandra, and beside a member declared with `[DateStorage]` on every store; MySQL, MariaDB, SQL

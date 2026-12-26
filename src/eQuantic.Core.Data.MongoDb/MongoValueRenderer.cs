@@ -219,8 +219,8 @@ internal sealed class MongoValueRenderer(Type document)
                 return Unwrapped(widened.Type) switch
                 {
                     var type when type == typeof(decimal) => Call("$toDecimal", Value(widened.Operand)),
-                    // A whole number may have more digits than a float.
-                    var type when type == typeof(float) && ValueInterpreter.Integral(widened.Operand.Type) => Single(Call("$toDouble", Value(widened.Operand))),
+                    // Any other number may have more digits than a float.
+                    var type when type == typeof(float) && Unwrapped(widened.Operand.Type) != typeof(float) => Single(Call("$toDouble", Value(widened.Operand))),
                     var type when type == typeof(double) || type == typeof(float) => Call("$toDouble", Value(widened.Operand)),
                     _ => Value(widened.Operand),
                 };

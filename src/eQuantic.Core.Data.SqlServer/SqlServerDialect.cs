@@ -256,7 +256,12 @@ public class SqlServerDialect : SqlDialect
     }
 
     /// <inheritdoc />
-    internal override bool HoldsAnyFloatingNumber => false;
+    internal override bool MayHold(object? value) => value switch
+    {
+        double number => double.IsFinite(number),
+        float number => float.IsFinite(number),
+        _ => true,
+    };
 
     /// <inheritdoc />
     /// <remarks>

@@ -151,17 +151,12 @@ public abstract class SqlDialect
     /// <param name="columns">The columns, in the order they are read.</param>
     internal string Selected(IEnumerable<RelationalColumn> columns) => string.Join(", ", columns.Select(Selected));
 
-    /// <summary>Whether the server has the numbers that are none (<c>NaN</c>) or past any (infinity). One that has not refuses them as a parameter.</summary>
-    internal virtual bool HoldsAnyFloatingNumber => true;
-
-    /// <summary>Whether a column of the server may hold a value.</summary>
-    /// <param name="value">A value in the form the column stores.</param>
-    internal bool MayHold(object? value) => HoldsAnyFloatingNumber || value switch
-    {
-        double number => double.IsFinite(number),
-        float number => float.IsFinite(number),
-        _ => true,
-    };
+    /// <summary>
+    ///     Whether the server has a value, in a column or computed. One without <c>NaN</c> or infinity refuses it as a parameter, and
+    ///     nothing there equals it.
+    /// </summary>
+    /// <param name="value">A value in the form a column stores.</param>
+    internal virtual bool MayHold(object? value) => true;
 
     /// <summary>What two numbers make, in the digits C# keeps of it: an engine may compute two floats as doubles.</summary>
     /// <param name="value">The rendered number.</param>

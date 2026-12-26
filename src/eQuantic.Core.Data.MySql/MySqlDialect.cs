@@ -184,19 +184,34 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>
-    ///     Two floats are computed as doubles, whose digits a float has not. Past the largest float C# has infinity, which the
-    ///     server has not: there it stays the double it is, which is past every float too. That writes the number three times, so
-    ///     what is computed of many is cast alone, and one past the largest float fails the statement on MySQL, as on the other
-    ///     engines, and is the largest one on MariaDB.
+    ///     Two floats are computed as doubles, whose digits a float has not. From halfway past the largest float C# has infinity,
+    ///     which the server has not: <see cref="Infinite" /> stands for it. That writes the number three times, so one computed of
+    ///     many is held to the largest float instead, which is still past any other.
     /// </remarks>
-    internal override string InItsDigits(string value, Type type) => !IsSingle(type) ? value
-        : value.Length > LongestWrittenAgain ? $"CAST({value} AS float)"
-        : $"IF(ABS({value}) > 3.4028234663852886E38, {value}, CAST({value} AS float))";
+    internal override string InItsDigits(string value, Type type)
+    {
+        if (!IsSingle(type))
+        {
+            return value;
+        }
+
+        // A cast past the largest float fails the statement.
+        var single = $"CAST(LEAST(GREATEST({value}, -3.4028234663852886E38), 3.4028234663852886E38) AS float)";
+        return value.Length > LongestWrittenAgain ? single : $"IF(ABS({value}) >= 3.4028235677973366E38, SIGN({value}) * 1E150, {single})";
+    }
 
     private const int LongestWrittenAgain = 500;
 
+    /// <summary>What stands for a float's infinity: past any float, multiplied by one or divided by one, and still a double when squared.</summary>
+    private const double Infinite = 1E150;
+
     /// <inheritdoc />
-    internal override bool HoldsAnyFloatingNumber => false;
+    internal override bool MayHold(object? value) => value switch
+    {
+        double number => double.IsFinite(number),
+        float number => !float.IsNaN(number),
+        _ => true,
+    };
 
     private static bool IsSingle(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float);
 
@@ -353,7 +368,7 @@ public class MySqlDialect : SqlDialect
         DateTimeOffset moment => moment.UtcDateTime,
         // The driver writes a number into the statement as a text. A float's own is short of what a FLOAT column holds
         // (0.1 for 0.100000001490116), and would equal nothing.
-        float number => (double)number,
+        float number => float.IsInfinity(number) ? Math.CopySign(Infinite, number) : (double)number,
         _ => base.BindValue(value),
     };
 

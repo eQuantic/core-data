@@ -173,13 +173,11 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private string Among(ValueInFilter among, bool definite)
     {
-        // JSON has neither NaN nor infinity, so no document holds one.
-        among = new ValueInFilter(among.Value, among.Values.Where(each => each switch
+        // JSON has no NaN, so no document holds one as a number, and nothing equals it.
+        if (Kept(among.Value) is null && among.Values.Any(each => each is float or double))
         {
-            float single => float.IsFinite(single),
-            double number => double.IsFinite(number),
-            _ => true,
-        }).Distinct().ToList());
+            among = new ValueInFilter(among.Value, among.Values.Where(each => each is not (float.NaN or double.NaN)).Distinct().ToList());
+        }
         if (among.Values.Count == 0)
         {
             return "false";
@@ -200,7 +198,10 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         if (among.Value is ColumnValue column
             && (Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (!_singles && Of(column).Term.Form == CosmosStoredForm.Value && IsSingle(column.Type))))
         {
-            return Test(new LogicalFilter(LogicalOperator.Or, among.Values.Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList()), definite);
+            // JSON has no infinity either.
+            var tests = among.Values.Where(each => each is not float single || float.IsFinite(single))
+                .Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList();
+            return tests.Count == 0 ? "false" : Test(new LogicalFilter(LogicalOperator.Or, tests), definite);
         }
 
         var stored = Kept(among.Value);
@@ -581,10 +582,15 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     /// <summary>
     ///     The number a float is: the nearest one of 24 binary digits, and of two as near, the even one. A document holds the
-    ///     fewest decimal digits that tell a float from any other, and as a double 0.1 is not the number 0.1f is.
+    ///     fewest decimal digits that tell a float from any other, and as a double 0.1 is not the number 0.1f is. The smallest have
+    ///     fewer digits, and from halfway past the largest it is infinity, which <see cref="Infinite" /> stands for.
     /// </summary>
     private Term Single(Term number) => new(Bind(number with { Simple = false }, value =>
-        $"({value} = 0 ? 0 : {Bind(new Term($"POWER(2, 23 - FLOOR(LOG(ABS({value}), 2)))"), scale => $"({Bind(new Term($"({value} * {scale})"), ToEven)} / {scale})")})"), number.Nullable);
+        $"({value} = 0 ? 0 : ABS({value}) >= 3.4028235677973366E+38 ? ({value} < 0 ? {Number(-Infinite)} : {Number(Infinite)}) : " +
+        $"{Bind(new Term($"(ABS({value}) < 1.1754943508222875E-38 ? POWER(2, 149) : POWER(2, 23 - FLOOR(LOG(ABS({value}), 2))))"), scale => $"({Bind(new Term($"({value} * {scale})"), ToEven)} / {scale})")})"), number.Nullable);
+
+    /// <summary>Past any float, multiplied by one or divided by one, and still a double when squared.</summary>
+    private const double Infinite = 1E150;
 
     private static string ToEven(string value) => $"(ABS({value} - TRUNC({value})) = 0.5 ? 2 * ROUND({value} / 2) : ROUND({value}))";
 
@@ -1043,7 +1049,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case bool flag:
                 return new Term(flag ? "true" : "false", Simple: true);
             case float single when _singles:
-                return new Term(Number((double)single), Simple: true);
+                return new Term(Number(float.IsInfinity(single) ? Math.CopySign(Infinite, single) : (double)single), Simple: true);
             case var _ when value.GetType().IsEnum || ValueInterpreter.IsNumber(value.GetType()):
                 return new Term(Number(value), Simple: true);
             default:

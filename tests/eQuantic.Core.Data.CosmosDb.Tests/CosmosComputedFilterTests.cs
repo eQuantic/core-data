@@ -81,7 +81,7 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
     {
         var partition = $"{Partition}-digits";
         var halfway = ((double)0.1f + MathF.BitIncrement(0.1f)) / 2;
-        double?[] held = [0.1, 0.1f, Math.BitDecrement(halfway), Math.BitIncrement(halfway), 0.3, 0.1 + 0.2, 0.3f, 0, 1e-50, 2.5, -2.5, float.MaxValue, float.MinValue, null];
+        double?[] held = [0.1, 0.1f, Math.BitDecrement(halfway), Math.BitIncrement(halfway), 0.3, 0.1 + 0.2, 0.3f, 0, 1e-50, 1e-45, 2.5, -2.5, float.MaxValue, float.MinValue, null];
         foreach (var (number, index) in held.Select((number, index) => (number, index)))
         {
             var row = ComputedFilterShapes.Rows()[0];
@@ -95,7 +95,7 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
         }
 
         var rows = (await Shipments.GetFilteredAsync(x => x.Category == partition)).ToList();
-        Assert.That(rows.Select(row => row.Keel).Distinct().Count(), Is.EqualTo(9), "several of them read as one float");
+        Assert.That(rows.Select(row => row.Keel).Distinct().Count(), Is.EqualTo(10), "several of them read as one float");
         foreach (var value in new[] { 0.1f, MathF.BitIncrement(0.1f), 0.3f, 0f, 2.5f, -2.5f, float.MaxValue, float.MinValue, 7f })
         {
             foreach (var filter in new Expression<Func<Shipment, bool>>[]
@@ -112,12 +112,13 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
         // A short list is asked for by ranges, and a long one is not; JSON has no NaN, which equals no document's.
         foreach (var length in new[] { 1, 40, 1000, 5000 })
         {
-            var tenths = Enumerable.Range(1, length).Select(tenth => (float?)(tenth / 10f)).Append(float.NaN).ToArray();
+            var tenths = Enumerable.Range(1, length).Select(tenth => (float?)(tenth / 10f)).Append(float.NaN).Append(0f).Append(float.Epsilon).Append(float.PositiveInfinity).ToArray();
             var orNone = tenths.Append(null).ToArray();
             var doubles = Enumerable.Range(1, length).Select(tenth => (double)(tenth / 10f)).Append(double.NaN).ToArray();
             foreach (var filter in new Expression<Func<Shipment, bool>>[]
                      {
                          x => tenths.Contains(x.Keel), x => !tenths.Contains(x.Keel), x => orNone.Contains(x.Keel), x => !orNone.Contains(x.Keel), x => doubles.Contains(x.Draft),
+                         x => tenths.Contains(x.Keel * 2f), x => x.Keel * 2f == x.Keel * 3f, x => x.Keel * 2f == float.NegativeInfinity, x => new[] { float.NaN }.Contains(x.Draft), x => new[] { float.PositiveInfinity }.Contains(x.Draft),
                      })
             {
                 Assert.That((await Shipments.GetFilteredAsync(Within(partition, filter))).Select(row => row.Id),
