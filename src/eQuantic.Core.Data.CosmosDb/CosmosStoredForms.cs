@@ -110,7 +110,10 @@ internal sealed class CosmosStoredForms
         : Of(TypeOf(asked)));
 
     /// <summary>Whether a document holds a member as an array, which has a length: the bytes of an array are a text, and a list a converter writes is what it writes.</summary>
-    public bool IsList(MemberInfo member) => Of(member) != CosmosStoredForm.OfTheMember && IsWalked(TypeOf(member)) && Opening(TypeOf(member)) == '[';
+    public bool IsList(MemberInfo member) => Of(member) != CosmosStoredForm.OfTheMember && IsList(TypeOf(member));
+
+    /// <summary>Whether a document holds what is of a type, and has no converter of its own, as an array.</summary>
+    public bool IsList(Type type) => IsWalked(type) && Opening(type) == '[';
 
     /// <summary>Whether a document holds what can be walked otherwise than as an object with the members its type has.</summary>
     public bool HasNoMembers(Type type) => IsWalked(type) && Opening(type) != '{';
@@ -127,12 +130,14 @@ internal sealed class CosmosStoredForms
                 return first;
             }
         }
-        catch (Exception failure) when (failure is NotSupportedException or InvalidOperationException or JsonException or Newtonsoft.Json.JsonException)
+        catch (Exception failure) when (failure is NotSupportedException or InvalidOperationException or JsonException or Newtonsoft.Json.JsonException or TargetInvocationException)
         {
-            // A serializer of the application's types alone is not asked with a sample of ours.
+            // A serializer of the application's types alone is not asked with a sample of ours, and a list may refuse to be empty.
         }
 
-        return Walked(asked) is { IsGenericType: true } pair && pair.GetGenericTypeDefinition() == typeof(KeyValuePair<,>) ? '{' : '[';
+        // Of .NET's own it is known; of the application's, nothing says.
+        return !asked.IsArray && !ValueInterpreter.IsCollection(asked) ? ' '
+            : Walked(asked) is { IsGenericType: true } pair && pair.GetGenericTypeDefinition() == typeof(KeyValuePair<,>) ? '{' : '[';
     });
 
     /// <summary>An empty one of a type that can be walked; <c>null</c> where nothing says how to make it.</summary>

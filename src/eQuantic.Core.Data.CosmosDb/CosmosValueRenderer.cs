@@ -689,16 +689,18 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     /// <summary>How many a list of the document holds.</summary>
     private Term Counted(QueryValue list)
     {
-        var stored = list switch
-        {
-            ColumnValue column => Of(column),
-            EnclosingValue outer => Of(outer),
-            _ => throw Unsupported("the count of a list that is not the document's own"),
-        };
+        var stored = Listed(list);
         return forms.IsList(stored.Member)
             ? new Term($"ARRAY_LENGTH({stored.Term.Sql})", stored.Term.Nullable)
             : throw Unsupported($"the count of '{stored.Member.Name}', which a document does not hold as an array");
     }
+
+    private Stored Listed(QueryValue list) => list switch
+    {
+        ColumnValue column => Of(column),
+        EnclosingValue outer => Of(outer),
+        _ => throw Unsupported("the count of a list that is not the document's own"),
+    };
 
     /// <summary>
     ///     What has to be there for a test to answer: C# throws over the count of a list that is null, so a document without the
@@ -719,7 +721,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         switch (value)
         {
             case FunctionValue { Function: ValueFunction.Count, Arguments: [var list] }:
-                return $"IS_ARRAY({(list is ColumnValue column ? Of(column) : Of((EnclosingValue)list)).Term.Sql})";
+                return $"IS_ARRAY({Listed(list).Term.Sql})";
             case FunctionValue function:
                 return function.Arguments.Select(Needed).Aggregate((string?)null, Both);
             case ArithmeticValue arithmetic:
@@ -731,7 +733,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case TruncatedValue truncated:
                 return Needed(truncated.Operand);
             case DefaultedValue defaulted:
-                return Needed(defaulted.Other) is { } other ? $"({Present(Value(defaulted.Value, null))} != null OR {other})" : null;
+                return Both(IsCount(defaulted.Value) ? null : Needed(defaulted.Value),
+                    Needed(defaulted.Other) is { } other ? $"({Present(Value(defaulted.Value, null))} != null OR {other})" : null);
             case ConditionalValue conditional:
                 var (whenTrue, otherwise) = (Needed(conditional.WhenTrue), Needed(conditional.Otherwise));
                 var test = Test(conditional.Test, definite: true);
@@ -741,6 +744,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             default:
                 return null;
         }
+
+        static bool IsCount(QueryValue value) => value is WidenedValue widened ? IsCount(widened.Operand) : value is FunctionValue { Function: ValueFunction.Count };
 
         bool Reads(QueryFilter test) => test is LogicalFilter logical ? logical.Operands.Any(Reads) : test is NegatedOrderFilter negated ? Reads(negated.Reversed) : Needed(test) is not null;
     }

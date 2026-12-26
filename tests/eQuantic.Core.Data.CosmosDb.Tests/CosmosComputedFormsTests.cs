@@ -92,6 +92,8 @@ public class Voyage : IEntity<string>, IPaid
 
     public IImmutableList<int> Gates { get; set; } = [];
 
+    public List<List<int>> Grid { get; set; } = [];
+
     /// <summary>A list whose type declares a count of its own.</summary>
     public JsonArray? Notes { get; set; }
 
@@ -189,6 +191,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Flags = index % 4 == 0 ? null : Enumerable.Repeat("f", index % 4 - 1).ToList(),
         Limit = (index % 5) switch { 0 => null, var limit => limit - 1 },
         Ports = Enumerable.Range(0, index % 3).ToHashSet(),
+        Grid = [.. Enumerable.Range(0, index % 3).Select(row => Enumerable.Range(0, row + 1).ToList())],
         Gates = [.. Enumerable.Range(0, index % 3)],
         Notes = [.. Enumerable.Range(0, index % 4).Select(note => (JsonNode)note)],
         Crew = index % 3 == 0 ? null : Enumerable.Repeat("c", index % 3).ToArray(),
@@ -348,6 +351,8 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Case("a list's Count beside a date", x => x.Stops.Count > 1 ? x.LeftAt > Midnight : x.Total > 3),
         Case("the Count of a list of a type with its own", x => x.Notes!.Count() * 2 > 3),
         Case("the Count of a set, and of a list that never changes", x => x.Ports.Count * 2 > 3 && x.Gates.Count > 1),
+        Case("the Count of a list in a list", x => x.Grid.Any(row => row.Count > 1)),
+        Case("the Count of a list in no list", x => new int[0].Contains((x.Flags ?? x.Crew!.ToList()).Count) || x.Total > 3, x => x.Total > 3),
         Case("a list's Count beside a function the SDK has", x => x.Stops.Count > x.Id.IndexOf("3")),
         Case("a text's Count()", x => x.Last!.Port!.Count() * 2 > 8, x => x.Last?.Port?.Length * 2 > 8),
         Case("a member of an interface", x => ((IPaid)x).PaidAt!.Value.Date == Midnight, x => x.PaidAt?.Date == Midnight),
@@ -488,6 +493,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
                      // Beside a member that may be null, whose lack the negation does answer for.
                      (x => x.Flags!.Count != x.Limit, x => x.Flags != null && x.Flags.Count != x.Limit), (x => !(x.Flags!.Count > x.Limit), x => x.Flags != null && !(x.Flags.Count > x.Limit)),
                      (x => !((x.Flags!.Count > 1 ? x.Total : 0) > 3), x => x.Flags != null && !((x.Flags.Count > 1 ? x.Total : 0) > 3)),
+                     (x => ((x.Flags!.Count * x.Limit) ?? 0) == 0, x => x.Flags != null && ((x.Flags.Count * x.Limit) ?? 0) == 0),
                      // Where the test says what a list that is not there counts for.
                      (x => (x.Flags == null ? 0 : x.Flags.Count) == 0, x => (x.Flags?.Count ?? 0) == 0), (x => ((int?)x.Flags!.Count ?? 0) * 2 < 3, x => (x.Flags?.Count ?? 0) * 2 < 3),
                      (x => !((x.Flags == null ? 0 : x.Flags.Count) > 1), x => !((x.Flags?.Count ?? 0) > 1)), (x => (x.Limit ?? x.Flags!.Count) == 1, x => (x.Limit ?? x.Flags?.Count) == 1),
@@ -536,7 +542,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
                  {
                      (x => x.Rank * 2 > 3, "'Rank' is a field"), (x => !(x.Rank * 2 > 3), "'Rank' is a field"), (x => x.Photo!.Length > 100, "does not hold as an array"),
                      (x => x.Seats!.Count > 1, "does not hold as an array"), (x => !(x.Seats!.Count * 2 > 3), "does not hold as an array"), (x => x.Notes!.Count * 2 > 3, "call Count()"),
-                     (x => x.Seats!.Keys.Count > 1, "call Count()"),
+                     (x => x.Seats!.Keys.Count > 1, "call Count()"), (x => x.Note!.Length > ((Cruise)x).Note.Year, "Test each apart"),
                  })
         {
             Assert.That(() => Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition)),

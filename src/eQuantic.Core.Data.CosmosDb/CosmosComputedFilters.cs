@@ -172,7 +172,9 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     private sealed class Taken : ExpressionVisitor
     {
         private readonly Dictionary<(ParameterExpression Owner, string Path), MemberExpression> _members = [];
+        private readonly Dictionary<(ParameterExpression Owner, string Path), MemberInfo> _read = [];
 
+        /// <exception cref="NotSupportedException">The test reads two members of one name, the second one hiding the first.</exception>
         public static IReadOnlyDictionary<(ParameterExpression Owner, string Path), MemberExpression> In(Expression test)
         {
             var taken = new Taken();
@@ -198,16 +200,31 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
                 }
             }
 
-            // One the type has is read as the type declares it, though the test names an interface's; one a derived type hides it with is not it.
-            if (current is ParameterExpression owner && Nullable.GetUnderlyingType(node.Member.DeclaringType!) is null && string.Join('.', parts) is var path
-                && (CosmosValueRenderer.Member(owner, path, _members)?.Member.DeclaringType is not { } declaring || (declaring != node.Member.DeclaringType && declaring.IsAssignableFrom(node.Member.DeclaringType)))
-                && !_members.ContainsKey((owner, path)))
+            if (current is ParameterExpression owner && Nullable.GetUnderlyingType(node.Member.DeclaringType!) is null)
             {
-                // The SDK has no "as", and a cast is as much to it: the member's name.
-                _members.Add((owner, path), (MemberExpression)new Casts().Visit(node));
+                Read((owner, string.Join('.', parts)), node);
             }
 
             return base.VisitMember(node);
+        }
+
+        private void Read((ParameterExpression Owner, string Path) key, MemberExpression node)
+        {
+            // One the type has is read as the type declares it, though the test names an interface's; one a derived type hides it with is not it.
+            var own = CosmosValueRenderer.Member(key.Owner, key.Path, new Dictionary<(ParameterExpression, string), MemberExpression>())?.Member;
+            var read = own is null || (own.DeclaringType != node.Member.DeclaringType && own.DeclaringType!.IsAssignableFrom(node.Member.DeclaringType)) ? node.Member : own;
+            if (!_read.TryAdd(key, read))
+            {
+                if (_read[key].DeclaringType != read.DeclaringType)
+                {
+                    throw new NotSupportedException($"A test on Cosmos DB reads one member named '{key.Path}', and '{node}' is another of that name. Test each apart.");
+                }
+            }
+            else if (read != own)
+            {
+                // The SDK has no "as", and a cast is as much to it: the member's name.
+                _members.Add(key, (MemberExpression)new Casts().Visit(node));
+            }
         }
 
         private sealed class Casts : ExpressionVisitor
@@ -272,9 +289,16 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
 
         /// <summary>x.Lines.Count: the SDK reads it as a member of the list, which no document has, and Count() as what it is.</summary>
         private Expression Counted(Expression node, Expression list) =>
-            forms is not null && list is MemberExpression { Member: var member } && !ValueInterpreter.IsCollection(member.DeclaringType) && forms.IsList(member) && CosmosStoredForms.Walked(list.Type) is { } element
+            forms is not null && CosmosStoredForms.Walked(list.Type) is { } element && Uncast(list) switch
+            {
+                MemberExpression { Member: var member } => !ValueInterpreter.IsCollection(member.DeclaringType) && forms.IsList(member),
+                // One of a list of lists.
+                var other => forms.IsList(other.Type),
+            }
                 ? Expression.Call(typeof(Enumerable), nameof(Enumerable.Count), [element], Visit(list))
                 : throw Refused(node, "the SDK reads it as a member of the list, which a document does not hold; call Count()");
+
+        private static Expression Uncast(Expression list) => list is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } cast ? Uncast(cast.Operand) : list;
 
         protected override Expression VisitBinary(BinaryExpression node) =>
             node.NodeType == ExpressionType.Divide && ValueInterpreter.Integral(node.Type) && node.ReadsParameter()
