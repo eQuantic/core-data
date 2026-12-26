@@ -3,6 +3,7 @@ using System.Globalization;
 using MySqlConnector;
 using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Relational;
+using eQuantic.Core.Data.Relational.Migration;
 using eQuantic.Core.Data.Relational.Translation;
 
 namespace eQuantic.Core.Data.MySql;
@@ -31,6 +32,9 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     public override SqlNamedLocks NamedLocks => MySqlNamedLocks.Instance;
+
+    /// <inheritdoc />
+    internal override SqlRepeatableSteps RepeatableSteps => new MySqlRepeatableSteps(this);
 
     /// <inheritdoc />
     public override string Quote(string identifier) => "`" + identifier.Replace("`", "``") + "`";
@@ -138,7 +142,7 @@ public class MySqlDialect : SqlDialect
             return CreateFilteredUniqueIndexSql(quotedName, quotedTable, columns, filter);
         }
 
-        // MySQL has no CREATE INDEX IF NOT EXISTS; the migration history guards re-runs.
+        // MySQL has no CREATE INDEX IF NOT EXISTS; a migration that runs again asks for the index first (RepeatableSteps).
         return $"CREATE {(unique ? "UNIQUE " : string.Empty)}INDEX {quotedName} ON {quotedTable} ({columns})";
     }
 

@@ -193,20 +193,25 @@ public sealed class MySqlTestServer
         TestDatabase.EnsureStarted("MySQL", _startupError);
     }
 
-    /// <summary>Creates a fresh, isolated database with the test model registered.</summary>
-    public static async Task<MySqlTestDatabase> NewDatabaseAsync(Action<IServiceCollection>? configure = null)
-    {
-        var name = "db_" + Guid.NewGuid().ToString("N");
-        await using (var connection = new MySqlConnection(AdminConnectionString))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = $"CREATE DATABASE {name}";
-            await command.ExecuteNonQueryAsync();
-        }
+    /// <summary>Has the server answer nothing for a while (<see cref="ServerStall" />).</summary>
+    /// <param name="length">How long.</param>
+    public static Task<IAsyncDisposable> StallAsync(TimeSpan length) => ServerStall.BeginAsync(_container!, length);
 
-        var builder = new MySqlConnectionStringBuilder(AdminConnectionString) { Database = name, AllowLoadLocalInfile = true };
-        return new MySqlTestDatabase(builder.ConnectionString, configure);
+    /// <summary>Creates a fresh, isolated database with the test model registered.</summary>
+    public static async Task<MySqlTestDatabase> NewDatabaseAsync(Action<IServiceCollection>? configure = null) =>
+        new(new MySqlConnectionStringBuilder(await NewConnectionStringAsync()) { AllowLoadLocalInfile = true }.ConnectionString, configure);
+
+    /// <summary>A fresh database, as the string that opens it.</summary>
+    public static async Task<string> NewConnectionStringAsync()
+    {
+        EnsureAvailable();
+        var name = "db_" + Guid.NewGuid().ToString("N");
+        await using var connection = new MySqlConnection(AdminConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"CREATE DATABASE {name}";
+        await command.ExecuteNonQueryAsync();
+        return new MySqlConnectionStringBuilder(AdminConnectionString) { Database = name }.ConnectionString;
     }
 }
 

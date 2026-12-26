@@ -33,6 +33,8 @@
     <ItemGroup>
         <!-- One rule for a database that did not start: skipped on a machine without Docker, failed in CI. -->
         <Compile Include="../Shared/TestDatabase.cs" Link="Shared/TestDatabase.cs" />
+        <Compile Include="../Shared/ServerStall.cs" Link="Shared/ServerStall.cs" />
+        <Compile Include="../Shared/MigrationTimeoutSuite.cs" Link="Shared/MigrationTimeoutSuite.cs" />
         <Compile Include="../Shared/RelatedMemberSuite.cs" Link="Shared/RelatedMemberSuite.cs" />
         <Compile Include="../Shared/CustomizationContract.cs" Link="Shared/CustomizationContract.cs" />
         <Compile Include="../Shared/NegatedFilterContract.cs" Link="Shared/NegatedFilterContract.cs" />

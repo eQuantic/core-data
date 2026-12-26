@@ -99,6 +99,18 @@ Neither engine has them, and the same migration still means the same:
 - **`Filtered(x => …)` on an index that is not unique** only says which rows are worth indexing. The index
   covers them all: it answers the same queries and takes more room.
 
+## Migrations
+
+Both engines commit DDL as it runs, so a migration that fails keeps the steps before the failure, and
+[runs again from there](../migrations/index.md#after-a-failure-on-mysql-and-mariadb). Two things follow:
+
+- **An index that is already there** is compared by the server itself: the migration creates the declared
+  one on an empty temporary table with the same columns, and reads both definitions back. The account
+  that migrates needs the `CREATE TEMPORARY TABLES` privilege for it, and only when an index of that name
+  exists.
+- **A table is created with its foreign keys**, in one statement. When it references a table that a later
+  step creates, `foreign_key_checks` is off for that statement and goes back to what it was right after.
+
 ## Honest refusals you may meet
 
 > `MySQL has no 'Gin' index structure; use a default index, or the store's native tooling via Run(...).`

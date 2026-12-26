@@ -192,20 +192,25 @@ public sealed class SqlServerTestServer
         TestDatabase.EnsureStarted("SQL Server", _startupError);
     }
 
-    /// <summary>Creates a fresh, isolated database with the test model registered.</summary>
-    public static async Task<SqlServerTestDatabase> NewDatabaseAsync(Action<IServiceCollection>? configure = null)
-    {
-        var name = "db_" + Guid.NewGuid().ToString("N");
-        await using (var connection = new SqlConnection(AdminConnectionString))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = $"CREATE DATABASE {name}";
-            await command.ExecuteNonQueryAsync();
-        }
+    /// <summary>Has the server answer nothing for a while (<see cref="ServerStall" />).</summary>
+    /// <param name="length">How long.</param>
+    public static Task<IAsyncDisposable> StallAsync(TimeSpan length) => ServerStall.BeginAsync(_container!, length);
 
-        var builder = new SqlConnectionStringBuilder(AdminConnectionString) { InitialCatalog = name };
-        return new SqlServerTestDatabase(builder.ConnectionString, configure);
+    /// <summary>Creates a fresh, isolated database with the test model registered.</summary>
+    public static async Task<SqlServerTestDatabase> NewDatabaseAsync(Action<IServiceCollection>? configure = null) =>
+        new(await NewConnectionStringAsync(), configure);
+
+    /// <summary>A fresh database, as the string that opens it.</summary>
+    public static async Task<string> NewConnectionStringAsync()
+    {
+        EnsureAvailable();
+        var name = "db_" + Guid.NewGuid().ToString("N");
+        await using var connection = new SqlConnection(AdminConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"CREATE DATABASE {name}";
+        await command.ExecuteNonQueryAsync();
+        return new SqlConnectionStringBuilder(AdminConnectionString) { InitialCatalog = name }.ConnectionString;
     }
 }
 
