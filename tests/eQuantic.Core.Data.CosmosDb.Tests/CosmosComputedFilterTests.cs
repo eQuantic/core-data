@@ -145,8 +145,8 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
         (x => x.Quantity / (x.Name!.IndexOf("o") + 2) > 1, "the fraction C# drops"),
         (x => Math.Round(x.Total * x.Name!.IndexOf("o")) == 2, "away from zero"),
         (x => x.Name![0] == 'o', "Substring"),
-        (x => x.Name!.Trim().StartsWith(null!), "a null text"),
-        (x => x.Quantity > 100 || !x.Name!.Trim().Contains(null!), "a null text"),
+        (x => x.Name!.Trim().StartsWith(null!), "null"),
+        (x => x.Quantity > 100 || !x.Name!.Trim().Contains(null!), "null"),
     ];
 
     /// <summary>The SDK takes each of these, and answers it wrongly without a word.</summary>

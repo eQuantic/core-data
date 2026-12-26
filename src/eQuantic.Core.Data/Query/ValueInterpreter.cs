@@ -371,7 +371,8 @@ internal static class ValueInterpreter
         Expression? current = member;
         while (current is MemberExpression access)
         {
-            if (MemberFunction(access) is not null || Nullable.GetUnderlyingType(access.Member.DeclaringType ?? typeof(object)) is not null)
+            // What .NET's own types say of a value (a date's Millisecond, a span's TotalDays) is computed from it, and no column.
+            if (access.Member.DeclaringType is null or { Namespace: nameof(System) })
             {
                 return null;
             }

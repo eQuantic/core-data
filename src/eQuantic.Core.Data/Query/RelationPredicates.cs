@@ -423,8 +423,20 @@ public static class RelationPredicates
             Expression With(Expression value) =>
                 new Substitute(finder.Found, value.Type == finder.Found.Type ? value : Expression.Convert(value, finder.Found.Type)).Visit(atom);
 
-            static Expression Either(Expression test, Expression otherwise, Expression whenTrue, Expression whenFalse) =>
-                PredicateNormalizer.Settled(Expression.OrElse(Expression.AndAlso(test, whenTrue), Expression.AndAlso(otherwise, whenFalse)));
+            Expression Either(Expression test, Expression otherwise, Expression whenTrue, Expression whenFalse) =>
+                PredicateNormalizer.Settled(Expression.OrElse(Expression.AndAlso(Exact(test), whenTrue), Expression.AndAlso(Exact(otherwise), whenFalse)));
+
+            // One side of a choice is taken for every row. An equality is written as the negation of its opposite, which is the
+            // same question everywhere but on Cosmos DB: there a negated test alone answers for a document without the member.
+            Expression Exact(Expression test) => test switch
+            {
+                BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } logical =>
+                    logical.Update(Exact(logical.Left), logical.Conversion, Exact(logical.Right)),
+                BinaryExpression { NodeType: ExpressionType.Equal or ExpressionType.NotEqual } equality when !Crosses(equality) && MissingReference(equality) is null =>
+                    Expression.Not(Expression.MakeBinary(equality.NodeType == ExpressionType.Equal ? ExpressionType.NotEqual : ExpressionType.Equal,
+                        equality.Left, equality.Right, equality.IsLiftedToNull, null)),
+                _ => test,
+            };
         }
 
         /// <summary>Whether a choice reads a related row on one side only, or by whether there is one.</summary>
