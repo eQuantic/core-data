@@ -274,6 +274,7 @@ public static class ComputedFilterShapes
         Case("a remainder", x => x.Quantity % 2 == 0),
         Case("a remainder of negatives", x => x.Quantity % 2 == -1),
         Case("a remainder of decimals", x => x.Total % 2 == 0.5m),
+        Case("a remainder of decimals that leaves nothing", x => x.Total % 2 == 0),
         Case("a remainder of decimals by a tenth", x => x.Total % 0.1m == 0),
         Case("a remainder of decimals by more than a tenth", x => x.Total % 0.3m == 0.1m),
         Case("a remainder of doubles", x => x.Weight % 2 == 0.5),
