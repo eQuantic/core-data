@@ -169,8 +169,17 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     /// <summary>A date that is not stored as one is refused.</summary>
     private static bool NotHeldOtherwise(ColumnValue column) => false;
 
+    private const int LongestOfRanges = 256;
+
     private string Among(ValueInFilter among, bool definite)
     {
+        // JSON has neither NaN nor infinity, so no document holds one.
+        among = new ValueInFilter(among.Value, among.Values.Where(each => each switch
+        {
+            float single => float.IsFinite(single),
+            double number => double.IsFinite(number),
+            _ => true,
+        }).Distinct().ToList());
         if (among.Values.Count == 0)
         {
             return "false";
@@ -184,9 +193,12 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             return Test(new LogicalFilter(LogicalOperator.Or, ranges!), definite);
         }
 
-        // So is each of a list of dates, or of floats, that a member of the document is, or is not, one of.
+        // Two bounds each make a long list of floats a longer query than Cosmos DB takes: there each document's is rounded instead, off no index.
+        _singles |= IsSingle(among.Value.Type) && among.Values.Count > LongestOfRanges;
+
+        // So is each of a list of dates, or of a few floats, that a member of the document is, or is not, one of.
         if (among.Value is ColumnValue column
-            && (Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (Of(column).Term.Form == CosmosStoredForm.Value && IsSingle(column.Type))))
+            && (Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (!_singles && Of(column).Term.Form == CosmosStoredForm.Value && IsSingle(column.Type))))
         {
             return Test(new LogicalFilter(LogicalOperator.Or, among.Values.Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList()), definite);
         }

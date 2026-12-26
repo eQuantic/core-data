@@ -151,6 +151,18 @@ public abstract class SqlDialect
     /// <param name="columns">The columns, in the order they are read.</param>
     internal string Selected(IEnumerable<RelationalColumn> columns) => string.Join(", ", columns.Select(Selected));
 
+    /// <summary>Whether the server has the numbers that are none (<c>NaN</c>) or past any (infinity). One that has not refuses them as a parameter.</summary>
+    internal virtual bool HoldsAnyFloatingNumber => true;
+
+    /// <summary>Whether a column of the server may hold a value.</summary>
+    /// <param name="value">A value in the form the column stores.</param>
+    internal bool MayHold(object? value) => HoldsAnyFloatingNumber || value switch
+    {
+        double number => double.IsFinite(number),
+        float number => float.IsFinite(number),
+        _ => true,
+    };
+
     /// <summary>What two numbers make, in the digits C# keeps of it: an engine may compute two floats as doubles.</summary>
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type C# gives it.</param>
@@ -160,12 +172,8 @@ public abstract class SqlDialect
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type it has.</param>
     internal string Sum(string value, Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float)
-        ? Added($"SUM({Widened(value, typeof(float), typeof(double))})")
+        ? Widened($"SUM({Widened(value, typeof(float), typeof(double))})", typeof(double), typeof(float))
         : $"SUM({value})";
-
-    /// <summary>The float a sum of floats is, added as doubles.</summary>
-    /// <param name="sum">The rendered sum.</param>
-    internal virtual string Added(string sum) => Widened(sum, typeof(double), typeof(float));
 
     /// <summary>What a division computed in a type divides: the number in that type.</summary>
     /// <param name="value">The rendered number.</param>

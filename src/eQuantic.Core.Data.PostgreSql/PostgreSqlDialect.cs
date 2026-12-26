@@ -170,7 +170,7 @@ public sealed class PostgreSqlDialect : SqlDialect
     };
 
     /// <inheritdoc />
-    internal override string FormerLiteral(object? value) => value is float ? base.Literal(value) : Literal(value);
+    internal override string FormerLiteral(object? value) => value is float single && float.IsFinite(single) ? base.Literal(value) : Literal(value);
 
     /// <inheritdoc />
     /// <remarks>An array literal takes the type of its elements (<c>text[]</c> for quoted ones), so it is cast to the column's.</remarks>

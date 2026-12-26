@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using eQuantic.Core.Data.ComputedFilters.Contract;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
+using eQuantic.Core.Data.Repository.Read;
 using Microsoft.Extensions.DependencyInjection;
 using MySqlConnector;
 
@@ -29,6 +30,18 @@ public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
 
         Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Code == "huge" && x.Draft * 2f > 5f)).Select(row => row.Draft), Is.EquivalentTo(new[] { 3e38f, 3.1e38f }));
         Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Code == "huge" && x.Draft * 2f < -5f)).Select(row => row.Draft), Is.EqualTo(new[] { -3e38f }));
+        Assert.That(await Shipments(scope).GetFilteredAsync(x => x.Code == "huge" && x.Draft > 0f && (x.Draft * 2f <= float.MaxValue || x.Draft * 2f == float.MaxValue)), Is.Empty, "infinity is past the largest one");
+        Assert.That(await ((IAggregateReadRepository<Shipment>)Shipments(scope)).MaxAsync(x => x.Draft * 2f, new QueryOptions<Shipment>().Where(x => x.Code == "huge")), Is.EqualTo(float.PositiveInfinity));
+        // Written once, one computed of many fails on MySQL as on the other engines, and is the largest one on MariaDB.
+        Expression<Func<Shipment, bool>> many = x => x.Code == "huge" && (((((x.Draft * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f + 1f) * 2f > 5f;
+        if (this is MySqlComputedFilterTests)
+        {
+            Assert.That(() => Shipments(scope).GetFilteredAsync(many), Throws.InstanceOf<MySqlException>());
+        }
+        else
+        {
+            Assert.That((await Shipments(scope).GetFilteredAsync(many)).Select(row => row.Draft), Is.EquivalentTo(new[] { 3e38f, 3.1e38f }));
+        }
         Assert.That(await Shipments(scope).SumAsync(x => x.Draft, new QueryOptions<Shipment>().Where(x => x.Code == "huge" && x.Draft > 0f)), Is.EqualTo(float.PositiveInfinity));
     }
 

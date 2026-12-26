@@ -263,6 +263,26 @@ public abstract class ComputedFilterContract
         }
     }
 
+    /// <summary>MySQL and SQL Server have no NaN, and refuse it as a parameter: no row of theirs is one.</summary>
+    [Test]
+    public async Task A_list_with_a_float_that_is_no_number_is_asked_for_the_others()
+    {
+        using var scope = await ReadingAsync();
+        var rows = InMemory();
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => new[] { 2.5, double.NaN }.Contains(x.Draft), x => !new[] { 0.1f, float.NaN }.Contains(x.Draft), x => new float?[] { 0.7f, float.PositiveInfinity, null }.Contains(x.Keel),
+                     x => new[] { 2.5f, float.NaN }.Contains(x.Draft * 1f), x => new[] { double.NaN, rows[0].Weight }.Contains(x.Weight),
+                 })
+        {
+            var expected = rows.Where(filter.Compile()).Select(row => row.Id).ToList();
+            Assert.That(expected, Has.Count.InRange(1, rows.Count - 1), $"{filter}: what no row, or every row, passes proves nothing");
+            Assert.That((await Shipments(scope).GetFilteredAsync(filter)).Select(row => row.Id), Is.EquivalentTo(expected), filter.ToString());
+        }
+
+        Assert.That(await Shipments(scope).CountAsync(new QueryOptions<Shipment>().Where(x => new[] { float.NaN }.Contains(x.Draft))), Is.Zero);
+    }
+
     /// <summary>A rule has its number written in it, where a server may read <c>0.1</c> as a decimal, and <c>1E-05</c> as a double.</summary>
     [Test]
     public async Task A_rule_over_a_float_holds_a_row_as_it_is_written()

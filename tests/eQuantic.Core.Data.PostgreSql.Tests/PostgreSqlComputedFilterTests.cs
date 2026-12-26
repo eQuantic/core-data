@@ -61,9 +61,19 @@ public sealed class PostgreSqlComputedFilterTests : ComputedFilterContract
             await scope.ServiceProvider.GetRequiredService<IUpsertRepository<Shipment, string>>().UpsertAsync(row, x => x.Code, conflictFilter: filter);
         }
 
+        // A number past any is written in quotes, in either form.
+        using (var scope = newScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IMigrationExecutor>().ApplyAsync(new MigrationBuilder()
+                .For<Shipment>(shipment => shipment.Index(x => x.Name, options => options.Unique().Named("ux_finite").Filtered(x => x.Keel < float.PositiveInfinity))).Operations);
+            var row = ComputedFilterShapes.Rows()[0];
+            (row.Id, row.Code, row.Name, row.Keel) = ("finite", "finite", "finite", 0.1f);
+            await scope.ServiceProvider.GetRequiredService<IUpsertRepository<Shipment, string>>().UpsertAsync(row, x => x.Name!, conflictFilter: x => x.Keel < float.PositiveInfinity);
+        }
+
         // An index in the former form holds no such row, since 0.7f is not 0.7: each upsert inserts one, as it did.
         using var reading = newScope();
-        Assert.That((await Shipments(reading).GetAllAsync()).Select(row => (row.Id, row.Quantity)).Order(),
+        Assert.That((await Shipments(reading).GetFilteredAsync(x => x.Code == "light")).Select(row => (row.Id, row.Quantity)).Order(),
             Is.EqualTo(formerForm ? new[] { ("light1", 1), ("light2", 2) } : [("light1", 2)]));
     }
 

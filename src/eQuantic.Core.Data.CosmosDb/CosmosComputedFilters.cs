@@ -159,7 +159,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         // The SDK writes a float with the digits of a double (0.10000000149011612), where the serializer gave the document its own (0.1).
         ComparisonFilter { Value: float single } comparison => float.IsFinite(single) && IsNumber(comparison.Member, row, taken),
         InFilter among when among.Values.Any(value => value is float) =>
-            among.Values.All(value => value is null || (value is float single && float.IsFinite(single))) && IsNumber(among.Member, row, taken),
+            among.Values.All(value => value is null or float) && IsNumber(among.Member, row, taken),
         // The SDK compares a date as its text, and "10:00:00Z" is after "10:00:00.5Z" as one.
         ComparisonFilter { Value: DateTime or DateTimeOffset } comparison => IsText(comparison.Member, row, taken, ordered: true),
         InFilter among => among.Values.Any(value => value is DateTime or DateTimeOffset) && IsText(among.Member, row, taken, ordered: true),

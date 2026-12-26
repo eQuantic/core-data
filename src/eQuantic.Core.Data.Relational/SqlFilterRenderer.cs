@@ -417,8 +417,8 @@ internal static class SqlFilterRenderer
                 return Visit(apart, nulls);
             }
 
-            var values = among.Values.Where(value => value is not null).ToList();
-            var hasNull = values.Count != among.Values.Count;
+            var values = among.Values.Where(value => value is not null && dialect.MayHold(value)).ToList();
+            var hasNull = among.Values.Any(value => value is null);
             if (values.Count == 0)
             {
                 return hasNull ? Values(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(null, typeof(object))), nulls) : dialect.FalseLiteral;
@@ -557,8 +557,9 @@ internal static class SqlFilterRenderer
 
         string In(InFilter inFilter, NullAnswer nulls)
         {
-            var values = inFilter.Values.Where(value => value is not null).ToList();
-            var hasNull = inFilter.Values.Count != values.Count;
+            // No row holds what its server has not, so nothing equals it.
+            var values = inFilter.Values.Where(value => value is not null).Select(value => Stored(inFilter.Member, value)).Where(dialect.MayHold).ToList();
+            var hasNull = inFilter.Values.Any(value => value is null);
             var column = Column(inFilter.Member);
 
             if (values.Count == 0)
@@ -566,7 +567,7 @@ internal static class SqlFilterRenderer
                 return hasNull ? $"{column} IS NULL" : dialect.FalseLiteral;
             }
 
-            var list = $"{column} IN ({string.Join(", ", values.Select(value => Bind(Stored(inFilter.Member, value))))})";
+            var list = $"{column} IN ({string.Join(", ", values.Select(Bind))})";
             return hasNull ? $"({list} OR {column} IS NULL)" : Answered(list, inFilter.Member, nulls);
         }
 

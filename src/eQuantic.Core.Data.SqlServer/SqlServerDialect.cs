@@ -256,6 +256,9 @@ public class SqlServerDialect : SqlDialect
     }
 
     /// <inheritdoc />
+    internal override bool HoldsAnyFloatingNumber => false;
+
+    /// <inheritdoc />
     /// <remarks>
     ///     SQL Server booleans are <c>bit</c>: literals inline as <c>1</c>/<c>0</c>. Text inlines as Unicode
     ///     (<c>N'…'</c>), as a bound value travels: a plain literal would pass through the database's code page. A float is

@@ -109,8 +109,21 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
             }
         }
 
-        var many = Enumerable.Range(1, 1000).Select(tenth => tenth / 10f).ToArray();
-        Assert.That((await Shipments.GetFilteredAsync(Within(partition, x => many.Contains(x.Draft)))).Count(), Is.EqualTo(rows.Count), "one of a long list");
+        // A short list is asked for by ranges, and a long one is not; JSON has no NaN, which equals no document's.
+        foreach (var length in new[] { 1, 40, 1000, 5000 })
+        {
+            var tenths = Enumerable.Range(1, length).Select(tenth => (float?)(tenth / 10f)).Append(float.NaN).ToArray();
+            var orNone = tenths.Append(null).ToArray();
+            var doubles = Enumerable.Range(1, length).Select(tenth => (double)(tenth / 10f)).Append(double.NaN).ToArray();
+            foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                     {
+                         x => tenths.Contains(x.Keel), x => !tenths.Contains(x.Keel), x => orNone.Contains(x.Keel), x => !orNone.Contains(x.Keel), x => doubles.Contains(x.Draft),
+                     })
+            {
+                Assert.That((await Shipments.GetFilteredAsync(Within(partition, filter))).Select(row => row.Id),
+                    Is.EquivalentTo(rows.Where(filter.Compile()).Select(row => row.Id)), $"{filter} of {length}");
+            }
+        }
 
         // Found as nothing, and then as what the increment made of it.
         var none = rows.Count(row => row.Keel == 0f);

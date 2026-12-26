@@ -185,16 +185,18 @@ public class MySqlDialect : SqlDialect
     /// <inheritdoc />
     /// <remarks>
     ///     Two floats are computed as doubles, whose digits a float has not. Past the largest float C# has infinity, which the
-    ///     server has not, and a cast fails the statement: it is the largest one here.
+    ///     server has not: there it stays the double it is, which is past every float too. That writes the number three times, so
+    ///     what is computed of many is cast alone, and one past the largest float fails the statement on MySQL, as on the other
+    ///     engines, and is the largest one on MariaDB.
     /// </remarks>
-    internal override string InItsDigits(string value, Type type) =>
-        IsSingle(type) ? $"CAST(LEAST(GREATEST({value}, -{LargestSingle}), {LargestSingle}) AS float)" : value;
+    internal override string InItsDigits(string value, Type type) => !IsSingle(type) ? value
+        : value.Length > LongestWrittenAgain ? $"CAST({value} AS float)"
+        : $"IF(ABS({value}) > 3.4028234663852886E38, {value}, CAST({value} AS float))";
+
+    private const int LongestWrittenAgain = 500;
 
     /// <inheritdoc />
-    /// <remarks>One past the largest float stays the double it is, and is read as infinity.</remarks>
-    internal override string Added(string sum) => $"IF(ABS({sum}) > {LargestSingle}, {sum}, CAST({sum} AS float))";
-
-    private const string LargestSingle = "3.4028234663852886E38";
+    internal override bool HoldsAnyFloatingNumber => false;
 
     private static bool IsSingle(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float);
 
