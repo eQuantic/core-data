@@ -404,7 +404,7 @@ internal sealed class MongoValueRenderer(Type document)
         {
             var owner = Nullable.GetUnderlyingType(current.Type) is null ? current : Expression.Property(current, "Value");
             // ((Cruise)x).Boards: the driver knows a type its documents are taken for.
-            current = owner.Type.GetProperty(name) is not null || owner.Type.GetField(name) is not null
+            current = owner.Type.GetMember(name, MemberTypes.Property | MemberTypes.Field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).Length > 0
                 ? Expression.PropertyOrField(owner, name)
                 : throw Unsupported($"'{path}', which is no member of a '{document.Name}'");
         }

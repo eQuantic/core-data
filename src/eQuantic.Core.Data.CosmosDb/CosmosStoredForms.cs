@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -108,36 +109,50 @@ internal sealed class CosmosStoredForms
         : ConverterOf(asked) is not null ? CosmosStoredForm.OfTheMember
         : Of(TypeOf(asked)));
 
-    /// <summary>Whether a document holds a type as an array, which has a length: the bytes of an array are a text, and a list the model converts is what it is converted to.</summary>
-    public bool IsList(Type type) => Opening(type) == '[';
+    /// <summary>Whether a document holds a member as an array, which has a length: the bytes of an array are a text, and a list a converter writes is what it writes.</summary>
+    public bool IsList(MemberInfo member) => Of(member) != CosmosStoredForm.OfTheMember && IsWalked(TypeOf(member)) && Opening(TypeOf(member)) == '[';
 
-    /// <summary>Whether a document may hold what can be walked otherwise than as an object with the members its type has.</summary>
-    public bool HasNoMembers(Type type) => type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type) && Opening(type) != '{';
+    /// <summary>Whether a document holds what can be walked otherwise than as an object with the members its type has.</summary>
+    public bool HasNoMembers(Type type) => IsWalked(type) && Opening(type) != '{';
 
-    /// <summary>What opens the text of a type that can be walked: an empty one is written to see. A blank, where none can be made or written.</summary>
-    private char Opening(Type type) => type == typeof(string) || !typeof(IEnumerable).IsAssignableFrom(type) ? ' ' : _opening.GetOrAdd(type, asked =>
+    private static bool IsWalked(Type type) => type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type);
+
+    /// <summary>What opens the text of a type that can be walked: an empty one is written to see.</summary>
+    private char Opening(Type type) => _opening.GetOrAdd(type, asked =>
     {
         try
         {
-            return Empty(asked) is { } empty && Written.MakeGenericMethod(asked).Invoke(this, BindingFlags.DoNotWrapExceptions, null, [empty], null) is string and [var first, ..] ? first : ' ';
+            if (Empty(asked) is { } empty && Written.MakeGenericMethod(asked).Invoke(this, BindingFlags.DoNotWrapExceptions, null, [empty], null) is string and [var first, ..])
+            {
+                return first;
+            }
         }
         catch (Exception failure) when (failure is NotSupportedException or InvalidOperationException or JsonException or Newtonsoft.Json.JsonException)
         {
-            return ' ';
+            // A serializer of the application's types alone is not asked with a sample of ours.
         }
+
+        return Walked(asked) is { IsGenericType: true } pair && pair.GetGenericTypeDefinition() == typeof(KeyValuePair<,>) ? '{' : '[';
     });
 
+    /// <summary>An empty one of a type that can be walked; <c>null</c> where nothing says how to make it.</summary>
     private static object? Empty(Type type)
     {
-        if (Walked(type) is { } element && Array.CreateInstance(element, 0) is var none && type.IsInstanceOfType(none))
-        {
-            return none;
-        }
+        var none = Walked(type) is { } element ? Array.CreateInstance(element, 0) : null;
+        object?[] made =
+        [
+            none,
+            .. none is null ? [] : new[] { typeof(HashSet<>), typeof(ImmutableList<>), typeof(ImmutableHashSet<>) }.Select(list => Shared(list.MakeGenericType(Walked(type)!)) ?? Activator.CreateInstance(list.MakeGenericType(Walked(type)!))),
+            Shared(type),
+        ];
+        return made.FirstOrDefault(type.IsInstanceOfType)
+               ?? (type.IsAbstract ? null
+                   : type.GetConstructors().Select(constructor => (constructor, parameters: constructor.GetParameters())).OrderBy(each => each.parameters.Length)
+                       .Where(each => each.parameters.All(parameter => parameter.HasDefaultValue) || (each.parameters is [var only] && only.ParameterType.IsInstanceOfType(none)))
+                       .Select(each => each.constructor.Invoke([.. each.parameters.Select(parameter => parameter.HasDefaultValue ? parameter.DefaultValue : none)])).FirstOrDefault());
 
-        return type.GetField("Empty", BindingFlags.Public | BindingFlags.Static)?.GetValue(null)
-               ?? (type.IsAbstract ? null : type.GetConstructors().FirstOrDefault(constructor => constructor.GetParameters().All(parameter => parameter.HasDefaultValue)) is { } made
-                   ? made.Invoke([.. made.GetParameters().Select(parameter => parameter.DefaultValue)])
-                   : null);
+        static object? Shared(Type type) => type.GetField(nameof(Empty), BindingFlags.Public | BindingFlags.Static)?.GetValue(null)
+                                            ?? type.GetProperty(nameof(Empty), BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
     }
 
     /// <summary>What a type that can be walked holds.</summary>

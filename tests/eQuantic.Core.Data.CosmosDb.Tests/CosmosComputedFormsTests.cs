@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq.Expressions;
 using System.Text.Json.Nodes;
@@ -83,6 +84,14 @@ public class Voyage : IEntity<string>, IPaid
 
     public Dictionary<string, int>? Seats { get; set; }
 
+    public int? Limit { get; set; }
+
+    public string? Note { get; set; }
+
+    public System.Collections.Generic.ISet<int> Ports { get; set; } = new HashSet<int>();
+
+    public IImmutableList<int> Gates { get; set; } = [];
+
     /// <summary>A list whose type declares a count of its own.</summary>
     public JsonArray? Notes { get; set; }
 
@@ -110,6 +119,10 @@ public sealed class Cruise : Voyage
     public int Decks { get; set; }
 
     public DateTime? Docks { get; set; }
+
+    /// <summary>A date where the voyage has a text.</summary>
+    [StoredAs("cruiseNote")]
+    public new DateTime Note { get; set; }
 }
 
 /// <summary>A stop, a part of its voyage's document.</summary>
@@ -174,6 +187,9 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Fee = (index % 7) switch { 0 => null, 1 => 0.1m, 2 => 0.2m, 3 => 0.3m, 4 => 200000000000001m, 5 => -10.9m, _ => 19.99m },
         Draft = Drafts[index % Drafts.Length],
         Flags = index % 4 == 0 ? null : Enumerable.Repeat("f", index % 4 - 1).ToList(),
+        Limit = (index % 5) switch { 0 => null, var limit => limit - 1 },
+        Ports = Enumerable.Range(0, index % 3).ToHashSet(),
+        Gates = [.. Enumerable.Range(0, index % 3)],
         Notes = [.. Enumerable.Range(0, index % 4).Select(note => (JsonNode)note)],
         Crew = index % 3 == 0 ? null : Enumerable.Repeat("c", index % 3).ToArray(),
         Stops = Enumerable.Range(0, index % 4).Select(stop => new Stop
@@ -331,6 +347,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         Case("divided by a list's Count", x => x.Total / x.Stops.Count > 5, x => x.Stops.Count > 0 && x.Total / x.Stops.Count > 5),
         Case("a list's Count beside a date", x => x.Stops.Count > 1 ? x.LeftAt > Midnight : x.Total > 3),
         Case("the Count of a list of a type with its own", x => x.Notes!.Count() * 2 > 3),
+        Case("the Count of a set, and of a list that never changes", x => x.Ports.Count * 2 > 3 && x.Gates.Count > 1),
         Case("a list's Count beside a function the SDK has", x => x.Stops.Count > x.Id.IndexOf("3")),
         Case("a text's Count()", x => x.Last!.Port!.Count() * 2 > 8, x => x.Last?.Port?.Length * 2 > 8),
         Case("a member of an interface", x => ((IPaid)x).PaidAt!.Value.Date == Midnight, x => x.PaidAt?.Date == Midnight),
@@ -468,6 +485,12 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
                      (x => !(x.Flags!.Count * 2 > 3), x => x.Flags?.Count * 2 <= 3), (x => !(x.Flags!.Count > 1), x => x.Flags?.Count <= 1), (x => !(x.Flags!.Count() > 1), x => x.Flags?.Count <= 1),
                      (x => x.Flags!.Count == 2 || x.LeftAt.Year < 1600, x => x.Flags?.Count == 2 || x.LeftAt.Year < 1600), (x => x.Flags!.Count % 2 != 0, x => x.Flags?.Count % 2 == 1),
                      (x => x.Crew!.Length > 1, x => x.Crew?.Length > 1), (x => !(x.Crew!.Length * 2 > 3), x => x.Crew?.Length * 2 <= 3),
+                     // Beside a member that may be null, whose lack the negation does answer for.
+                     (x => x.Flags!.Count != x.Limit, x => x.Flags != null && x.Flags.Count != x.Limit), (x => !(x.Flags!.Count > x.Limit), x => x.Flags != null && !(x.Flags.Count > x.Limit)),
+                     (x => !((x.Flags!.Count > 1 ? x.Total : 0) > 3), x => x.Flags != null && !((x.Flags.Count > 1 ? x.Total : 0) > 3)),
+                     // Where the test says what a list that is not there counts for.
+                     (x => (x.Flags == null ? 0 : x.Flags.Count) == 0, x => (x.Flags?.Count ?? 0) == 0), (x => ((int?)x.Flags!.Count ?? 0) * 2 < 3, x => (x.Flags?.Count ?? 0) * 2 < 3),
+                     (x => !((x.Flags == null ? 0 : x.Flags.Count) > 1), x => !((x.Flags?.Count ?? 0) > 1)), (x => (x.Limit ?? x.Flags!.Count) == 1, x => (x.Limit ?? x.Flags?.Count) == 1),
                  })
         {
             var found = await Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition));
@@ -483,7 +506,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
         var container = Database.GetContainer(CosmosTestServer.ContainerName);
         for (var index = 0; index < 4; index++)
         {
-            var cruise = new Cruise { Id = $"c{index}", Category = partition, Boards = Midnight.AddMilliseconds(index * 500 - 500), Decks = index, Docks = index % 2 == 0 ? null : Midnight.AddYears(index - 1) };
+            var cruise = new Cruise { Id = $"c{index}", Category = partition, Boards = Midnight.AddMilliseconds(index * 500 - 500), Decks = index, Note = Midnight.AddMilliseconds(index * 500), Docks = index % 2 == 0 ? null : Midnight.AddYears(index - 1) };
             await container.CreateItemAsync(cruise, new PartitionKey(partition));
         }
 
@@ -497,7 +520,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
                      // A voyage has no decks: it meets neither the test nor its negation, so that no write takes it.
                      (x => !(((Cruise)x).Decks * 2 > 3), "c0 c1"), (x => !(((Cruise)x).Decks > 2), "c0 c1 c2"), (x => !(((Cruise)x).Boards > Midnight), "c0 c1"), (x => ((Cruise)x).Boards != Midnight, "c0 c2 c3"),
                      (x => ((Cruise)x).Docks.HasValue ? ((Cruise)x).Docks!.Value.Year == 2026 : ((Cruise)x).Decks == 2, "c1 c2"), (x => ((Cruise)x).Docks!.Value.AddDays(1) > Midnight.AddYears(1), "c3"),
-                     (x => ((Span)x.Period!).From > Midnight, ""),
+                     (x => ((Span)x.Period!).From > Midnight, ""), (x => ((Cruise)x).Note > Midnight, "c1 c2 c3"), (x => ((Cruise)x).Note.Year == 2026, "c0 c1 c2 c3"),
                  })
         {
             var found = await Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition));
@@ -513,6 +536,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
                  {
                      (x => x.Rank * 2 > 3, "'Rank' is a field"), (x => !(x.Rank * 2 > 3), "'Rank' is a field"), (x => x.Photo!.Length > 100, "does not hold as an array"),
                      (x => x.Seats!.Count > 1, "does not hold as an array"), (x => !(x.Seats!.Count * 2 > 3), "does not hold as an array"), (x => x.Notes!.Count * 2 > 3, "call Count()"),
+                     (x => x.Seats!.Keys.Count > 1, "call Count()"),
                  })
         {
             Assert.That(() => Voyages.GetFilteredAsync(filter, new QueryOptions<Voyage>().Where(x => x.Category == partition)),

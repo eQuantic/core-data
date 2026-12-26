@@ -162,7 +162,7 @@ internal static class ValueInterpreter
         : null;
 
     /// <summary>Whether a type is one of .NET's own collections: an application's own may be a mapped type like any other.</summary>
-    private static bool IsCollection(Type? type) =>
+    internal static bool IsCollection(Type? type) =>
         type?.Namespace?.StartsWith("System.Collections", StringComparison.Ordinal) == true && typeof(IEnumerable).IsAssignableFrom(type);
 
     private static QueryValue? Called(MethodCallExpression call, ValueScope scope, bool summed)

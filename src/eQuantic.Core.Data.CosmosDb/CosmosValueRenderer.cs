@@ -79,7 +79,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         _singles = filter is ValueFilter values ? ComputesSingles(values.Left) || ComputesSingles(values.Right) : filter is ValueInFilter among && ComputesSingles(among.Value);
         try
         {
-            return Rendered(filter, definite, holdsForNull);
+            var test = Rendered(filter, definite, holdsForNull);
+            return Needed(filter) is { } needed ? $"({needed} ? {test} : undefined)" : test;
         }
         finally
         {
@@ -694,11 +695,57 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             EnclosingValue outer => Of(outer),
             _ => throw Unsupported("the count of a list that is not the document's own"),
         };
-        // C# throws over the count of a list that is null: a document without one meets neither a test nor its negation.
-        return stored.Term.Form != CosmosStoredForm.OfTheMember && forms.IsList(stored.Type)
-            ? new Term($"ARRAY_LENGTH({stored.Term.Sql})")
+        return forms.IsList(stored.Member)
+            ? new Term($"ARRAY_LENGTH({stored.Term.Sql})", stored.Term.Nullable)
             : throw Unsupported($"the count of '{stored.Member.Name}', which a document does not hold as an array");
     }
+
+    /// <summary>
+    ///     What has to be there for a test to answer: C# throws over the count of a list that is null, so a document without the
+    ///     list meets neither the test nor its negation, and no write takes it for its lack. A choice asks for what it chooses
+    ///     alone (<c>x.Tags == null ? 0 : x.Tags.Count</c>), and <c>??</c> says itself what to do without.
+    /// </summary>
+    private string? Needed(QueryFilter filter) => filter switch
+    {
+        ValueFilter values => Both(Needed(values.Left), Needed(values.Right)),
+        ValueInFilter among => Needed(among.Value),
+        ValueTextFilter text => Both(Needed(text.Text), Needed(text.Part)),
+        EmptyTextFilter empty => Needed(empty.Text),
+        _ => null,
+    };
+
+    private string? Needed(QueryValue value)
+    {
+        switch (value)
+        {
+            case FunctionValue { Function: ValueFunction.Count, Arguments: [var list] }:
+                return $"IS_ARRAY({(list is ColumnValue column ? Of(column) : Of((EnclosingValue)list)).Term.Sql})";
+            case FunctionValue function:
+                return function.Arguments.Select(Needed).Aggregate((string?)null, Both);
+            case ArithmeticValue arithmetic:
+                return Both(Needed(arithmetic.Left), Needed(arithmetic.Right));
+            case NegatedValue negated:
+                return Needed(negated.Operand);
+            case WidenedValue widened:
+                return Needed(widened.Operand);
+            case TruncatedValue truncated:
+                return Needed(truncated.Operand);
+            case DefaultedValue defaulted:
+                return Needed(defaulted.Other) is { } other ? $"({Present(Value(defaulted.Value, null))} != null OR {other})" : null;
+            case ConditionalValue conditional:
+                var (whenTrue, otherwise) = (Needed(conditional.WhenTrue), Needed(conditional.Otherwise));
+                var test = Test(conditional.Test, definite: true);
+                // A test that lacks what it needs answers nothing, and the choice would take that for a no.
+                return Both(Reads(conditional.Test) ? $"IS_BOOL({test})" : null,
+                    whenTrue is null && otherwise is null ? null : $"({test} ? {whenTrue ?? "true"} : {otherwise ?? "true"})");
+            default:
+                return null;
+        }
+
+        bool Reads(QueryFilter test) => test is LogicalFilter logical ? logical.Operands.Any(Reads) : test is NegatedOrderFilter negated ? Reads(negated.Reversed) : Needed(test) is not null;
+    }
+
+    private static string? Both(string? one, string? other) => one is null ? other : other is null || other == one ? one : $"({one} AND {other})";
 
     /// <summary>A date's year. A number does not start with a zero, so the year of four digits is read with a one before it.</summary>
     private static string Year(string date) => $"(StringToNumber(CONCAT(\"1\", LEFT({date}, 4))) - 10000)";

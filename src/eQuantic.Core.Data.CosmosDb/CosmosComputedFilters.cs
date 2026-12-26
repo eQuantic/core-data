@@ -198,9 +198,10 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
                 }
             }
 
-            // One the type has is read as the type declares it, though the test names an interface's.
-            if (current is ParameterExpression owner && Nullable.GetUnderlyingType(node.Member.DeclaringType!) is null
-                                                     && string.Join('.', parts) is var path && CosmosValueRenderer.Member(owner, path, _members) is null)
+            // One the type has is read as the type declares it, though the test names an interface's; one a derived type hides it with is not it.
+            if (current is ParameterExpression owner && Nullable.GetUnderlyingType(node.Member.DeclaringType!) is null && string.Join('.', parts) is var path
+                && (CosmosValueRenderer.Member(owner, path, _members)?.Member.DeclaringType is not { } declaring || (declaring != node.Member.DeclaringType && declaring.IsAssignableFrom(node.Member.DeclaringType)))
+                && !_members.ContainsKey((owner, path)))
             {
                 // The SDK has no "as", and a cast is as much to it: the member's name.
                 _members.Add((owner, path), (MemberExpression)new Casts().Visit(node));
@@ -271,7 +272,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
 
         /// <summary>x.Lines.Count: the SDK reads it as a member of the list, which no document has, and Count() as what it is.</summary>
         private Expression Counted(Expression node, Expression list) =>
-            forms?.IsList(list.Type) == true && CosmosStoredForms.Walked(list.Type) is { } element
+            forms is not null && list is MemberExpression { Member: var member } && !ValueInterpreter.IsCollection(member.DeclaringType) && forms.IsList(member) && CosmosStoredForms.Walked(list.Type) is { } element
                 ? Expression.Call(typeof(Enumerable), nameof(Enumerable.Count), [element], Visit(list))
                 : throw Refused(node, "the SDK reads it as a member of the list, which a document does not hold; call Count()");
 
