@@ -172,16 +172,29 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>A cast has a name of its own for a whole number (<c>signed</c>).</remarks>
-    internal override string Widened(string value, Type from, Type to) =>
-        $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : to == typeof(float) ? "float" : to == typeof(double) ? "double" : "signed")})";
+    internal override string Widened(string value, Type from, Type to) => to == typeof(float) && !ValueInterpreter.Integral(from) ? InItsDigits(value, to)
+        : $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : to == typeof(float) ? "float" : to == typeof(double) ? "double" : "signed")})";
 
     /// <inheritdoc />
-    /// <remarks>The server sends a <c>FLOAT</c> as a text of six digits, and a <c>DOUBLE</c> with all it has.</remarks>
-    internal override string Selected(string sql, Type type) => IsSingle(type) ? $"CAST({sql} AS double)" : sql;
+    /// <remarks>
+    ///     The server sends a <c>FLOAT</c> as a text of six digits, and a <c>DOUBLE</c> with all it has. By one it is a double on
+    ///     every version, where a cast to one is not taken before MySQL 8.0.17.
+    /// </remarks>
+    internal override string Selected(string sql, Type type) => IsSingle(type) ? $"({sql} * 1E0)" : sql;
 
     /// <inheritdoc />
-    /// <remarks>Two floats are computed as doubles, whose digits a float has not.</remarks>
-    internal override string InItsDigits(string value, Type type) => IsSingle(type) ? $"CAST({value} AS float)" : value;
+    /// <remarks>
+    ///     Two floats are computed as doubles, whose digits a float has not. Past the largest float C# has infinity, which the
+    ///     server has not, and a cast fails the statement: it is the largest one here.
+    /// </remarks>
+    internal override string InItsDigits(string value, Type type) =>
+        IsSingle(type) ? $"CAST(LEAST(GREATEST({value}, -{LargestSingle}), {LargestSingle}) AS float)" : value;
+
+    /// <inheritdoc />
+    /// <remarks>One past the largest float stays the double it is, and is read as infinity.</remarks>
+    internal override string Added(string sum) => $"IF(ABS({sum}) > {LargestSingle}, {sum}, CAST({sum} AS float))";
+
+    private const string LargestSingle = "3.4028234663852886E38";
 
     private static bool IsSingle(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float);
 

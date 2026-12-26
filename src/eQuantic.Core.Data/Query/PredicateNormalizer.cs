@@ -130,7 +130,7 @@ public static class PredicateNormalizer
             }
 
             return operands is [var source, var item] && Doubles(source) is { } values && Widened(item) is { } single && single.Type == typeof(float)
-                ? Expression.Call(Contains, Expression.Constant(values.Where(value => (float)value == value).Select(value => (float)value).ToArray()), single)
+                ? Expression.Call(Contains, Expression.Constant(values.Where(value => (float)value == value || double.IsNaN(value)).Select(value => (float)value).ToArray()), single)
                 : visited;
         }
 

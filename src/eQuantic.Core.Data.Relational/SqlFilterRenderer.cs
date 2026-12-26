@@ -645,14 +645,17 @@ internal static class SqlFilterRenderer
     /// <param name="filter">The filter.</param>
     /// <param name="answersNulls">Whether a negated test says what it answers for a null (see <see cref="Render" />).</param>
     public static string RenderInlined(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
-        bool answersNulls = true)
+        bool answersNulls = true) => RenderInlined(dialect, configuration, filter, answersNulls, dialect.Literal);
+
+    internal static string RenderInlined(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
+        bool answersNulls, Func<object?, string> literal)
     {
         var values = new List<object?>();
         var fragment = Render(dialect, configuration, filter, values, answersNulls: answersNulls);
 
         // One pass over the markers: a literal whose text holds a marker is never read as one.
         return System.Text.RegularExpressions.Regex.Replace(fragment, @"@p(\d+)\b", marker =>
-            dialect.Literal(values[int.Parse(marker.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)]));
+            literal(values[int.Parse(marker.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)]));
     }
 
     /// <summary>Attempts to render, reporting failure instead of throwing — the engine turns refusals into residual work.</summary>

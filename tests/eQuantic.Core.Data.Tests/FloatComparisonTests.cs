@@ -45,13 +45,13 @@ public sealed class FloatComparisonTests
     [Test]
     public void A_list_of_doubles_holds_the_floats_that_equal_one()
     {
-        var values = new List<double> { 0.1, 2.5, 3 };
-        foreach (var test in new Expression<Func<Reading, bool>>[] { x => new[] { 0.1, 2.5, 3 }.Contains(x.Value), x => values.Contains(x.Value), x => Enumerable.Contains(values, x.Value) })
+        var values = new List<double> { 0.1, 2.5, 3, double.NaN };
+        foreach (var test in new Expression<Func<Reading, bool>>[] { x => new[] { 0.1, 2.5, 3, double.NaN }.Contains(x.Value), x => values.Contains(x.Value), x => Enumerable.Contains(values, x.Value) })
         {
             var settled = PredicateNormalizer.Normalize(test);
 
             Assert.That(settled.ToString(), Does.Not.Contain("Convert"));
-            Assert.That(new[] { 0.1f, 2.5f, 3f, 0f }.Select(number => settled.Compile()(new Reading { Value = number })), Is.EqualTo(new[] { false, true, true, false }));
+            Assert.That(new[] { 0.1f, 2.5f, 3f, 0f, float.NaN }.Select(number => settled.Compile()(new Reading { Value = number })), Is.EqualTo(new[] { false, true, true, false, true }));
         }
     }
 }

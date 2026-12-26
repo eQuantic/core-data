@@ -68,6 +68,31 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
     ];
 
     [Test]
+    public async Task A_float_at_either_end_of_what_one_holds_is_computed_as_CSharp_does()
+    {
+        using var scope = (await SeededAsync(absent: false)).NewScope();
+        var ends = new[] { float.PositiveInfinity, float.NegativeInfinity, 3e38f, -3e38f, float.MaxValue, float.Epsilon, 3 * float.Epsilon, 1e-40f, 0f, 2f }.Select(draft =>
+        {
+            var row = ComputedFilterShapes.Rows()[0];
+            (row.Id, row.Code, row.Draft) = ($"end{draft:R}", "end", draft);
+            return row;
+        }).ToList();
+        await Shipments(scope).AddRangeAsync(ends);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => x.Code == "end" && x.Draft * 2f > 5f, x => x.Code == "end" && x.Draft * 2f == float.PositiveInfinity, x => x.Code == "end" && x.Draft * 2f == float.NegativeInfinity,
+                     x => x.Code == "end" && x.Draft / 2f == float.Epsilon * 2, x => x.Code == "end" && x.Draft * 0.7f == 1e-40f * 0.7f, x => x.Code == "end" && x.Draft / 3f == 0f,
+                 })
+        {
+            var expected = ends.Where(filter.Compile()).Select(row => row.Id).ToList();
+            Assert.That(expected, Has.Count.InRange(1, ends.Count - 1), $"{filter}: what no row, or every row, passes proves nothing");
+            Assert.That((await Shipments(scope).GetFilteredAsync(filter)).Select(row => row.Id), Is.EquivalentTo(expected), filter.ToString());
+        }
+    }
+
+    [Test]
     public async Task A_computed_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] ComputedCase computed, [Values] bool absent)
     {
         using var scope = await ReadingAsync(absent);

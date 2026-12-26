@@ -242,11 +242,12 @@ internal sealed class MongoValueRenderer(Type document)
 
     /// <summary>
     ///     The float nearest to a number, as C# rounds what it computes from two: the server computes them as the doubles it holds.
-    ///     A float has 24 binary digits, and none below the 149th after the point.
+    ///     A float has 24 binary digits, and none below the 149th after the point. From halfway past the largest it is infinity.
     /// </summary>
     private BsonValue Single(BsonValue number) => Bind(number, value => Call("$cond", Call("$eq", value, 0), 0.0,
-        Bind(Call("$pow", 2, Call("$min", 149, Call("$subtract", 23, Call("$floor", Call("$log", Call("$abs", value), 2))))),
-            scale => Call("$divide", Call("$round", Call("$multiply", value, scale), 0), scale))));
+        Call("$cond", Call("$gte", Call("$abs", value), 3.4028235677973366E+38), Call("$multiply", value, double.PositiveInfinity),
+            Bind(Call("$pow", 2, Call("$min", 149, Call("$subtract", 23, Call("$floor", Call("$log", Call("$abs", value), 2))))),
+                scale => Call("$divide", Call("$round", Call("$multiply", value, scale), 0), scale)))));
 
     private BsonValue Computed(ArithmeticValue arithmetic)
     {

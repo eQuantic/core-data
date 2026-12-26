@@ -1,5 +1,7 @@
 using System.Linq.Expressions;
 using eQuantic.Core.Data.ComputedFilters.Contract;
+using eQuantic.Core.Data.Repository;
+using eQuantic.Core.Data.Repository.Options;
 using Microsoft.Extensions.DependencyInjection;
 using MySqlConnector;
 
@@ -10,6 +12,25 @@ public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
 {
     /// <summary>The database opened last, again, with the connection saying what its dates are.</summary>
     protected abstract IServiceScope Reopened(MySqlDateTimeKind kind);
+
+    /// <summary>The server has no infinity, and fails a statement that casts a number past the largest float to one.</summary>
+    [Test]
+    public async Task A_float_past_the_largest_fails_no_statement()
+    {
+        using var scope = (await SeededAsync())();
+        foreach (var draft in new[] { 3e38f, 3.1e38f, -3e38f })
+        {
+            var row = ComputedFilterShapes.Rows()[0];
+            (row.Id, row.Code, row.Draft) = ($"huge{draft}", "huge", draft);
+            await Shipments(scope).AddAsync(row);
+        }
+
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Code == "huge" && x.Draft * 2f > 5f)).Select(row => row.Draft), Is.EquivalentTo(new[] { 3e38f, 3.1e38f }));
+        Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Code == "huge" && x.Draft * 2f < -5f)).Select(row => row.Draft), Is.EqualTo(new[] { -3e38f }));
+        Assert.That(await Shipments(scope).SumAsync(x => x.Draft, new QueryOptions<Shipment>().Where(x => x.Code == "huge" && x.Draft > 0f)), Is.EqualTo(float.PositiveInfinity));
+    }
 
     /// <summary>
     ///     A connection that says its dates are the machine's own refuses one in UTC, and one that says they are in UTC refuses the

@@ -1,6 +1,9 @@
+using System.Linq.Expressions;
 using eQuantic.Core.Data.Relational;
 using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.ComputedFilters.Contract;
+using eQuantic.Core.Data.Migration;
+using eQuantic.Core.Data.Repository.Write;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -26,6 +29,42 @@ public sealed class PostgreSqlComputedFilterTests : ComputedFilterContract
         await using var command = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>().CreateCommand("SHOW TimeZone");
 
         Assert.That(await command.ExecuteScalarAsync(), Is.EqualTo("America/Sao_Paulo"));
+    }
+
+    /// <summary>An index created when a float was written in its predicate as a decimal is still written so.</summary>
+    [Test]
+    public async Task An_upsert_finds_the_partial_index_of_a_filter_over_a_float_in_either_form([Values] bool formerForm)
+    {
+        var newScope = await SeededAsync();
+        Expression<Func<Shipment, bool>> filter = x => !(x.Keel > 0.1f) && x.Draft == 0.7f;
+        using (var scope = newScope())
+        {
+            await Shipments(scope).DeleteManyAsync(x => true);
+            if (formerForm)
+            {
+                await using var command = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>().CreateCommand(
+                    "CREATE UNIQUE INDEX ux_light ON shipments (code) WHERE ((keel <= 0.1 OR keel IS NULL) AND draft = 0.7)");
+                await command.ExecuteNonQueryAsync();
+            }
+            else
+            {
+                await scope.ServiceProvider.GetRequiredService<IMigrationExecutor>().ApplyAsync(new MigrationBuilder()
+                    .For<Shipment>(shipment => shipment.Index(x => x.Code, options => options.Unique().Named("ux_light").Filtered(filter))).Operations);
+            }
+        }
+
+        foreach (var quantity in new[] { 1, 2 })
+        {
+            using var scope = newScope();
+            var row = ComputedFilterShapes.Rows()[0];
+            (row.Id, row.Code, row.Keel, row.Draft, row.Quantity) = ($"light{quantity}", "light", 0.1f, 0.7f, quantity);
+            await scope.ServiceProvider.GetRequiredService<IUpsertRepository<Shipment, string>>().UpsertAsync(row, x => x.Code, conflictFilter: filter);
+        }
+
+        // An index in the former form holds no such row, since 0.7f is not 0.7: each upsert inserts one, as it did.
+        using var reading = newScope();
+        Assert.That((await Shipments(reading).GetAllAsync()).Select(row => (row.Id, row.Quantity)).Order(),
+            Is.EqualTo(formerForm ? new[] { ("light1", 1), ("light2", 2) } : [("light1", 2)]));
     }
 
     [OneTimeTearDown]

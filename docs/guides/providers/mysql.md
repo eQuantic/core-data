@@ -38,8 +38,8 @@ truth lives.
   well. A required list (or any JSON member) added to a table with rows takes its default as an
   expression, which MySQL accepts from 8.0.13.
 - A `float` is a `FLOAT` column, which both servers send as a text of six digits. Every read takes it as a `DOUBLE` instead
-  (`CAST(col AS double)`), so `1f / 3` comes back as it was saved. A `SELECT` of your own that lists such a column needs the
-  same. MySQL accepts the cast from 8.0.17.
+  (`col * 1E0`), so `1f / 3` comes back as it was saved. A `SELECT` of your own that lists such a column needs the same. A
+  filter that computes with one (`x.Reading * 3f`) needs MySQL 8.0.17 or later, the first that casts to a `FLOAT`.
 - Read shapes on both dialects: shaped includes ranked with `ROW_NUMBER()` (MySQL 8.0, MariaDB
   10.2 or later), relation counts as correlated subqueries, nulls placed by ordering on
   `CASE WHEN col IS NULL` (neither engine has `NULLS FIRST`), `LIMIT`/`OFFSET` pages without a count

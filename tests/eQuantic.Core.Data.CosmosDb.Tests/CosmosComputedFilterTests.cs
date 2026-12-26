@@ -75,6 +75,49 @@ public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
         return partition;
     }
 
+    /// <summary>The serializer writes a float with its own digits, an increment leaves a double's, and another writer may leave any.</summary>
+    [Test]
+    public async Task A_float_is_found_by_what_it_reads_as_whatever_digits_the_document_has()
+    {
+        var partition = $"{Partition}-digits";
+        var halfway = ((double)0.1f + MathF.BitIncrement(0.1f)) / 2;
+        double?[] held = [0.1, 0.1f, Math.BitDecrement(halfway), Math.BitIncrement(halfway), 0.3, 0.1 + 0.2, 0.3f, 0, 1e-50, 2.5, -2.5, float.MaxValue, float.MinValue, null];
+        foreach (var (number, index) in held.Select((number, index) => (number, index)))
+        {
+            var row = ComputedFilterShapes.Rows()[0];
+            (row.Id, row.Draft) = ($"digits{index}", 0.1f);
+            var document = JsonSerializer.SerializeToNode(row, CosmosEntitySerializer.BuildOptions())!.AsObject();
+            document["category"] = partition;
+            document[document.Single(member => string.Equals(member.Key, nameof(Shipment.Keel), StringComparison.OrdinalIgnoreCase)).Key] = number;
+            using var content = new MemoryStream(Encoding.UTF8.GetBytes(document.ToJsonString()));
+            using var response = await Database.GetContainer(CosmosTestServer.ShipmentsContainer).CreateItemStreamAsync(content, new PartitionKey(partition));
+            response.EnsureSuccessStatusCode();
+        }
+
+        var rows = (await Shipments.GetFilteredAsync(x => x.Category == partition)).ToList();
+        Assert.That(rows.Select(row => row.Keel).Distinct().Count(), Is.EqualTo(9), "several of them read as one float");
+        foreach (var value in new[] { 0.1f, MathF.BitIncrement(0.1f), 0.3f, 0f, 2.5f, -2.5f, float.MaxValue, float.MinValue, 7f })
+        {
+            foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                     {
+                         x => x.Keel == value, x => x.Keel != value, x => x.Keel > value, x => x.Keel >= value, x => x.Keel < value, x => x.Keel <= value,
+                         x => !(x.Keel == value), x => !(x.Keel > value), x => !(x.Keel >= value), x => !(x.Keel < value), x => !(x.Keel <= value),
+                         x => new float?[] { value, null }.Contains(x.Keel), x => !new float?[] { value, 2.5f }.Contains(x.Keel), x => x.Keel == x.Draft, x => x.Keel != x.Draft,
+                     })
+            {
+                Assert.That((await Shipments.GetFilteredAsync(Within(partition, filter))).Select(row => row.Id), Is.EquivalentTo(rows.Where(filter.Compile()).Select(row => row.Id)), $"{filter} of {value:R}");
+            }
+        }
+
+        var many = Enumerable.Range(1, 1000).Select(tenth => tenth / 10f).ToArray();
+        Assert.That((await Shipments.GetFilteredAsync(Within(partition, x => many.Contains(x.Draft)))).Count(), Is.EqualTo(rows.Count), "one of a long list");
+
+        // Found as nothing, and then as what the increment made of it.
+        var none = rows.Count(row => row.Keel == 0f);
+        Assert.That(await Shipments.UpdateManyAsync(Within(partition, x => x.Keel == 0f), x => new Shipment { Keel = x.Keel + 0.1f }), Is.EqualTo(none).And.EqualTo(2));
+        Assert.That(await Shipments.CountAsync(new QueryOptions<Shipment>().Where(Within(partition, x => x.Keel == 0.1f))), Is.EqualTo(rows.Count(row => row.Keel == 0.1f) + none));
+    }
+
     /// <summary>Every shape Cosmos DB takes: a relation is read by its keys first, so its documents are tested against values only.</summary>
     public static IEnumerable<ComputedCase> Shapes() =>
     [

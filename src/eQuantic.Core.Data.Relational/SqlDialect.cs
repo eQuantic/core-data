@@ -160,8 +160,12 @@ public abstract class SqlDialect
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type it has.</param>
     internal string Sum(string value, Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float)
-        ? Widened($"SUM({Widened(value, typeof(float), typeof(double))})", typeof(double), typeof(float))
+        ? Added($"SUM({Widened(value, typeof(float), typeof(double))})")
         : $"SUM({value})";
+
+    /// <summary>The float a sum of floats is, added as doubles.</summary>
+    /// <param name="sum">The rendered sum.</param>
+    internal virtual string Added(string sum) => Widened(sum, typeof(double), typeof(float));
 
     /// <summary>What a division computed in a type divides: the number in that type.</summary>
     /// <param name="value">The rendered number.</param>
@@ -831,6 +835,10 @@ public abstract class SqlDialect
         _ => throw new NotSupportedException(
             $"Cannot inline a '{value.GetType().Name}' literal into DDL; simplify the filtered-index predicate."),
     };
+
+    /// <summary>A value as <see cref="Literal" /> wrote it in an earlier version, which an index created then still holds.</summary>
+    /// <param name="value">The value.</param>
+    internal virtual string FormerLiteral(object? value) => Literal(value);
 
     /// <summary>
     ///     Whether the dialect, having no array columns, stores a member that is a list of scalars

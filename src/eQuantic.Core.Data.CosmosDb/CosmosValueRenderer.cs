@@ -76,7 +76,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     private string Test(QueryFilter filter, bool definite, bool holdsForNull)
     {
         var singles = _singles;
-        _singles = filter is ValueFilter values ? ComputesSingles(values.Left) || ComputesSingles(values.Right) : filter is ValueInFilter among && ComputesSingles(among.Value);
+        _singles = filter is ValueFilter values ? ComputesSingles(values.Left) || ComputesSingles(values.Right) || (IsRead(values.Left) && IsRead(values.Right)) : filter is ValueInFilter among && ComputesSingles(among.Value);
         try
         {
             var test = Rendered(filter, definite, holdsForNull);
@@ -184,8 +184,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             return Test(new LogicalFilter(LogicalOperator.Or, ranges!), definite);
         }
 
-        // So is each of a list of dates that a member of the document is, or is not, one of.
-        if (among.Value is ColumnValue column && Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate)
+        // So is each of a list of dates, or of floats, that a member of the document is, or is not, one of.
+        if (among.Value is ColumnValue column
+            && (Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (Of(column).Term.Form == CosmosStoredForm.Value && IsSingle(column.Type))))
         {
             return Test(new LogicalFilter(LogicalOperator.Or, among.Values.Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList()), definite);
         }
@@ -215,6 +216,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return Bounded(stored, comparison.Operator, comparison.Value, definite, holdsForNull);
             case CosmosStoredForm.Date when stored.Type == typeof(DateTimeOffset) && comparison is { Value: DateTimeOffset moment, Operator: not ComparisonOperator.NotEqual }:
                 return Near(comparison, moment, stored.Term, definite, holdsForNull);
+            case CosmosStoredForm.Value when IsSingle(stored.Type) && comparison.Value is float single && float.IsFinite(single):
+                return Rounded(stored.Term, comparison.Operator, single, definite, holdsForNull);
             default:
                 return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new ConstantValue(comparison.Value, comparison.Value?.GetType() ?? typeof(object))),
                     definite, holdsForNull);
@@ -248,6 +251,39 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             ComparisonOperator.LessThan or ComparisonOperator.LessThanOrEqual => $"({member.Sql} < {Json(Clock(second - Farthest))} OR ({until} AND {exact}))",
             _ => $"({from} AND {until} AND {exact})",
         }, definite && member.Nullable);
+    }
+
+    /// <summary>
+    ///     A float of the document compared with a value. The document may hold it with its own digits (<c>0.1</c>, as the serializer
+    ///     writes it) or with a double's (<c>0.10000000149011612</c>, as an increment leaves it): it is every number up to halfway to
+    ///     the next float on either side, which an index serves.
+    /// </summary>
+    private static string Rounded(Term member, ComparisonOperator op, float value, bool definite, bool holdsForNull)
+    {
+        if (holdsForNull && member.Nullable)
+        {
+            return $"(NOT {Rounded(member, Reversed(op), value, definite: true, holdsForNull: false)})";
+        }
+
+        // Halfway between two floats, a number reads as the one whose last binary digit is zero.
+        var even = (BitConverter.SingleToInt32Bits(value) & 1) == 0;
+        var (from, to) = (Number((Finite(MathF.BitDecrement(value)) + value) / 2), Number((Finite(MathF.BitIncrement(value)) + value) / 2));
+        var (atLeast, atMost) = (even ? ">=" : ">", even ? "<=" : "<");
+        var test = op switch
+        {
+            ComparisonOperator.Equal => Is(),
+            ComparisonOperator.NotEqual => $"(NOT {Is()})",
+            ComparisonOperator.GreaterThan => $"({member.Sql} {(even ? ">" : ">=")} {to})",
+            ComparisonOperator.GreaterThanOrEqual => $"({member.Sql} {atLeast} {from})",
+            ComparisonOperator.LessThan => $"({member.Sql} {(even ? "<" : "<=")} {from})",
+            _ => $"({member.Sql} {atMost} {to})",
+        };
+        return !member.Nullable ? test : op == ComparisonOperator.NotEqual ? $"({test} ?? true)" : Definite(test, definite);
+
+        string Is() => $"({member.Sql} {atLeast} {from} AND {member.Sql} {atMost} {to})";
+
+        // Past the largest float comes the one it would be with a digit more.
+        static double Finite(float neighbour) => float.IsFinite(neighbour) ? neighbour : Math.CopySign(Math.ScaleB(1, 128), neighbour);
     }
 
     /// <summary>Two values compared.</summary>
@@ -556,6 +592,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     };
 
     private static bool Reads(QueryValue value) => IsSingle(value.Type) || ComputesSingles(value);
+
+    /// <summary>Whether a value is a float a document holds, with whatever digits.</summary>
+    private static bool IsRead(QueryValue value) => IsSingle(value.Type) && value is not ConstantValue;
 
     private static bool IsWhole(QueryValue value) => value switch
     {

@@ -287,9 +287,9 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
     }
 
     /// <summary>
-    ///     An upsert's conflict filter. Where it names an index by its predicate, a negated one is named in both of its forms:
-    ///     the one an index is created with, and the one it had when a negation did not answer for a null, since an index
-    ///     created then is still written in it. Together they imply either, and no row is tested by them.
+    ///     An upsert's conflict filter. Where it names an index by its predicate, it is named in each of the forms an index was
+    ///     ever created with: the one it is created with now, the one a negation had when it did not answer for a null, and the
+    ///     one of a value written otherwise then. Together they imply any of them, and no row is tested by them.
     /// </summary>
     private string ConflictFilter(QueryFilter filter)
     {
@@ -299,8 +299,13 @@ public sealed class RelationalSet<TEntity> : Data.Repository.ISet<TEntity> where
             return predicate;
         }
 
-        var former = SqlFilterRenderer.RenderInlined(_dialect, _configuration, filter, answersNulls: false);
-        return former == predicate ? predicate : $"{predicate} AND {former}";
+        return string.Join(" AND ", new[]
+        {
+            predicate,
+            SqlFilterRenderer.RenderInlined(_dialect, _configuration, filter, answersNulls: false),
+            SqlFilterRenderer.RenderInlined(_dialect, _configuration, filter, answersNulls: true, _dialect.FormerLiteral),
+            SqlFilterRenderer.RenderInlined(_dialect, _configuration, filter, answersNulls: false, _dialect.FormerLiteral),
+        }.Distinct());
     }
 
     private async Task<TEntity> UpsertWithLockingReadAsync(TEntity entity, IReadOnlyList<RelationalColumn> target,
