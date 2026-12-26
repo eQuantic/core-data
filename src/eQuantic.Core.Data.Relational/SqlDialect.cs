@@ -706,6 +706,18 @@ public abstract class SqlDialect
     /// </summary>
     public virtual bool TransactionalDdl => false;
 
+    /// <summary>
+    ///     How a migration that failed runs again where its steps stay (MySQL, MariaDB); <c>null</c> where each step is made
+    ///     as it is declared.
+    /// </summary>
+    internal virtual Migration.SqlRepeatableSteps? RepeatableSteps => null;
+
+    /// <summary>
+    ///     The statement that runs what a transaction left for its commit (PostgreSQL's deferred constraints), so it takes
+    ///     the migration's timeout: a commit takes the connection string's. <c>null</c> where a commit has no such work.
+    /// </summary>
+    internal virtual string? DeferredChecksSql => null;
+
     /// <summary>The query a health check runs to learn whether the database answers.</summary>
     public virtual string HealthCheckSql => "SELECT 1";
 
@@ -754,7 +766,16 @@ public abstract class SqlDialect
     /// <param name="onDelete">What deleting a referenced row does.</param>
     public virtual string AddForeignKeySql(string quotedTable, string quotedName, string quotedColumn, string quotedPrincipal,
         string quotedKey, OnDelete onDelete) =>
-        $"ALTER TABLE {quotedTable} ADD CONSTRAINT {quotedName} FOREIGN KEY ({quotedColumn}) " +
+        $"ALTER TABLE {quotedTable} ADD {ForeignKeySql(quotedName, quotedColumn, quotedPrincipal, quotedKey, onDelete)}";
+
+    /// <summary>A foreign key as a constraint of its table, in the table's own statement or added to it.</summary>
+    /// <param name="quotedName">The quoted constraint name.</param>
+    /// <param name="quotedColumn">The quoted referencing column.</param>
+    /// <param name="quotedPrincipal">The quoted referenced table.</param>
+    /// <param name="quotedKey">The quoted referenced key column.</param>
+    /// <param name="onDelete">What deleting a referenced row does.</param>
+    internal string ForeignKeySql(string quotedName, string quotedColumn, string quotedPrincipal, string quotedKey, OnDelete onDelete) =>
+        $"CONSTRAINT {quotedName} FOREIGN KEY ({quotedColumn}) " +
         $"REFERENCES {quotedPrincipal} ({quotedKey}) ON DELETE {OnDeleteSql(onDelete)}";
 
     /// <summary>How the dialect spells a delete rule.</summary>

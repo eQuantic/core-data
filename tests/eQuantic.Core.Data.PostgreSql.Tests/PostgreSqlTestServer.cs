@@ -58,22 +58,26 @@ public sealed class PostgreSqlTestServer
     /// <param name="timeZone">The time zone of its sessions, or the server's.</param>
     public static async Task<PostgreSqlTestDatabase> NewDatabaseAsync(Action<IServiceCollection>? configure = null, string? timeZone = null)
     {
-        var name = "db_" + Guid.NewGuid().ToString("N");
-        await using (var connection = new NpgsqlConnection(AdminConnectionString))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = $"CREATE DATABASE {name}";
-            await command.ExecuteNonQueryAsync();
-        }
-
-        var builder = new NpgsqlConnectionStringBuilder(AdminConnectionString) { Database = name };
+        var builder = new NpgsqlConnectionStringBuilder(await NewConnectionStringAsync());
         if (timeZone is not null)
         {
             builder.Timezone = timeZone;
         }
 
         return new PostgreSqlTestDatabase(builder.ConnectionString, configure);
+    }
+
+    /// <summary>A fresh database, as the string that opens it.</summary>
+    public static async Task<string> NewConnectionStringAsync()
+    {
+        EnsureAvailable();
+        var name = "db_" + Guid.NewGuid().ToString("N");
+        await using var connection = new NpgsqlConnection(AdminConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"CREATE DATABASE {name}";
+        await command.ExecuteNonQueryAsync();
+        return new NpgsqlConnectionStringBuilder(AdminConnectionString) { Database = name }.ConnectionString;
     }
 }
 
