@@ -54,8 +54,34 @@ internal sealed class MongoValueRenderer(Type document)
         INullableSerializer nullable => Taken(nullable.ValueSerializer),
         DateTimeSerializer { DateOnly: true } => OwnDates.Clock,
         IMongoDateStorageSerializer => OwnDates.Moment,
-        _ => ByTheDriver,
+        DateTimeSerializer => ByTheDriver,
+        _ => date => Written(serializer, date),
     };
+
+    /// <summary>
+    ///     A date as a serializer of the application's own takes it: moved from its clock as far as the serializer moves it, with
+    ///     the digits that one leaves out. A date in UTC is the moment it says.
+    /// </summary>
+    private static DateTime Written(IBsonSerializer serializer, DateTime date)
+    {
+        if (date.Kind == DateTimeKind.Utc || date == DateTime.MinValue || date == DateTime.MaxValue
+            || Moved(date) is not { } moved || Moved(date.Date) is not { } midnight)
+        {
+            return ByTheDriver(date);
+        }
+
+        // One that keeps days alone moves a date back to where its day starts, besides.
+        return OwnDates.Clock(date).Add(moved == midnight - date.TimeOfDay ? midnight : Offset(moved));
+
+        TimeSpan? Moved(DateTime from) => Serialized(serializer, from) is BsonDateTime written ? written.ToUniversalTime() - OwnDates.Clock(from) : null;
+
+        // Zones are quarters of an hour apart: what is left of one is the seconds the serializer does not keep.
+        static TimeSpan Offset(TimeSpan moved)
+        {
+            var quarters = TimeSpan.FromMinutes(15 * Math.Round(moved.TotalMinutes / 15));
+            return (moved - quarters).Duration() <= TimeSpan.FromMinutes(1) ? quarters : moved;
+        }
+    }
 
     private BsonDocument? Range(QueryFilter range)
     {
@@ -117,9 +143,9 @@ internal sealed class MongoValueRenderer(Type document)
                 return Test(apart);
             case ValueInFilter chosen when ValueChoices.Apart(chosen, IsLabelled) is { } apart:
                 return Test(apart);
-            case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right)) is { } read:
+            case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right), NotHeldOtherwise, holdsForNull) is { } read:
                 return Test(read, holdsForNull);
-            case ValueInFilter own when OwnDates.Read(own, Beside, Alone(own.Value)) is { } read:
+            case ValueInFilter own when OwnDates.Read(own, Beside, Alone(own.Value), NotHeldOtherwise) is { } read:
                 return Test(read);
             case ValueFilter values:
                 return Compare(Value(Native(values.Left)), CanBeNull(values.Left), values.Operator, Value(Native(values.Right)), CanBeNull(values.Right), holdsForNull);
@@ -226,7 +252,8 @@ internal sealed class MongoValueRenderer(Type document)
             case ArithmeticValue arithmetic:
                 return Computed(arithmetic);
             case FunctionValue function:
-                return Computed(function);
+                // The year of a date, and its day, are read off its own clock.
+                return Computed(OwnDates.OnItsClock(function, OwnDates.Clock));
             default:
                 throw Unsupported(value.GetType().Name);
         }
@@ -457,7 +484,11 @@ internal sealed class MongoValueRenderer(Type document)
             : serializer;
 
     /// <summary>What a date of the application's is beside a member: what that member's serializer takes it for.</summary>
-    private Func<DateTime, DateTime>? Beside(QueryValue source) => source is ColumnValue column ? Taken(Field(column.Path).Serializer) : null;
+    private Func<DateTime, DateTime>? Beside(QueryValue source) =>
+        OwnDates.IsDay(source) ? OwnDates.Clock : source is ColumnValue column ? Taken(Field(column.Path).Serializer) : null;
+
+    /// <summary>A date that is not stored as one is refused.</summary>
+    private static bool NotHeldOtherwise(ColumnValue column) => false;
 
     private Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
         values.SelectMany(OwnDates.Sources).Any(source => Beside(source) == OwnDates.Moment) ? OwnDates.Moment : ByTheDriver;

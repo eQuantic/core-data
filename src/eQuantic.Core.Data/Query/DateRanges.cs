@@ -22,12 +22,16 @@ internal static class DateRanges
     ///     What a date of the application's is beside the member of the given path. Where the store compares moments, one of the
     ///     machine's own zone is its moment in UTC: a span taken off its clock is an hour away across a change to summer time.
     /// </param>
-    public static QueryFilter? Over(ValueFilter filter, bool keepsOffsets, Func<string, DateTime, DateTime> beside) =>
-        filter.Right is ConstantValue right ? Over(filter.Left, filter.Operator, right.Value, keepsOffsets, beside)
-        : filter.Left is ConstantValue left ? Over(filter.Right, Flip(filter.Operator), left.Value, keepsOffsets, beside)
+    /// <param name="ends">
+    ///     The kind of where a year or a day starts and ends, which is a clock: <see cref="DateTimeKind.Unspecified" /> where dates
+    ///     compare as clocks, since a driver may refuse one in UTC on a connection that says its dates are the machine's own.
+    /// </param>
+    public static QueryFilter? Over(ValueFilter filter, bool keepsOffsets, Func<string, DateTime, DateTime> beside, DateTimeKind ends = DateTimeKind.Utc) =>
+        filter.Right is ConstantValue right ? Over(filter.Left, filter.Operator, right.Value, keepsOffsets, beside, ends)
+        : filter.Left is ConstantValue left ? Over(filter.Right, Flip(filter.Operator), left.Value, keepsOffsets, beside, ends)
         : null;
 
-    private static QueryFilter? Over(QueryValue computed, ComparisonOperator op, object? value, bool keepsOffsets, Func<string, DateTime, DateTime> beside)
+    private static QueryFilter? Over(QueryValue computed, ComparisonOperator op, object? value, bool keepsOffsets, Func<string, DateTime, DateTime> beside, DateTimeKind ends)
     {
         if (computed is not FunctionValue { Arguments: [var date, ..] } function || (keepsOffsets && Dated(date) == typeof(DateTimeOffset) && function.Function != ValueFunction.AddTicks))
         {
@@ -39,7 +43,7 @@ internal static class DateRanges
             case ValueFunction.Year when value is int year and >= 1 and < 9999:
                 return Between(date, op, Start(year), Start(year + 1));
             case ValueFunction.Date when value is DateTime day && day.TimeOfDay == TimeSpan.Zero && day < DateTime.MaxValue.Date:
-                var start = DateTime.SpecifyKind(day, DateTimeKind.Utc);
+                var start = DateTime.SpecifyKind(day, ends);
                 return Between(date, op, start, start.AddDays(1));
             case ValueFunction.AddTicks:
                 return value switch
@@ -52,7 +56,7 @@ internal static class DateRanges
                 return null;
         }
 
-        static DateTime Start(int year) => new(year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        DateTime Start(int year) => new(year, 1, 1, 0, 0, 0, ends);
     }
 
     /// <summary>A date compared with a span of time, by where it starts and where the next one does.</summary>

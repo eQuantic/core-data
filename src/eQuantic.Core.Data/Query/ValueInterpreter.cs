@@ -78,8 +78,7 @@ internal static class ValueInterpreter
             case MemberExpression member when Path(member, scope) is { } path:
                 return path;
             case MemberExpression { Expression: { } owner } member when MemberFunction(member) is { } function:
-                // The year of a date, and its day, are read off its own clock.
-                return new FunctionValue(function, [OwnDates.Read(Visit(owner, scope, summed), OwnDates.Clock)], member.Type, null, []);
+                return new FunctionValue(function, [Visit(owner, scope, summed)], member.Type, null, []);
             case MethodCallExpression call when Called(call, scope, summed) is { } called:
                 return called;
         }
@@ -227,7 +226,7 @@ internal static class ValueInterpreter
         return Named();
 
         FunctionValue Function(ValueFunction function, params Expression[] others) =>
-            new(function, [OwnDates.Read(Visit(subject, scope, summed), OwnDates.Clock), .. others.Select(argument => Visit(argument, scope, summed))], call.Type, name, constants);
+            new(function, [Visit(subject, scope, summed), .. others.Select(argument => Visit(argument, scope, summed))], call.Type, name, constants);
 
         // A function of the application's own, which a dialect translates by the name it was mapped with.
         FunctionValue? Named() => constants is null || !Scalar(subject.Type)
