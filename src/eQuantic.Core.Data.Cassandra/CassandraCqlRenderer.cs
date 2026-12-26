@@ -160,9 +160,9 @@ internal static class CassandraCqlRenderer
                     "Cassandra CQL has no OR across different columns in a WHERE; model the access pattern with the partition key.");
             case LogicalFilter { Operator: LogicalOperator.Not }:
                 throw new NotSupportedException("Cassandra CQL has no NOT in a WHERE.");
-            case ValueFilter computed when DateRanges.Over(computed, keepsOffsets: false, Beside) is { } range && !ReadsPartition(range, configuration):
-                // A date computed from a column, as a range of the column: the one thing it computes that CQL can ask. Not of
-                // the partition key, whose ranges are of its token, which does not order as the dates do.
+            case ValueFilter computed when (SingleRange.Over(computed, _ => false, hasInfinities: true) ?? DateRanges.Over(computed, keepsOffsets: false, Beside)) is { } range && !ReadsPartition(range, configuration):
+                // A date computed from a column, or a double cast to a float, as a range of the column: all it computes that CQL can
+                // ask. Not of the partition key, whose ranges are of its token, which does not order as its values do.
                 Conjunction(range, configuration, clauses, values, ref requiresFiltering);
                 return;
             case ConstantFilter { Value: true }:

@@ -41,6 +41,9 @@ internal sealed class SqlRenderContext
 /// </summary>
 internal static class SqlFilterRenderer
 {
+    /// <summary>Each float of a list is two bounds, and an engine takes only so many parameters: a longer one is cast for each row.</summary>
+    private const int LongestOfRanges = 64;
+
     /// <summary>
     ///     A condition of a related row beside those it is related from: the row its subquery is inside of, then the ones around
     ///     that one.
@@ -360,7 +363,8 @@ internal static class SqlFilterRenderer
         // A date computed from a column, as a range of the column itself. A column rounded to fewer digits than the range's
         // end has would be compared with another moment, and one the application computes its own way means something else.
         QueryFilter? OverColumn(ValueFilter values) =>
-            !computed.UsesMapping(values.Left) && !computed.UsesMapping(values.Right)
+            SingleRange.Over(values, computed.IsHeldOtherwise, dialect.MayHold(double.PositiveInfinity)) is { } reads ? reads
+            : !computed.UsesMapping(values.Left) && !computed.UsesMapping(values.Right)
             && DateRanges.Over(values, dialect.KeepsOffsets, (member, date) => Taken(ColumnOf(member), date),
                 dialect.ComparesMoments ? DateTimeKind.Utc : DateTimeKind.Unspecified) is { } range && Bounds(range).All(Fits) ? range : null;
 
@@ -424,9 +428,9 @@ internal static class SqlFilterRenderer
                 return hasNull ? Values(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(null, typeof(object))), nulls) : dialect.FalseLiteral;
             }
 
-            // Each year of a list is a range of its own, which an index serves.
-            var ranges = values.Select(value => OverColumn(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList();
-            if (ranges.All(range => range is not null))
+            // Each year of a list is a range of its own, which an index serves, and so is each float of a short one.
+            var ranges = values.Take(among.Value is WidenedValue && values.Count > LongestOfRanges ? 0 : values.Count).Select(value => OverColumn(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList();
+            if (ranges.Count > 0 && ranges.TrueForAll(range => range is not null))
             {
                 var any = "(" + string.Join(" OR ", ranges.Select(range => Visit(range!, nulls))) + ")";
                 return hasNull ? $"({any} OR {computed.Render(among.Value)} IS NULL)" : any;

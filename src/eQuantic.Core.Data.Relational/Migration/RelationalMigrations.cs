@@ -411,7 +411,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
         foreach (var check in configuration.Checks)
         {
             body += $", CONSTRAINT {_dialect.Quote(check.Name)} CHECK (" +
-                    SqlFilterRenderer.RenderInlined(_dialect, configuration, FilterInterpreter.Interpret(PredicateNormalizer.Declared(check.Predicate))) + ")";
+                    SqlFilterRenderer.RenderInlined(_dialect, configuration, FilterInterpreter.Interpret(check.Predicate)) + ")";
         }
 
         return _dialect.CreateTableSql(_dialect.Quote(configuration.TableName), body);
@@ -521,7 +521,7 @@ public sealed class RelationalMigrationExecutor : IMigrationExecutor
 
         try
         {
-            return SqlFilterRenderer.RenderInlined(_dialect, configuration, FilterInterpreter.Interpret(PredicateNormalizer.Declared(filter)));
+            return SqlFilterRenderer.RenderInlined(_dialect, configuration, FilterInterpreter.Interpret(filter));
         }
         catch (NotSupportedException inner)
         {

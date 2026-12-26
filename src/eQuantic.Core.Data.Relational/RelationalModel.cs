@@ -569,7 +569,7 @@ public sealed class RelationalModelBuilder
 
                 try
                 {
-                    SqlFilterRenderer.RenderInlined(_dialect, configuration, Query.FilterInterpreter.Interpret(Query.PredicateNormalizer.Declared(check.Predicate)));
+                    SqlFilterRenderer.RenderInlined(_dialect, configuration, Query.FilterInterpreter.Interpret(check.Predicate));
                 }
                 catch (NotSupportedException inner)
                 {

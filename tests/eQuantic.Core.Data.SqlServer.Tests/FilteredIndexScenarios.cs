@@ -70,7 +70,7 @@ internal static class FilteredIndexScenarios
 {
     private static readonly string[] Numbered = ["it's", "back\\slash"];
 
-    private static readonly double Half = 0.5;
+    private static readonly double? Half = 0.5;
 
     internal static void Register(IServiceCollection services) =>
         services.AddRelationalModel(model => model.Entity<Permit>(permit => permit.Table("permits")));

@@ -36,13 +36,15 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
                 .Entity<Shipment>(entity => entity.PartitionKey(x => x.Category).ClusteringKey(x => x.Id).Key(x => x.Id))
                 .Entity<Carrier>(entity => entity.PartitionKey(x => x.Category).ClusteringKey(x => x.Id).Key(x => x.Id))
                 .Entity<Leg>(entity => entity.PartitionKey(x => x.Category).ClusteringKey(x => x.Id).Key(x => x.Id))
-                .Entity<Departure>(entity => entity.PartitionKey(x => x.Day).ClusteringKey(x => x.Id).Key(x => x.Id)),
+                .Entity<Departure>(entity => entity.PartitionKey(x => x.Day).ClusteringKey(x => x.Id).Key(x => x.Id))
+                .Entity<Sounding>(entity => entity.PartitionKey(x => x.Depth).ClusteringKey(x => x.Id).Key(x => x.Id)),
             [typeof(SchemaSetupMigration).Assembly]);
         await database.Resolve<IMigrationExecutor>().ApplyAsync(new MigrationBuilder()
             .For<Shipment>(table => table.EnsureCollection())
             .For<Carrier>(table => table.EnsureCollection())
             .For<Leg>(table => table.EnsureCollection())
             .For<Departure>(table => table.EnsureCollection())
+            .For<Sounding>(table => table.EnsureCollection())
             .Operations);
         using (var scope = database.NewScope())
         {
@@ -50,6 +52,7 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
             await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Carrier, string>>().AddRangeAsync(ComputedFilterShapes.Carriers(Partition));
             await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Leg, string>>().AddRangeAsync(ComputedFilterShapes.Legs(Partition));
             await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Departure, string>>().AddRangeAsync(Departures());
+            await scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sounding, string>>().AddRangeAsync(Soundings());
             await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
         }
 
@@ -127,6 +130,40 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
         Assert.That(found.Select(row => row.Id), Is.EquivalentTo(Departures().Where(filter.Compile()).Select(row => row.Id)));
     }
 
+    [Test]
+    public async Task A_double_that_is_the_partition_key_is_cast_here_since_the_ring_orders_it_by_its_token()
+    {
+        using var scope = await ReadingAsync();
+        var soundings = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sounding, string>>();
+        Expression<Func<Sounding, bool>> filter = x => (float)x.Depth >= 2.9f;
+
+        var refusal = Assert.CatchAsync<NotSupportedException>(() => soundings.GetAllAsync(new QueryOptions<Sounding>().Where(filter).AllowFiltering()));
+        Assert.That(refusal!.Message, Does.Contain("AllowClientEvaluation"));
+
+        var found = await soundings.GetAllAsync(new QueryOptions<Sounding>().Where(filter).AllowFiltering().AllowClientEvaluation());
+        Assert.That(found.Select(row => row.Id), Is.EquivalentTo(Soundings().Where(filter.Compile()).Select(row => row.Id)));
+    }
+
+    /// <summary>A sounding at each tenth, one of which reads as 2.9 of a float.</summary>
+    private static List<Sounding> Soundings() => Enumerable.Range(0, 40).Select(tenth => new Sounding { Id = $"s{tenth:D2}", Depth = 1 + (tenth / 10.0) }).ToList();
+
+    [Test]
+    public async Task A_double_cast_to_a_float_runs_in_Cassandra_as_a_range_of_the_column()
+    {
+        using var scope = await ReadingAsync();
+        foreach (Expression<Func<Shipment, bool>> filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => (float)x.Weight >= 2.9f, x => (float)x.Weight < 2.9f, x => (float)x.Weight == 2.9f, x => (float)x.Weight > 2.9, x => 2.9 >= (float)x.Weight,
+                 })
+        {
+            var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Where(Within(filter)).AllowFiltering());
+            var expected = ComputedFilterShapes.Rows(Partition).Where(filter.Compile()).ToList();
+
+            Assert.That(expected, Is.Not.Empty.And.Count.LessThan(ComputedFilterShapes.Rows(Partition).Count), "a filter that no row, or every row, passes proves nothing");
+            Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found.Select(row => row.Id), expected), Is.Null);
+        }
+    }
+
     /// <summary>A day of each month of three years.</summary>
     private static List<Departure> Departures() => Enumerable.Range(0, 36)
         .Select(month => new Departure { Id = $"d{month:D2}", Day = new DateTime(2025, 1, 15, 0, 0, 0, DateTimeKind.Utc).AddMonths(month) }).ToList();
@@ -171,6 +208,18 @@ public sealed class Departure : IEntity<string>
     public string Id { get; set; } = "";
 
     public DateTime Day { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
+}
+
+/// <summary>What was measured at a depth, which is the partition it is kept in.</summary>
+public sealed class Sounding : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    public double Depth { get; set; }
 
     public string GetKey() => Id;
 

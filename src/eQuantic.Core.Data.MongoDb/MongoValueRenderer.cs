@@ -33,7 +33,7 @@ internal sealed class MongoValueRenderer(Type document)
 
     private BsonDocument? Ranged(QueryFilter filter) => filter switch
     {
-        ValueFilter values => DateRanges.Over(values, keepsOffsets: false, Beside) is { } range ? Range(range) : null,
+        ValueFilter values => (SingleRange.Over(values, NotHeldOtherwise, hasInfinities: true) ?? DateRanges.Over(values, keepsOffsets: false, Beside)) is { } range ? Range(range) : null,
         // Each year of a list is a range of its own.
         ValueInFilter { Values: { Count: > 0 } values } among when values.All(value => value is not null) =>
             values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList() is var ranges
@@ -66,6 +66,9 @@ internal sealed class MongoValueRenderer(Type document)
     {
         switch (range)
         {
+            case ComparisonFilter { Value: double } single:
+                var (number, held) = Field(single.Member);
+                return Representation(held) == BsonType.Double ? new BsonDocument(number, new BsonDocument(Operator(single.Operator), Constant(single.Value))) : null;
             case ComparisonFilter bound:
                 var (field, serializer) = Field(bound.Member);
                 // The server keeps milliseconds: a bound between two of them would be another moment.
@@ -105,7 +108,7 @@ internal sealed class MongoValueRenderer(Type document)
         {
             ComparisonFilter { Value: double value } comparison when Cast(comparison.Member) is { } cast =>
                 new ValueFilter(cast, comparison.Operator, new ConstantValue(value, typeof(double))),
-            InFilter among when among.Values.Any(value => value is double) && Cast(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
+            InFilter among when among.Values.All(value => value is null or double) && Cast(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
             _ => null,
         };
 

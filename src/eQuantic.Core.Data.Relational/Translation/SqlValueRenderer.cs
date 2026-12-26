@@ -43,7 +43,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
                 var sides = InOneCollation([conditional.WhenTrue, conditional.Otherwise], Render);
                 return $"CASE WHEN {test} THEN {sides[0]} ELSE {sides[1]} END";
             case ArithmeticValue arithmetic:
-                return dialect.InItsDigits(Computed(arithmetic), arithmetic.Type);
+                return dialect.InItsDigits(Computed(arithmetic), arithmetic.Type, Casts(arithmetic));
             case FunctionValue function:
                 return Computed(function);
             default:
@@ -125,6 +125,17 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
 
     private bool IsHeldOtherwise(RelationalColumn column) =>
         column.Converter is not null || column.IsJsonList || dialect.NativeEnumOf(column.StoredType) is not null;
+
+    private static bool Casts(QueryValue value) => value switch
+    {
+        WidenedValue widened => (widened.Rounds && Unwrapped(widened.Operand.Type) == typeof(double)) || Casts(widened.Operand),
+        ArithmeticValue arithmetic => Casts(arithmetic.Left) || Casts(arithmetic.Right),
+        NegatedValue negated => Casts(negated.Operand),
+        DefaultedValue defaulted => Casts(defaulted.Value) || Casts(defaulted.Other),
+        ConditionalValue conditional => Casts(conditional.WhenTrue) || Casts(conditional.Otherwise),
+        FunctionValue function => function.Arguments.Any(Casts),
+        _ => false,
+    };
 
     private string Computed(ArithmeticValue arithmetic)
     {

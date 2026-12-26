@@ -98,12 +98,29 @@ public static partial class FilterInterpreter
     }
 
     /// <summary>Whether an operand is a member cast to a type of fewer digits, which is not the member itself.</summary>
-    private static bool IsRounded(ExpressionNode node) =>
+    private static bool IsRounded(ExpressionNode node)
+    {
         // A comparison of an enum has a cast as well, and is asked this of each: its type alone says no.
-        node is UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Type: { } type }
-        && (type.Name == "float" || type is { GenericArguments: [{ Name: "float" }] })
-        && (Path(node) is not null || EnclosingMember(node) is not null)
-        && PredicateNormalizer.WithoutNullable(Rebuilt(node).Lambda.Body) is UnaryExpression cast && WidenedValue.Drops(cast.Operand.Type, cast.Type);
+        if (node is not UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Type: { } type }
+            || !(type.Name is "float" or "double" || type is { GenericArguments: [{ Name: "float" or "double" }] })
+            || (Path(node) is null && EnclosingMember(node) is null))
+        {
+            return false;
+        }
+
+        var value = Rebuilt(node).Lambda.Body;
+        while (value is UnaryExpression { Operand: var operand })
+        {
+            if (WidenedValue.Drops(operand.Type, value.Type))
+            {
+                return true;
+            }
+
+            value = operand;
+        }
+
+        return false;
+    }
 
     /// <summary>Whether a member beside a value, or beside one of an enclosing row, is compared as it is: none of the two is cast to fewer digits.</summary>
     private static bool IsTheMember(ExpressionNode member, ExpressionNode value) =>

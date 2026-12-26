@@ -255,7 +255,7 @@ public sealed class CassandraSet<TEntity> : Data.Repository.ISet<TEntity> where 
     /// </summary>
     private async Task<PreparedWrite> PrepareAsync(Expression<Func<TEntity, bool>> filter, string statement, CancellationToken cancellationToken)
     {
-        var normalized = PredicateNormalizer.NormalizeWithCasts(filter);
+        var normalized = PredicateNormalizer.Normalize(filter);
         var parameter = normalized.Parameters[0];
         var navigations = CassandraPredicates.Navigations(_unitOfWork);
         var plain = new List<Expression>();

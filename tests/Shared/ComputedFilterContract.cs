@@ -108,6 +108,44 @@ public abstract class ComputedFilterContract
         });
     }
 
+    /// <summary>Each step of a chain is rounded, which writes it more than once: a statement that grew by as much each time would not run.</summary>
+    [Test]
+    public async Task A_long_chain_of_floats_is_rounded_at_each_step_as_CSharp_does()
+    {
+        using var scope = (await SeededAsync())();
+        await Shipments(scope).AddRangeAsync(ComputedFilterShapes.Extremes());
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => ((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 0.1f) * 0.9f) == ((((((((2.9f * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 0.1f) * 0.9f)),
+                     x => ((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 0.1f) * 0.9f) > 3f,
+                 })
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var found = (await Shipments(scope).GetFilteredAsync(filter)).Where(row => row.Code == "extreme").Select(row => row.Id);
+            var expected = ComputedFilterShapes.Extremes().Where(filter.Compile()).ToList();
+
+            Assert.That(expected, Is.Not.Empty);
+            Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found, expected), Is.Null);
+            Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
+        }
+    }
+
+    /// <summary>What a converter writes orders in its own way: a cast of it is no range of the column, and is refused rather than answered wrong.</summary>
+    [Test]
+    public async Task A_double_a_converter_writes_is_not_cast_as_if_the_column_held_it()
+    {
+        using var scope = (await SeededAsync(declare: shipment => shipment.Converts(x => x.Weight, weight => -weight, held => -held)))();
+        Expression<Func<Shipment, bool>> filter = x => (float)x.Weight > 2f;
+
+        Assert.ThrowsAsync<NotSupportedException>(() => Shipments(scope).GetFilteredAsync(filter));
+        var found = await Shipments(scope).GetFilteredAsync(filter, new QueryOptions<Shipment>().AllowClientEvaluation());
+
+        var expected = InMemory().Where(filter.Compile()).ToList();
+        Assert.That(expected, Is.Not.Empty.And.Count.LessThan(InMemory().Count));
+        Assert.That(ComputedFilterShapes.Difference("a cast of a converted double", found.Select(row => row.Id), expected), Is.Null);
+    }
+
     /// <summary>A server that writes a float as a text of six digits has it read as another one.</summary>
     [Test]
     public async Task A_float_is_read_as_it_was_written()

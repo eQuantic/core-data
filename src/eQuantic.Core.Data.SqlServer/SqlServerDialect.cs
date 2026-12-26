@@ -259,9 +259,19 @@ public class SqlServerDialect : SqlDialect
     internal override bool MayHold(object? value) => value switch
     {
         double number => double.IsFinite(number),
-        float number => float.IsFinite(number),
+        float number => !float.IsNaN(number),
         _ => true,
     };
+
+    /// <summary>What stands for a float's infinity: past any float, multiplied by one or divided by one, and still a double when squared.</summary>
+    private const double Infinite = 1E150;
+
+    /// <inheritdoc />
+    internal override object? Compared(object? value) =>
+        value is float number && float.IsInfinity(number) ? Math.CopySign(Infinite, number) : base.Compared(value);
+
+    /// <inheritdoc />
+    internal override object? Computed(object value) => Compared(value);
 
     /// <inheritdoc />
     /// <remarks>
@@ -347,13 +357,27 @@ public class SqlServerDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>
+    ///     Two floats are computed as floats, and one that was cast from a double as the double it is held as: a float past the
+    ///     largest fails the statement, and the server has no infinity. <see cref="Infinite" /> stands for it.
+    /// </remarks>
+    internal override string InItsDigits(string value, Type type, bool casts) =>
+        !casts || (Nullable.GetUnderlyingType(type) ?? type) != typeof(float) ? value
+        // The optimizer writes a subquery's value wherever its name is, but for one it aggregates.
+        : value.Length > LongestWrittenAgain ? $"(SELECT {Single("r.n")} FROM (SELECT MAX(q.m) AS n FROM (VALUES ({value})) AS q(m)) AS r)"
+        : Single(value);
+
+    /// <summary>The float a double is. The server has the largest one end where its digits do, and C# halfway to the next.</summary>
+    private static string Single(string number) =>
+        $"ISNULL(CAST(TRY_CAST({number} AS real) AS float), SIGN({number}) * CASE WHEN ABS({number}) < 3.4028235677973366E38 THEN 3.4028234663852886E38 ELSE 1E150 END)";
+
+    /// <inheritdoc />
+    /// <remarks>
     ///     Decimal arithmetic has 38 digits to share, and what the operands claim before the point the quotient loses after
-    ///     it: a whole number becomes a decimal with room for its twenty digits and no more. A double past the largest float fails
-    ///     the statement as one, and is the largest here: the server has no infinity for C#'s.
+    ///     it: a whole number becomes a decimal with room for its twenty digits and no more.
     /// </remarks>
     internal override string Widened(string value, Type from, Type to) =>
         WidenedValue.Drops(from, to) && from != typeof(decimal) && from != typeof(decimal?)
-            ? $"CAST(CASE WHEN ABS({value}) > 3.4028234663852886E38 THEN SIGN({value}) * 3.4028234663852886E38 ELSE {value} END AS real)"
+            ? Single(value)
             : to == typeof(decimal) ? $"CAST({value} AS decimal(20, 0))" : base.Widened(value, from, to);
 
     /// <inheritdoc />

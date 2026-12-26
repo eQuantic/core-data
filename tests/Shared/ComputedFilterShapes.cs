@@ -240,7 +240,6 @@ public static class ComputedFilterShapes
         }).ToList();
     }
 
-    /// <summary>What a filter's rows differ by from LINQ to Objects', or null.</summary>
     /// <summary>Rows with the doubles that no float has: past the largest one, halfway to it, and too small for the smallest.</summary>
     public static List<Shipment> Extremes(string category = "") =>
         Rows(category).Take(9).Zip(new[] { 1e300, -1e300, 3.4028235E38, 3.4028235677973366E38, 1e-50, 2.9, 2.9000000953674316, -0.4, 3e38 }, (row, weight) =>
@@ -253,7 +252,7 @@ public static class ComputedFilterShapes
     /// <summary>What is asked of them: each answers as C# does, and none fails the statement for a row it cannot cast.</summary>
     public static IEnumerable<Expression<Func<Shipment, bool>>> AskedOfExtremes()
     {
-        var many = Enumerable.Range(0, 200).Select(index => index + 0.5f).Append(2.9f).ToArray();
+        var many = Enumerable.Range(0, 200).Select(index => index + 0.5f).Append(2.9f).Append(float.MaxValue).ToArray();
         float? wanted = 2.9f;
         double? limit = 2.9;
         return
@@ -265,9 +264,15 @@ public static class ComputedFilterShapes
             x => new[] { 2.9f, float.MaxValue }.Contains((float)x.Weight), x => !new[] { 2.9f, float.PositiveInfinity }.Contains((float)x.Weight), x => many.Contains((float)x.Weight),
             x => (float)x.Weight == wanted, x => (float)x.Weight != wanted, x => (float)x.Weight > limit, x => x.Draft > limit,
             x => new float?[] { 2.9f, null }.Contains((float)x.Weight), x => new float?[] { 2.9f, null }.Contains((float?)x.Volume), x => (float)x.Weight >= x.Draft, x => (float)x.Weight == x.Draft, x => (float)x.Weight < x.Draft,
+            x => (float)x.Weight == 2.9, x => (float)x.Weight != 2.9, x => (float)x.Weight <= limit, x => 2.9 < (float)x.Weight, x => (float?)x.Volume != limit, x => !((float?)x.Volume <= limit),
+            x => new[] { 2.9, 2.9000000953674316 }.Contains((float)x.Weight), x => !((float?)x.Volume <= float.PositiveInfinity), x => !((float?)x.Volume >= float.NegativeInfinity),
+            x => (float?)x.Volume > float.PositiveInfinity, x => !((float?)x.Volume > float.PositiveInfinity), x => (float)x.Weight >= double.NegativeInfinity,
+            x => (float)x.Weight * 3f > 1f, x => (float)x.Weight * 3f == 2.9f * 3f, x => (float)x.Weight * 3f == float.PositiveInfinity, x => (float)x.Weight - x.Draft < 1f,
+            x => (float)x.Weight * 2f == 0f, x => ((float)x.Weight * 0.7f + 1f) * 1.3f == (2.9f * 0.7f + 1f) * 1.3f,
         ];
     }
 
+    /// <summary>What a filter's rows differ by from LINQ to Objects', or null.</summary>
     public static string? Difference(string filter, IEnumerable<string> actual, IEnumerable<Shipment> expected)
     {
         var found = actual.ToHashSet();
@@ -333,6 +338,7 @@ public static class ComputedFilterShapes
         Case("a cast to a float among floating numbers in a list", x => new[] { 2.9f, 16f, 0.1f }.Contains((float)x.Weight)),
         Case("a cast of a nullable double among floating numbers", x => (float?)x.Volume != 2.9f && (float?)x.Volume != null),
         Case("a cast of a double computed with among floating numbers", x => (float)x.Weight * 3f == -0.4f * 3f || (float)x.Weight + 1f == 3.9f),
+        Case("a decimal among doubles and decimals, inside a choice", x => ((double)x.Total == 2.345 || x.Total == 9.9m ? 1 : 0) == 1),
         Case("a cast of a decimal among doubles, inside a choice", x => ((double)x.Total == 9.9 ? 1 : 0) == 1),
         Case("a default among floating numbers", x => (x.Keel ?? x.Draft) == 0.1f),
         Case("a cast of a decimal among doubles", x => (double)x.Total == 9.9 || (double)x.Total == 2.345),

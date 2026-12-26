@@ -145,9 +145,10 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private static string Definite(string test, bool definite) => definite ? $"({test} ?? false)" : test;
 
-    /// <summary>A date computed from a member and compared with a value, asked of the member itself.</summary>
+    /// <summary>A date computed from a member, or a double cast to a float, and compared with a value, asked of the member itself.</summary>
     private QueryFilter? Ranged(ValueFilter values) =>
-        (Kept(values.Left) ?? Kept(values.Right))?.Term.Form == CosmosStoredForm.UtcDate
+        SingleRange.Over(values, column => Of(column).Term.Form != CosmosStoredForm.Value, hasInfinities: false) is { } reads ? reads
+        : (Kept(values.Left) ?? Kept(values.Right))?.Term.Form == CosmosStoredForm.UtcDate
             // A member declared with a date storage holds moments; any other is compared by the clock its text starts with.
             ? DateRanges.Over(values, keepsOffsets: false, (_, date) => OwnDates.Moment(date))
             : DateRanges.Over(values, keepsOffsets: true, (_, date) => date);
@@ -184,7 +185,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         }
 
         // Each year of a list is a range of its own, and so is each day.
-        if (among.Values.All(value => value is not null)
+        if (among.Values.All(value => value is not null) && !(among.Value is WidenedValue && among.Values.Count > LongestOfRanges)
             && among.Values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList() is var ranges
             && ranges.TrueForAll(range => range is not null))
         {

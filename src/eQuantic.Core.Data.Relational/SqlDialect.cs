@@ -161,7 +161,14 @@ public abstract class SqlDialect
     /// <summary>What two numbers make, in the digits C# keeps of it: an engine may compute two floats as doubles.</summary>
     /// <param name="value">The rendered number.</param>
     /// <param name="type">The type C# gives it.</param>
-    internal virtual string InItsDigits(string value, Type type) => value;
+    /// <param name="casts">Whether a double cast to a float is computed with.</param>
+    internal virtual string InItsDigits(string value, Type type, bool casts) => value;
+
+    /// <summary>
+    ///     How long a number is written again where a statement needs it more than once. A longer one, computed of many, is computed
+    ///     in a subquery of its own, or each step of it would multiply the statement.
+    /// </summary>
+    internal const int LongestWrittenAgain = 1000;
 
     /// <summary>A sum as C# makes it: floats are added as doubles, which keeps the digits of a small one beside a large one.</summary>
     /// <param name="value">The rendered number.</param>

@@ -172,7 +172,7 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>A cast has a name of its own for a whole number (<c>signed</c>).</remarks>
-    internal override string Widened(string value, Type from, Type to) => to == typeof(float) && !ValueInterpreter.Integral(from) ? InItsDigits(value, to)
+    internal override string Widened(string value, Type from, Type to) => to == typeof(float) && !ValueInterpreter.Integral(from) ? InItsDigits(value, to, casts: true)
         : $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : to == typeof(float) ? "float" : to == typeof(double) ? "double" : "signed")})";
 
     /// <inheritdoc />
@@ -188,7 +188,7 @@ public class MySqlDialect : SqlDialect
     ///     which the server has not: <see cref="Infinite" /> stands for it. That writes the number three times, so one computed of
     ///     many is rounded by its half instead, which leaves any that is past the largest float past it still.
     /// </remarks>
-    internal override string InItsDigits(string value, Type type)
+    internal override string InItsDigits(string value, Type type, bool casts)
     {
         if (!IsSingle(type))
         {
@@ -196,14 +196,14 @@ public class MySqlDialect : SqlDialect
         }
 
         // A cast past the largest float fails the statement.
-        return value.Length > LongestWrittenAgain
+        return value.Length > LongestWrittenHere
             ? $"({Held($"{value} * 5E-1")} * 2E0)"
             : $"IF(ABS({value}) >= 3.4028235677973366E38, SIGN({value}) * 1E150, {Held(value)})";
 
         static string Held(string number) => $"CAST(LEAST(GREATEST({number}, -3.4028234663852886E38), 3.4028234663852886E38) AS float)";
     }
 
-    private const int LongestWrittenAgain = 500;
+    private const int LongestWrittenHere = 500;
 
     /// <summary>What stands for a float's infinity: past any float, multiplied by one or divided by one, and still a double when squared.</summary>
     private const double Infinite = 1E150;

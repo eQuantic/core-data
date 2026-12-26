@@ -172,11 +172,22 @@ public sealed class PostgreSqlDialect : SqlDialect
     /// <inheritdoc />
     /// <remarks>
     ///     A double past the largest float, or too small for the smallest, fails the statement where C# makes infinity or zero of
-    ///     it: each is made here. Halfway past the largest is infinity already, and halfway to the smallest is zero still.
+    ///     it: each is made here. Halfway past the largest is infinity already, and halfway to the smallest is zero still. What is
+    ///     made is held as a double, or a float computed from it would fail the statement in its turn.
     /// </remarks>
-    internal override string Widened(string value, Type from, Type to) => WidenedValue.Drops(from, to) && from != typeof(decimal) && from != typeof(decimal?)
-        ? $"CAST(CASE WHEN ABS({value}) >= 3.4028235677973366E38 THEN SIGN({value}) * 'Infinity'::float8 WHEN ABS({value}) <= 7.006492321624085E-46 THEN 0 ELSE {value} END AS real)"
-        : base.Widened(value, from, to);
+    internal override string Widened(string value, Type from, Type to) =>
+        WidenedValue.Drops(from, to) && from != typeof(decimal) && from != typeof(decimal?) ? Single(value) : base.Widened(value, from, to);
+
+    /// <inheritdoc />
+    /// <remarks>Two floats are computed as floats, and one that was cast from a double as the double it is held as.</remarks>
+    internal override string InItsDigits(string value, Type type, bool casts) =>
+        !casts || (Nullable.GetUnderlyingType(type) ?? type) != typeof(float) ? value
+        // The planner writes a subquery's value wherever its name is, but for one that has an OFFSET.
+        : value.Length > LongestWrittenAgain ? $"(SELECT {Single("r.n")} FROM (SELECT {value} AS n OFFSET 0) AS r)"
+        : Single(value);
+
+    private static string Single(string number) =>
+        $"CAST(CASE WHEN ABS({number}) >= 3.4028235677973366E38 THEN SIGN({number}) * 'Infinity'::float8 WHEN ABS({number}) <= 7.006492321624085E-46 THEN 0 ELSE {number} END AS real)::float8";
 
     /// <inheritdoc />
     internal override string FormerLiteral(object? value) => value is float single && float.IsFinite(single) ? base.Literal(value) : Literal(value);
