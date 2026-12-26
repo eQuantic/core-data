@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.10.1](https://github.com/eQuantic/core-data/compare/v7.10.0...v7.10.1) (2026-12-26)
+
+### Bug Fixes
+
+* **cassandra:** a migration outwaits a loaded cluster, and runs again after a lost answer ([#64](https://github.com/eQuantic/core-data/issues/64)) ([bdaebe7](https://github.com/eQuantic/core-data/commit/bdaebe7a1fce322700d7c665546c4c567516572b))
+
 ## [7.10.0](https://github.com/eQuantic/core-data/compare/v7.9.1...v7.10.0) (2026-12-26)
 
 ### Features
