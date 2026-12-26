@@ -269,7 +269,7 @@ public static class ComputedFilterShapes
         Case("whole division of negatives", x => x.Quantity / 2 == -1),
         Case("whole division of a value", x => 7 / (x.Quantity * 2 + 7) == 1),
         Case("whole division guarded from zero", x => (x.Quantity == 0 ? 0 : 12 / x.Quantity) > 3),
-        Case("division guarded from zero", x => x.Volume != 0 ? x.Weight / x.Volume > 1 : x.Quantity > 1),
+        Case("division guarded from zero", x => (x.Volume != 0 ? x.Weight / x.Volume : 0) > 1),
         Case("whole division by a member that may be null", x => x.Packs / 2 == 1),
         Case("a remainder", x => x.Quantity % 2 == 0),
         Case("a remainder of negatives", x => x.Quantity % 2 == -1),

@@ -83,8 +83,9 @@ is false for a null `Discount`, and its negation true. Where C# would throw over
 `x.ShippedAt.Value.Year`), the value is null too. Text added to a null is the text.
 
 **A division by zero** is not what C# makes of it, for a `double` neither: it fails the query on PostgreSQL, SQL Server and
-MongoDB, and is a null on MySQL, MariaDB and Cosmos DB. Where a divisor may be zero, choose before dividing, which every store
-does in that order: `x.Volume != 0 ? x.Weight / x.Volume > 5 : false`.
+MongoDB, and is a null on MySQL, MariaDB and Cosmos DB. Where a divisor may be zero, choose the value before comparing it, which
+every store does in that order: `(x.Volume != 0 ? x.Weight / x.Volume : 0) > 5`. A test beside it guards nothing
+(`x.Volume != 0 && x.Weight / x.Volume > 5`): SQL Server and PostgreSQL may run the two in either order.
 
 **The same answer on every store.** A database's own function often means something else, so each is written for C#'s
 meaning: a half rounds to the even neighbour, `Trim()` takes off every white space C# knows and not spaces alone, a

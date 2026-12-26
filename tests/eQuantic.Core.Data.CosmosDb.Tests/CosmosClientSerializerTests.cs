@@ -77,6 +77,7 @@ public sealed class OfficeDateConverter : JsonConverter<DateTime>
     public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.GetDateTime();
 
     public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) => writer.WriteStringValue(
+        value == DateTime.MinValue ? throw new ArgumentOutOfRangeException(nameof(value), "No office was open then.") :
         value.Kind == DateTimeKind.Utc ? value : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(value, DateTimeKind.Unspecified), Office));
 }
 
@@ -190,6 +191,7 @@ public sealed class CosmosClientSerializerTests
             (x => x.NotedAt >= value, x => x.NotedAt >= written), (x => x.KeptAt == value.AddMinutes(30), x => x.KeptAt == written.AddMinutes(30)), (x => some.Contains(x.KeptAt!.Value), x => x.KeptAt is { } kept && same.Contains(kept)),
             (x => x.NotedAt.AddHours(1) >= value, x => x.NotedAt.AddHours(1) >= written), (x => x.NotedAt.AddHours(x.Weight) >= value, x => x.NotedAt.AddHours(x.Weight) >= written),
             (x => (x.KeptAt ?? x.NotedAt) < value, x => (x.KeptAt ?? x.NotedAt) < written), (x => (x.KeptAt ?? value) >= x.NotedAt, x => (x.KeptAt ?? written) >= x.NotedAt),
+            (x => x.NotedAt > DateTime.MinValue, x => true), (x => x.NotedAt.AddHours(x.Weight) < DateTime.MaxValue, x => true),
             (x => x.NotedAt.Date == value.Date, x => x.NotedAt.Date == Noon.UtcDateTime.Date));
     }
 

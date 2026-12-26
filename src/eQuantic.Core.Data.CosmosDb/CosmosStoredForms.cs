@@ -71,9 +71,9 @@ internal sealed class CosmosStoredForms
     public DateTime Clock(DateTime date)
     {
         // The form of a date is found with one in UTC, which is therefore written as it is.
-        if (date.Kind == DateTimeKind.Utc)
+        if (date.Kind == DateTimeKind.Utc || date == DateTime.MinValue || date == DateTime.MaxValue)
         {
-            return date;
+            return OwnDates.Clock(date);
         }
 
         var fraction = date.Ticks % TimeSpan.TicksPerSecond;
@@ -85,7 +85,7 @@ internal sealed class CosmosStoredForms
     }
 
     /// <summary>A value as the serializer writes it, which a comparison with a member names.</summary>
-    public string Json(object value) => (string)Written.MakeGenericMethod(value.GetType()).Invoke(this, [value])!;
+    public string Json(object value) => (string)Written.MakeGenericMethod(value.GetType()).Invoke(this, BindingFlags.DoNotWrapExceptions, null, [value], null)!;
 
     private string Write<T>(T value)
     {
