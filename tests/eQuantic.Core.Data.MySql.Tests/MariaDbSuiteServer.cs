@@ -33,7 +33,10 @@ internal static class MariaDbSuiteServer
     public static Task<(MariaDbContainer? Container, Exception? Error)> ServerAsync() => Server.Value;
 
     /// <summary>A fresh database with the given services, no migration run.</summary>
-    public static async Task<ServiceProvider> NewDatabaseAsync(Action<IServiceCollection> register)
+    public static async Task<ServiceProvider> NewDatabaseAsync(Action<IServiceCollection> register) => Open(await NewConnectionStringAsync(), register);
+
+    /// <summary>A fresh database, as the string that opens it.</summary>
+    public static async Task<string> NewConnectionStringAsync()
     {
         var (container, error) = await Server.Value;
         TestDatabase.EnsureStarted("MariaDB", error);
@@ -54,8 +57,14 @@ internal static class MariaDbSuiteServer
         }
 
         builder.Database = name;
+        return builder.ConnectionString;
+    }
+
+    /// <summary>The given services over a database there is.</summary>
+    public static ServiceProvider Open(string connectionString, Action<IServiceCollection> register)
+    {
         var services = new ServiceCollection();
-        services.AddMariaDbDatabase(builder.ConnectionString, _ => { });
+        services.AddMariaDbDatabase(connectionString, _ => { });
         services.AddMySqlRepositories();
         services.AddMySqlMigrations(typeof(MariaDbSuiteServer).Assembly);
         register(services);

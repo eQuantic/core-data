@@ -249,8 +249,12 @@ public sealed class MySqlTestDatabase : IDisposable
     private readonly ServiceProvider _provider;
     private readonly IServiceScope _scope;
 
+    /// <summary>What it was opened with.</summary>
+    public string ConnectionString { get; }
+
     public MySqlTestDatabase(string connectionString, Action<IServiceCollection>? configure)
     {
+        ConnectionString = connectionString;
         var services = new ServiceCollection();
         // A module's own mappings, contributed before the database: the appointments' table composes into its model.
         services.AddRelationalModel(model => MomentSchema.Configure(model));

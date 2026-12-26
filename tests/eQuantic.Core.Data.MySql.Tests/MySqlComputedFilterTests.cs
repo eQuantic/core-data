@@ -1,13 +1,48 @@
+using System.Linq.Expressions;
 using eQuantic.Core.Data.ComputedFilters.Contract;
 using Microsoft.Extensions.DependencyInjection;
+using MySqlConnector;
 
 namespace eQuantic.Core.Data.MySql.Tests;
 
+/// <summary>What a filter that computes answers, whichever of the two the server is.</summary>
+public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
+{
+    /// <summary>The database opened last, again, with the connection saying what its dates are.</summary>
+    protected abstract IServiceScope Reopened(MySqlDateTimeKind kind);
+
+    /// <summary>
+    ///     A connection that says its dates are the machine's own refuses one in UTC, and one that says they are in UTC refuses the
+    ///     machine's own. The dates the engine makes, of what the application wrote, are neither: they are clocks.
+    /// </summary>
+    [Test]
+    public async Task A_date_the_engine_makes_goes_to_a_connection_of_any_kind([Values(MySqlDateTimeKind.Local, MySqlDateTimeKind.Utc)] MySqlDateTimeKind connection)
+    {
+        var value = new DateTime(2026, 3, 8, 1, 30, 0, connection == MySqlDateTimeKind.Local ? DateTimeKind.Local : DateTimeKind.Utc);
+        var (day, days) = (value.Date, new[] { value.Date, value.Date.AddDays(1) });
+        using var usual = (await SeededAsync())();
+        using var scope = Reopened(connection);
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => x.PlacedAt.Year == 2026, x => x.PlacedAt.Date == day, x => !(x.PlacedAt.Date > day), x => days.Contains(x.PlacedAt.Date), x => x.PlacedAt.AddDays(1) > value,
+                     x => (x.ReturnedAt ?? value).Hour == 1, x => (x.ReturnedAt ?? value).Date == day, x => x.PlacedAt.AddHours(x.Quantity).Date >= day,
+                     x => x.PlacedAt.AddHours(x.Quantity) >= value, x => days.Contains(x.PlacedAt.AddHours(x.Quantity).Date),
+                 })
+        {
+            var expected = (await Shipments(usual).GetFilteredAsync(filter)).Select(row => row.Id).ToList();
+            Assert.That(expected, Has.Count.InRange(1, InMemory().Count - 1), $"{filter}: what no row, or every row, passes proves nothing");
+            Assert.That((await Shipments(scope).GetFilteredAsync(filter)).Select(row => row.Id), Is.EquivalentTo(expected), filter.ToString());
+        }
+    }
+}
+
 /// <summary>What a filter that computes answers, against a real MySQL.</summary>
 [TestFixture]
-public sealed class MySqlComputedFilterTests : ComputedFilterContract
+public sealed class MySqlComputedFilterTests : MySqlFamilyComputedFilterTests
 {
     private readonly List<IDisposable> _databases = [];
+    private Func<string, MySqlTestDatabase> _open = null!;
+    private string _connectionString = null!;
 
     [OneTimeTearDown]
     public void DropDatabases()
@@ -21,6 +56,14 @@ public sealed class MySqlComputedFilterTests : ComputedFilterContract
         MySqlTestServer.EnsureAvailable();
         var database = await MySqlTestServer.NewDatabaseAsync(register);
         _databases.Add(database);
+        (_connectionString, _open) = (database.ConnectionString, text => new MySqlTestDatabase(text, register));
         return database.NewScope;
+    }
+
+    protected override IServiceScope Reopened(MySqlDateTimeKind kind)
+    {
+        var database = _open(new MySqlConnectionStringBuilder(_connectionString) { DateTimeKind = kind }.ConnectionString);
+        _databases.Add(database);
+        return database.NewScope();
     }
 }

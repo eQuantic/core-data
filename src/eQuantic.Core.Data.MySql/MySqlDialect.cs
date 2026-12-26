@@ -330,6 +330,13 @@ public class MySqlDialect : SqlDialect
     };
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     What is computed is compared by its clock. The driver refuses a date in UTC on a connection that says its dates are the
+    ///     machine's own, and the machine's own on one that says they are in UTC.
+    /// </remarks>
+    internal override object? Computed(object value) => value is DateTime date ? DateTime.SpecifyKind(date, DateTimeKind.Unspecified) : BindValue(value);
+
+    /// <inheritdoc />
     /// <remarks>An <c>ENUM(...)</c> column: the store itself holds it to the labels.</remarks>
     public override string EnumSqlType(RelationalNativeEnum declaration) =>
         "ENUM(" + string.Join(", ", declaration.Labels.Values.Select(TextLiteral)) + ")";
