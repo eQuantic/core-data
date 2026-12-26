@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq.Expressions;
+using System.Net;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using eQuantic.Core.Data.Evolution;
@@ -17,6 +18,11 @@ namespace eQuantic.Core.Data.CosmosDb.Migration;
 ///     fields and runs data updates by querying the affected items and patching them, and hands the raw database
 ///     to escape-hatch steps. Typed member selectors are resolved to camelCase paths (matching the serializer).
 /// </summary>
+/// <remarks>
+///     Each step takes effect as it runs, and a migration that stopped before it was recorded runs again whole. A step then
+///     finds the change an earlier run made, and passes when the database is already as it would leave it. What a
+///     <see cref="RunOperation" /> does runs again as it was written.
+/// </remarks>
 public sealed class CosmosMigrationExecutor : IMigrationExecutor
 {
     private static readonly MethodInfo ApplyUpdateMethod =
@@ -69,8 +75,7 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
                         .ConfigureAwait(false);
                     break;
                 case DropCollectionOperation discard:
-                    await _database.GetContainer(discard.Name)
-                        .DeleteContainerAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                    await DropContainerAsync(discard, cancellationToken).ConfigureAwait(false);
                     break;
 
                 case RenameCollectionOperation:
@@ -245,6 +250,23 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
             await container.PatchItemAsync<JsonObject>(id, partitionKey,
                 [PatchOperation.Move("/" + field, "/" + operation.NewName)], cancellationToken: cancellationToken).ConfigureAwait(false);
         }, partitionField, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     Drops a container. One that is not there leaves nothing to drop: an earlier run dropped it and did not record it, or
+    ///     the database was created after it left the model. The 404 does not say that by itself, since a database that is not
+    ///     there answers the same, so the database is read, and its own 404 is what the step then fails with.
+    /// </summary>
+    private async Task DropContainerAsync(DropCollectionOperation operation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _database.GetContainer(operation.Name).DeleteContainerAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (CosmosException missing) when (missing.StatusCode == HttpStatusCode.NotFound)
+        {
+            await _database.ReadAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task ApplyUpdateAsync<TEntity>(UpdateOperation operation, CancellationToken cancellationToken) where TEntity : class
