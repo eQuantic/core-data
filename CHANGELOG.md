@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.9.1](https://github.com/eQuantic/core-data/compare/v7.9.0...v7.9.1) (2026-12-26)
+
+### Bug Fixes
+
+* a value beside a computed date is the one beside the column itself ([#62](https://github.com/eQuantic/core-data/issues/62)) ([7307f7a](https://github.com/eQuantic/core-data/commit/7307f7a1153de9b04a634120786d298e6f1c9067))
+
 ## [7.9.0](https://github.com/eQuantic/core-data/compare/v7.8.3...v7.9.0) (2026-12-26)
 
 ### Features
