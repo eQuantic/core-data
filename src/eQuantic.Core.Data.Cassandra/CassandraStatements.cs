@@ -48,16 +48,27 @@ internal static class CassandraStatements
     /// <summary>Prepares (once), binds and executes the statement, optionally at an explicit consistency level.</summary>
     public static Task<RowSet> ExecuteAsync(ISession session, string cql, object?[] values,
         ConsistencyLevel? consistency = null, Microsoft.Extensions.Logging.ILogger? logger = null, bool sensitive = false) =>
-        ExecuteCoreAsync(session, cql, values, consistency, null, logger, sensitive);
+        ExecuteCoreAsync(session, cql, values, consistency, null, logger, sensitive, CancellationToken.None);
 
     /// <summary>
     ///     Executes a lightweight transaction (<c>IF</c>, <c>IF EXISTS</c>, <c>IF NOT EXISTS</c>), its Paxos rounds pinned to the
     ///     session's serial consistency (<see cref="CassandraLightweightTransactions.SerialConsistency" />) and its commit at
     ///     <paramref name="consistency" /> (the session's when <c>null</c>).
     /// </summary>
+    /// <param name="session">The session.</param>
+    /// <param name="cql">The transaction's text.</param>
+    /// <param name="values">Its values.</param>
+    /// <param name="consistency">The consistency of its commit.</param>
+    /// <param name="logger">Where the command is logged.</param>
+    /// <param name="sensitive">Whether its values are logged too.</param>
+    /// <param name="wanted">
+    ///     Signalled when the transaction is not wanted any more: from then on it is not sent, neither for the first time (it
+    ///     was still being prepared) nor again to another node (its answer was lost). One already sent runs all the same.
+    /// </param>
     public static Task<RowSet> ExecuteConditionalAsync(ISession session, string cql, object?[] values,
-        ConsistencyLevel? consistency = null, Microsoft.Extensions.Logging.ILogger? logger = null, bool sensitive = false) =>
-        ExecuteCoreAsync(session, cql, values, consistency, CassandraLightweightTransactions.SerialConsistency(session), logger, sensitive);
+        ConsistencyLevel? consistency = null, Microsoft.Extensions.Logging.ILogger? logger = null, bool sensitive = false,
+        CancellationToken wanted = default) =>
+        ExecuteCoreAsync(session, cql, values, consistency, CassandraLightweightTransactions.SerialConsistency(session), logger, sensitive, wanted);
 
     /// <summary>
     ///     Executes a read at the session's serial consistency: it takes part in Paxos, so a transaction left in progress on
@@ -65,10 +76,12 @@ internal static class CassandraStatements
     /// </summary>
     public static Task<RowSet> ExecuteSerialAsync(ISession session, string cql, object?[] values,
         Microsoft.Extensions.Logging.ILogger? logger = null, bool sensitive = false) =>
-        ExecuteCoreAsync(session, cql, values, CassandraLightweightTransactions.SerialConsistency(session), null, logger, sensitive);
+        ExecuteCoreAsync(session, cql, values, CassandraLightweightTransactions.SerialConsistency(session), null, logger, sensitive,
+            CancellationToken.None);
 
     private static async Task<RowSet> ExecuteCoreAsync(ISession session, string cql, object?[] values,
-        ConsistencyLevel? consistency, ConsistencyLevel? serialConsistency, Microsoft.Extensions.Logging.ILogger? logger, bool sensitive)
+        ConsistencyLevel? consistency, ConsistencyLevel? serialConsistency, Microsoft.Extensions.Logging.ILogger? logger, bool sensitive,
+        CancellationToken wanted)
     {
         var bound = await BindAsync(session, cql, values).ConfigureAwait(false);
         if (consistency is { } level)
@@ -79,6 +92,13 @@ internal static class CassandraStatements
         if (serialConsistency is { } serial)
         {
             bound.SetSerialConsistencyLevel(serial);
+        }
+
+        if (wanted.CanBeCanceled)
+        {
+            wanted.ThrowIfCancellationRequested();
+            bound.SetRetryPolicy(new HeldBackRetryPolicy(session.Cluster.Configuration.Policies.RetryPolicy,
+                _ => !wanted.IsCancellationRequested));
         }
 
         using var activity = DataActivitySource.Instance.StartActivity("cassandra.execute", ActivityKind.Client);

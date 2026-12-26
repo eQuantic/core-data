@@ -14,7 +14,9 @@ namespace eQuantic.Core.Data.Cassandra;
 ///         A compare-and-set that times out under contention has an outcome nobody can know until a serial read settles
 ///         it, and even then a value it wrote is indistinguishable from another writer's of the same sum. The sequence is
 ///         advanced again from the value the serial read finds: if the first one applied, its numbers are skipped — a gap,
-///         as a write that fails after its reservation leaves, and never a number handed out twice.
+///         as a write that fails after its reservation leaves, and never a number handed out twice. The driver sending one
+///         whose answer was lost to the next node leaves a gap in the same way: the value moved when the first one applied, so
+///         the second does not, and the sequence is advanced again from the value it answers.
 ///     </para>
 /// </summary>
 public static class CassandraSequences

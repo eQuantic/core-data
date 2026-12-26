@@ -89,21 +89,28 @@ Every attempt of one acquisition writes as **one owner**, so a write the store a
 answer was lost is the acquisition's own lease, not a stranger's to wait out:
 
 - **A lost answer is settled by reading the lease back.** A Cosmos DB write answered 408 or 503, or a
-  Cassandra lightweight transaction whose coordinator timed out (a `CAS` write timeout, or the
-  driver's own), may or may not have landed. The attempt reads the lease (Cassandra at `SERIAL`,
-  which finishes or forecloses the round it raced): a lease that names the acquisition is written once
-  more under its condition (the ETag, `IF owner = ?`), and held; anything else is another owner's or
-  nobody's. A lease found to be the acquisition's own on a conflict (a 409, an insert not applied, a
-  live MongoDB lease) is written once more the same way. Either way the lease's term counts from a
-  write of the attempt that holds it.
+  Cassandra lightweight transaction whose coordinator timed out (a `CAS` write timeout) or whose answer
+  never came (the driver's own timeout, or a connection that closed first), may or may not have landed.
+  The attempt reads the lease (Cassandra at `SERIAL`, which finishes or forecloses the round it raced): a
+  lease that names the acquisition is written once more under its condition (the ETag, `IF owner = ?`),
+  and held; anything else is another owner's or nobody's. A lease found to be the acquisition's own on a
+  conflict (a 409, an insert not applied, a live MongoDB lease) is written once more the same way. Either
+  way the lease's term counts from a write of the attempt that holds it, and a lease settled after half
+  its term is written once more, so that a holder never starts on a lease about to be lost.
+- **Cassandra's driver asks the next node by itself** when an answer is lost, and the next node finds the
+  lease the first one wrote. When no node answered, the attempt settles the lease as above. What lost the
+  answer may keep the read from its own, so the read is asked again until a node answers it, for as long
+  as `LeaseDuration`: after that the attempt fails with the driver's error. When no node can be reached to
+  begin with, nothing was sent, and it fails at once.
 - **Every call keeps to the acquisition's deadline and token.** An attempt is cut off when the timeout
   passes (given at least a second, so `TimeSpan.Zero` still makes one whole attempt) or the token is
   cancelled, however long the store or its retries take.
 - **An acquisition that gives up leaves no lease behind.** When an attempt was cut off, or failed before
   it could tell whether its write landed, the acquisition deletes the lease if it names it, waiting up
-  to a second for the store, before it throws. A lease it cannot delete, or one the store applies
-  later still, runs out within `LeaseDuration`; until then another attempt of the same acquisition
-  would recognise it.
+  to a second for the store, before it throws. On Cassandra, from then on the driver does not send the
+  lease to another node, nor for the first time once it is prepared. A lease it cannot delete, or one the
+  store applies later still, runs out within `LeaseDuration`; until then another attempt of the same
+  acquisition would recognise it.
 - **A Cosmos DB `_locks` container removed while the process runs is created again** by the next
   acquisition that finds it gone (a 404 whose sub-status says the container is missing, not the
   item), within that acquisition's deadline, and the lease is taken in the new one. The leases went
@@ -172,6 +179,9 @@ even across a frozen process, make the write itself conditional as well (a
 [concurrency token](concurrency.md)): a lease narrows the window, it does not close it.
 
 The relational stores never signal `Lost`.
+
+A [migration run](../migrations/index.md#a-run-that-loses-the-lock) holds a lease on these three stores,
+and it does stop: before its next step, and before it records the migration.
 
 ## Tuning
 

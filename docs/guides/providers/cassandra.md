@@ -268,7 +268,9 @@ A named lock is a **lease**: a row in the `equantic_locks` table (created on fir
 `DELETE … IF owner = ?` — lightweight transactions all, pinned to the session's serial consistency, so
 of two holders exactly one is applied. It
 is written outside the `LOGGED BATCH`, and a dead holder's row expires with its TTL, in whole
-seconds — see [Named locks](../writing/locks.md).
+seconds. A lease whose answer was lost, because no node answered in time or the connection closed, is
+settled by a serial read, and one whose acquisition gave up is not sent to another node. See
+[Named locks](../writing/locks.md#how-a-lease-is-written).
 
 ## Registration recap
 

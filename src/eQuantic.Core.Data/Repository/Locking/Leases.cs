@@ -121,17 +121,15 @@ public sealed class LeaseLockAttempt(LeaseStore store, string name, NamedLockOpt
             deadline.CancelAfter(remaining > LeastCallTime ? remaining : LeastCallTime);
         }
 
-        // The lease's term counts from here: every write this call makes is sent after this moment.
-        var sent = LeaseClock.Now;
-        var taking = store.TryTakeAsync(name, _owner, options.LeaseDuration, deadline.Token);
-        Lease? lease;
+        var taking = TakeAsync(deadline.Token);
+        (Lease? Lease, TimeSpan Sent) taken;
         try
         {
-            lease = await taking.WaitAsync(deadline.Token).ConfigureAwait(false);
+            taken = await taking.WaitAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (Exception) when (taking.IsCompletedSuccessfully)
         {
-            lease = taking.Result; // Answered as it was cut off: the answer stands.
+            taken = taking.Result; // Answered as it was cut off: the answer stands.
         }
         catch (Exception)
         {
@@ -147,13 +145,32 @@ public sealed class LeaseLockAttempt(LeaseStore store, string name, NamedLockOpt
             throw;
         }
 
-        if (lease is null)
+        if (taken.Lease is null)
         {
             return null;
         }
 
         _taken = true;
-        return new LeaseLock(lease, options, sent);
+        return new LeaseLock(taken.Lease, options, taken.Sent);
+    }
+
+    /// <summary>
+    ///     Asks the store for the lease, and answers it with the moment its term counts from: every write that made it this
+    ///     owner's was sent after it.
+    /// </summary>
+    private async Task<(Lease? Lease, TimeSpan Sent)> TakeAsync(CancellationToken cancellationToken)
+    {
+        var sent = LeaseClock.Now;
+        var lease = await store.TryTakeAsync(name, _owner, options.LeaseDuration, cancellationToken).ConfigureAwait(false);
+        if (lease is null || LeaseClock.Now - sent < options.LeaseDuration / 2)
+        {
+            return (lease, sent);
+        }
+
+        // Answered so late (a write whose answer was lost, settled once the store was back) that the better part of its
+        // term is over, if not all of it: it would be lost as soon as it was held. Written again, it counts from now.
+        sent = LeaseClock.Now;
+        return (await lease.RenewAsync(options.LeaseDuration, cancellationToken).ConfigureAwait(false) ? lease : null, sent);
     }
 
     /// <summary>
@@ -211,7 +228,7 @@ internal sealed class LeaseLock : NativeLock
         _lostAt = LostAt(sent);
         _deadline = new Timer(_ => CheckDeadline(), null, Timeout.Infinite, Timeout.Infinite);
         CheckDeadline();
-        _renewal = Task.Run(RenewAsync);
+        _renewal = Task.Run(() => RenewAsync(sent));
     }
 
     public override CancellationToken Lost => _lost.Token;
@@ -290,9 +307,9 @@ internal sealed class LeaseLock : NativeLock
         LeaseClock.Observe(_lost.CancelAsync());
     }
 
-    private async Task RenewAsync()
+    private async Task RenewAsync(TimeSpan taken)
     {
-        var pause = _options.RenewalInterval;
+        var pause = Max(taken + _options.RenewalInterval - LeaseClock.Now, TimeSpan.Zero);
         while (true)
         {
             try
