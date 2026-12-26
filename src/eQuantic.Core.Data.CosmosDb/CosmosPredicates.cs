@@ -50,27 +50,31 @@ internal static class CosmosPredicates
     /// <summary>The query ready for the SDK: normalized, and each relation resolved into the related keys (read first).</summary>
     public static async Task<IQueryable<T>> ReadyAsync<T>(IQueryable<T> query, CosmosUnitOfWork unitOfWork, CancellationToken cancellationToken)
     {
-        var expression = Rewrite(query.Expression, unitOfWork);
-        expression = CosmosNulls.Answer(await RelationPredicates.ResolveQueryAsync(expression, Navigations(unitOfWork), Keys(unitOfWork), cancellationToken)
-            .ConfigureAwait(false));
+        var expression = Rewrite(query.Expression, unitOfWork.EntityModel);
+        expression = Answered(await RelationPredicates.ResolveQueryAsync(expression, Navigations(unitOfWork), Keys(unitOfWork), cancellationToken)
+            .ConfigureAwait(false), unitOfWork.StoredForms);
         return ReferenceEquals(expression, query.Expression) ? query : query.Provider.CreateQuery<T>(expression);
     }
 
     /// <summary>The filter ready for a set-based write: normalized, and each relation resolved into the related keys.</summary>
     public static async Task<Expression<Func<T, bool>>> ReadyAsync<T>(Expression<Func<T, bool>> filter, CosmosUnitOfWork unitOfWork,
         CancellationToken cancellationToken) =>
-        CosmosNulls.Answer(await RelationPredicates.ResolveAsync((Expression<Func<T, bool>>)Rewrite(filter, unitOfWork), Navigations(unitOfWork),
-            Keys(unitOfWork), cancellationToken).ConfigureAwait(false));
+        Answered(await RelationPredicates.ResolveAsync((Expression<Func<T, bool>>)Rewrite(filter, unitOfWork.EntityModel), Navigations(unitOfWork),
+            Keys(unitOfWork), cancellationToken).ConfigureAwait(false), unitOfWork.StoredForms);
 
     /// <summary>A predicate the SDK translates on its own (an include's filter, a count's): normalized.</summary>
     public static Expression<Func<T, bool>> Rendered<T>(Expression<Func<T, bool>> predicate, CosmosUnitOfWork unitOfWork) =>
-        CosmosNulls.Answer((Expression<Func<T, bool>>)Rewrite(predicate, unitOfWork));
+        Rendered(predicate, unitOfWork.EntityModel, unitOfWork.StoredForms);
+
+    /// <summary>A predicate the SDK translates on its own, where there is a model and no unit of work: normalized.</summary>
+    public static Expression<Func<T, bool>> Rendered<T>(Expression<Func<T, bool>> predicate, CosmosModel model, CosmosStoredForms forms) =>
+        Answered((Expression<Func<T, bool>>)Rewrite(predicate, model), forms);
 
     /// <summary>The query with every relation replaced by an empty key list, for a plan that runs nothing.</summary>
     public static IQueryable<T> Unresolved<T>(IQueryable<T> query, CosmosUnitOfWork unitOfWork)
     {
-        var expression = CosmosNulls.Answer(RelationPredicates.ResolveQueryAsync(Rewrite(query.Expression, unitOfWork), Navigations(unitOfWork),
-            (_, _, _, _) => Task.FromResult<IReadOnlyCollection<object?>>([]), CancellationToken.None).GetAwaiter().GetResult());
+        var expression = Answered(RelationPredicates.ResolveQueryAsync(Rewrite(query.Expression, unitOfWork.EntityModel), Navigations(unitOfWork),
+            (_, _, _, _) => Task.FromResult<IReadOnlyCollection<object?>>([]), CancellationToken.None).GetAwaiter().GetResult(), unitOfWork.StoredForms);
         return ReferenceEquals(expression, query.Expression) ? query : query.Provider.CreateQuery<T>(expression);
     }
 
@@ -101,7 +105,7 @@ internal static class CosmosPredicates
     private static async Task<IReadOnlyCollection<object?>> DistinctAsync<TTarget, TMember>(CosmosUnitOfWork unitOfWork,
         LambdaExpression? condition, PropertyInfo member, CancellationToken cancellationToken) where TTarget : class
     {
-        IQueryable<TTarget> query = unitOfWork.GetContainer<TTarget>().GetItemLinqQueryable<TTarget>();
+        IQueryable<TTarget> query = CosmosQueries.Open<TTarget>(unitOfWork.GetContainer<TTarget>());
         if (unitOfWork.GlobalFilter<TTarget>() is { } global)
         {
             query = query.Where(global);
@@ -116,17 +120,7 @@ internal static class CosmosPredicates
         var parameter = Expression.Parameter(typeof(TTarget), "related");
         var selector = Expression.Lambda<Func<TTarget, TMember>>(Expression.Property(parameter, member), parameter);
 
-        var values = new List<object?>();
-        using var iterator = query.Select(selector).Distinct().ToFeedIterator();
-        while (iterator.HasMoreResults)
-        {
-            foreach (var value in await iterator.ReadNextAsync(cancellationToken).ConfigureAwait(false))
-            {
-                values.Add(value);
-            }
-        }
-
-        return values;
+        return [.. (await CosmosQueries.ReadAsync(query.Select(selector).Distinct(), cancellationToken).ConfigureAwait(false)).Cast<object?>()];
     }
 
     /// <summary>
@@ -163,13 +157,19 @@ internal static class CosmosPredicates
     // ---------------------------------------------------------------- rewriting
 
     /// <summary>
+    ///     The tests that compute rendered by this engine, and what every other answers where a member it reads is null. It comes
+    ///     after the relations are resolved, so that a condition over related documents has been handed to their own read.
+    /// </summary>
+    private static TExpression Answered<TExpression>(TExpression expression, CosmosStoredForms forms) where TExpression : Expression =>
+        CosmosNulls.Answer(CosmosComputedFilters.Rewrite(expression, forms));
+
+    /// <summary>
     ///     Normalizes the expression for the SDK's translation, and rewrites each ordered comparison of an enum stored as its
     ///     labels into membership in the labels whose member satisfies it, since Cosmos DB would compare the labels' text
     ///     where C# compares the members' values.
     /// </summary>
-    private static Expression Rewrite(Expression expression, CosmosUnitOfWork unitOfWork) =>
-        EnumOrder.RewriteComparisons(new SdkShapes().Visit(PredicateNormalizer.Normalize(expression, IsSdkFunction)),
-            unitOfWork.EntityModel.IsLabelEnum);
+    private static Expression Rewrite(Expression expression, CosmosModel model) =>
+        EnumOrder.RewriteComparisons(new SdkShapes().Visit(PredicateNormalizer.Normalize(expression, IsSdkFunction)), model.IsLabelEnum);
 
     /// <summary>Whether a call is one the SDK's translator reads (<c>CosmosLinqExtensions</c>), which has no value here.</summary>
     private static bool IsSdkFunction(Expression expression) =>

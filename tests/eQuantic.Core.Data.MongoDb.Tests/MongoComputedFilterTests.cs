@@ -170,6 +170,39 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         }
     }
 
+    /// <summary>The driver counts a list by itself, plain or computed with.</summary>
+    [Test]
+    public async Task The_Count_of_a_list_is_the_driver_s_to_translate()
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var sendings = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sending, string>>();
+        await sendings.AddRangeAsync(Enumerable.Range(0, 4).Select(count => new Sending { Id = $"{count}", Marks = [.. Enumerable.Repeat("m", count)] }));
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        foreach (var (filter, expected) in new (Expression<Func<Sending, bool>>, string)[]
+                 {
+                     (x => x.Marks.Count > 1, "2 3"), (x => !(x.Marks.Count > 1), "0 1"), (x => x.Marks.Count * 2 > 3, "2 3"), (x => x.Marks.Count() == 1, "1"), (x => x.Marks.Count % 2 == 1, "1 3"),
+                     (x => x.Marks.Count > 1 && x.PlacedAt.Year < 2026, "2 3"),
+                 })
+        {
+            Assert.That(string.Join(' ', (await sendings.GetFilteredAsync(filter)).Select(sending => sending.Id).Order()), Is.EqualTo(expected), filter.ToString());
+        }
+    }
+
+    /// <summary>A document may be taken for one of a derived type, which the driver knows.</summary>
+    [Test]
+    public async Task A_member_of_a_derived_type_is_the_driver_s_to_translate()
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var sendings = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sending, string>>();
+        await sendings.AddRangeAsync([new Sending { Id = "plain" }, new Parcelled { Id = "parcel", PackedAt = new DateTime(2026, 7, 6, 0, 0, 0, DateTimeKind.Utc) }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        Assert.That((await sendings.GetFilteredAsync(x => ((Parcelled)x).PackedAt.Year == 2026)).Select(sending => sending.Id), Is.EqualTo(new[] { "parcel" }));
+    }
+
     /// <summary>The first date and the last are what the driver writes them as, in every zone.</summary>
     [Test]
     public async Task The_first_date_and_the_last_beside_a_computed_one_are_the_ones_a_document_holds()
@@ -307,10 +340,18 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
     }
 }
 
+/// <summary>A sending of another type, in the same collection.</summary>
+public sealed class Parcelled : Sending
+{
+    public DateTime PackedAt { get; set; }
+}
+
 /// <summary>Dates kept in part: a day, and a start to the second.</summary>
-public sealed class Sending : IEntity<string>
+public class Sending : IEntity<string>
 {
     public string Id { get; set; } = "";
+
+    public List<string> Marks { get; set; } = [];
 
     public DateTime PlacedAt { get; set; }
 

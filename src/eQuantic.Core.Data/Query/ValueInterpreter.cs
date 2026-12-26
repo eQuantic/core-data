@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -77,6 +78,8 @@ internal static class ValueInterpreter
                 return Visit(nullable, scope, summed);
             case MemberExpression member when Path(member, scope) is { } path:
                 return path;
+            case UnaryExpression { NodeType: ExpressionType.ArrayLength, Operand: MemberExpression array } length when Path(array, scope) is { } items:
+                return new FunctionValue(ValueFunction.Count, [items], length.Type, null, []);
             case MemberExpression { Expression: { } owner } member when MemberFunction(member) is { } function:
                 return new FunctionValue(function, [Visit(owner, scope, summed)], member.Type, null, []);
             case MethodCallExpression call when Called(call, scope, summed) is { } called:
@@ -142,6 +145,7 @@ internal static class ValueInterpreter
 
     private static ValueFunction? MemberFunction(MemberExpression member) =>
         member.Member.DeclaringType == typeof(string) && member.Member.Name == nameof(string.Length) ? ValueFunction.Length
+        : member.Member.Name == nameof(ICollection.Count) && IsCollection(member.Member.DeclaringType) ? ValueFunction.Count
         : member.Member.DeclaringType == typeof(DateTime) || member.Member.DeclaringType == typeof(DateTimeOffset) ? member.Member.Name switch
         {
             nameof(DateTime.Year) => ValueFunction.Year,
@@ -157,11 +161,21 @@ internal static class ValueInterpreter
         }
         : null;
 
+    /// <summary>Whether a type is one of .NET's own collections: an application's own may be a mapped type like any other.</summary>
+    internal static bool IsCollection(Type? type) =>
+        type?.Namespace?.StartsWith("System.Collections", StringComparison.Ordinal) == true && typeof(IEnumerable).IsAssignableFrom(type);
+
     private static QueryValue? Called(MethodCallExpression call, ValueScope scope, bool summed)
     {
         var declaring = call.Method.DeclaringType;
         var name = call.Method.Name;
         var arguments = call.Arguments;
+        if (declaring == typeof(Enumerable) && name == nameof(Enumerable.Count) && arguments is [MemberExpression counted])
+        {
+            // The letters of a text are its length.
+            return Path(counted, scope) is { } list ? new FunctionValue(list.Type == typeof(string) ? ValueFunction.Length : ValueFunction.Count, [list], call.Type, null, []) : null;
+        }
+
         if (declaring == typeof(string) && name == nameof(string.Concat))
         {
             var parts = arguments is [NewArrayExpression { NodeType: ExpressionType.NewArrayInit } array] ? array.Expressions : arguments;
@@ -371,13 +385,19 @@ internal static class ValueInterpreter
         Expression? current = member;
         while (current is MemberExpression access)
         {
-            if (MemberFunction(access) is not null || Nullable.GetUnderlyingType(access.Member.DeclaringType ?? typeof(object)) is not null)
+            // What .NET's own types say of a value (a date's Millisecond, a span's TotalDays, a list's Count) is computed from it, and no column.
+            if (access.Member.DeclaringType is null or { Namespace: nameof(System) } || IsCollection(access.Member.DeclaringType))
             {
                 return null;
             }
 
             parts.Add(access.Member.Name);
             current = access.Expression;
+            while (current is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs, Operand: { Type.IsValueType: false } taken } cast && !cast.Type.IsValueType)
+            {
+                // ((Cruise)x).Boards: the row is the same one.
+                current = taken;
+            }
         }
 
         if (current is not ParameterExpression parameter)

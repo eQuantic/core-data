@@ -75,12 +75,17 @@ x => x.Legs.Any(leg => leg.Distance > x.Quantity)   // a related row beside the 
 |---|---|
 | PostgreSQL, SQL Server, MySQL, MariaDB | in the statement's `WHERE`: reads, counts, aggregates, set-based writes, global filters, filtered includes |
 | MongoDB | in the `$match`, as an `$expr`: the same operations (`AddMonths` and `AddYears` need MongoDB 5.0 or later). A related document is tested against values only |
-| Cosmos DB | what the SDK translates. It has no form for the parts of a date, for moving one, or for `Math.Min` and `Math.Max`, and it does not always answer as C# over a null |
+| Cosmos DB | in the query's `WHERE`: the same operations. A related document is tested against values only. What a document holds and what each filter costs is in [Filters that compute](../providers/cosmosdb.md#filters-that-compute) |
 | Cassandra | CQL computes nothing in a `WHERE`: behind `.AllowClientEvaluation()`, with the same answers. A write by such a filter is refused before it writes. A date against a value is the exception (below) |
 
 **A null** computes to a null, and a comparison answers for it what C# answers for a nullable operand: `x.Discount * 2 > 5`
 is false for a null `Discount`, and its negation true. Where C# would throw over a null (`x.Name.Length`,
 `x.ShippedAt.Value.Year`), the value is null too. Text added to a null is the text.
+
+**A division by zero** is not what C# makes of it, for a `double` neither: it fails the query on PostgreSQL, SQL Server and
+MongoDB, and is a null on MySQL, MariaDB and Cosmos DB. Where a divisor may be zero, choose the value before comparing it, which
+every store does in that order: `(x.Volume != 0 ? x.Weight / x.Volume : 0) > 5`. A test beside it guards nothing
+(`x.Volume != 0 && x.Weight / x.Volume > 5`): SQL Server and PostgreSQL may run the two in either order.
 
 **The same answer on every store.** A database's own function often means something else, so each is written for C#'s
 meaning: a half rounds to the even neighbour, `Trim()` takes off every white space C# knows and not spaces alone, a
@@ -88,10 +93,11 @@ trailing space counts in `Length`, a day added is 24 hours across a change to su
 in **UTC**, whatever the session's time zone.
 
 **A date of yours** beside a computed one counts as it does beside the member itself. A `DateTime.Now` is the moment it is on
-PostgreSQL, MongoDB and Cassandra, and beside a member declared with `[DateStorage]` on every store; MySQL, MariaDB and SQL
-Server compare any other member with its clock. `DateTime.UtcNow` is the same on all of them. A day (`x.PlacedAt.Date`, or one
-moved from it) is read off a calendar: `DateTime.Today` beside it is that day, on every store. So are the year, the hour and
-the other parts of a date of yours: `(x.ShippedAt ?? DateTime.Now).Hour` is the hour on your clock where there is no `ShippedAt`.
+PostgreSQL, MongoDB and Cassandra, and beside a member declared with `[DateStorage]` on every store; MySQL, MariaDB, SQL
+Server and Cosmos DB compare any other member with its clock. `DateTime.UtcNow` is the same on all of them. A day
+(`x.PlacedAt.Date`, or one moved from it) is read off a calendar: `DateTime.Today` beside it is that day, on every store. So are
+the year, the hour and the other parts of a date of yours: `(x.ShippedAt ?? DateTime.Now).Hour` is the hour on your clock where
+there is no `ShippedAt`.
 
 **Two texts** compare under the comparison their columns declare. When two columns declare different ones, the stricter
 is used.
@@ -108,7 +114,8 @@ which its index serves, and which Cassandra runs too:
 
 **What no store computes** is refused by name, and runs behind `.AllowClientEvaluation()`: a method of your own that the
 dialect has no `Functions.Map(…)` for, `Normalize()`, `ToLower` and `ToUpper` of a given culture, a decimal or a date turned into a text, whose form depends on the
-culture. PostgreSQL and SQL Server have no remainder of a `double`, and refuse it too.
+culture. PostgreSQL and SQL Server have no remainder of a `double`, and refuse it too. Cosmos DB has no client evaluation to opt into: a
+function its SDK translates (`IndexOf`, `RegexMatch`) still runs, and what the SDK would answer wrongly is refused.
 
 ## Filters across relations
 

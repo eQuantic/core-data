@@ -25,6 +25,11 @@ public class MariaDbDialect : MySqlDialect
     };
 
     /// <inheritdoc />
+    /// <remarks>What a negative decimal leaves nothing of is a zero with a sign, which MariaDB finds less than zero: a sum has none.</remarks>
+    internal override string Remainder(string dividend, string divisor, bool floating) =>
+        floating ? base.Remainder(dividend, divisor, floating) : $"({dividend} % {divisor} + 0)";
+
+    /// <inheritdoc />
     /// <remarks>
     ///     MariaDB indexes no expression, so a column of its own holds it, under the index's name: virtual, so it takes no
     ///     room in the row, and invisible, so only the statement that names it sees it.

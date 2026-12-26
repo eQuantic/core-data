@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
@@ -332,6 +333,7 @@ public static partial class FilterInterpreter
     /// </summary>
     private static bool IsComputed(MemberRef member) =>
         IsNullable(member.DeclaringType) ? member.Name != nameof(Nullable<int>.Value)
+        : member.DeclaringType?.Name?.StartsWith("System.Collections.", StringComparison.Ordinal) == true ? member.Name == nameof(ICollection.Count)
         : member.DeclaringType?.Name is { } declaring && (declaring is "string" or "System.String" ? member.Name == nameof(string.Length) : IsDate(declaring));
 
     /// <summary><c>x.ShippedAt.Value</c>.</summary>
