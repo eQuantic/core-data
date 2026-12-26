@@ -180,8 +180,9 @@ else, such as a date's year to a property no document has. `Explain` shows the q
   partition key, or another selective clause, beside it.
 - **A set-based update** by such a test patches each item under the `_etag` of a read that finds it matching: two round trips an
   item, where a filter that only compares members with values takes one.
-- **Dates** are compared as C# compares them: two `DateTime` by their clocks, two `DateTimeOffset` by the moment they are, at
-  whatever offset each document was written.
+- **Dates** are compared as C# compares them, computed with or not: two `DateTime` by their clocks, two `DateTimeOffset` by the
+  moment they are, whatever digits and offset each document was written with. A sort by a date is still Cosmos DB's, which orders
+  the texts: dates within one second, or written with different offsets, may come out of order.
 - **Numbers** are doubles in Cosmos DB. What is computed from decimals is rounded to the 15 digits a double keeps, so
   `x.Fee + 0.2m == 0.3m` finds a fee of 0.1.
 - **`Length`** counts characters as Cosmos DB does: one for an emoji, where C# counts two.

@@ -77,9 +77,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new EnclosingValue(outer, Member(enclosing[outer.Parameter], outer.Path).Type)), definite, holdsForNull);
             case ComparisonFilter { Value: not SetScalar } comparison:
                 return Compare(comparison, definite, holdsForNull);
-            case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right)) is { } read:
+            case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right), NotHeldOtherwise, holdsForNull) is { } read:
                 return Test(read, definite, holdsForNull);
-            case ValueInFilter own when OwnDates.Read(own, Beside, Alone(own.Value)) is { } read:
+            case ValueInFilter own when OwnDates.Read(own, Beside, Alone(own.Value), NotHeldOtherwise) is { } read:
                 return Test(read, definite);
             case ValueFilter chosen when ValueChoices.Apart(chosen, IsLabelled, holdsForNull) is { } apart:
                 return Test(apart, definite);
@@ -129,11 +129,14 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     ///     What a date of the application's is beside a member: the moment it is where the member is kept in UTC, and its clock
     ///     beside any other, which is compared by the clock its text starts with.
     /// </summary>
-    private Func<DateTime, DateTime>? Beside(QueryValue source) => source is not (ColumnValue or EnclosingValue) ? null
+    private Func<DateTime, DateTime>? Beside(QueryValue source) => source is ConstantValue ? null
         : Kept(source)?.Term.Form == CosmosStoredForm.UtcDate ? OwnDates.Moment : OwnDates.Clock;
 
     private Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
         values.SelectMany(OwnDates.Sources).Any(source => Beside(source) == OwnDates.Moment) ? OwnDates.Moment : OwnDates.Clock;
+
+    /// <summary>A date that is not stored as one is refused.</summary>
+    private static bool NotHeldOtherwise(ColumnValue column) => false;
 
     private string Among(ValueInFilter among, bool definite)
     {
@@ -386,7 +389,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case ArithmeticValue arithmetic:
                 return Arithmetic(arithmetic);
             case FunctionValue function:
-                return Function(function);
+                // The year of a date, and its day, are read off its own clock.
+                return Function(OwnDates.OnItsClock(function, OwnDates.Clock));
             default:
                 throw Unsupported($"a value of the kind '{value.GetType().Name}'");
         }

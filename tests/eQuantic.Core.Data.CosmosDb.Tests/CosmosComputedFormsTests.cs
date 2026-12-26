@@ -327,6 +327,7 @@ public sealed class CosmosComputedFormsTests : CosmosIntegrationTest
                      (x => (x.PaidAt ?? x.LeftAt) >= value, x => x.PaidAt == null ? x.LeftAt >= Midnight : x.PaidAt >= moment),
                      (x => values.Contains(x.PaidAt ?? x.LeftAt), x => x.PaidAt == null ? x.LeftAt == Midnight : x.PaidAt == moment),
                      (x => values.Contains(x.PaidAt ?? value), x => (x.PaidAt ?? moment) == moment),
+                     (x => (x.PaidAt ?? value).Hour == value.Hour, x => (x.PaidAt ?? value).Hour == value.Hour), (x => (x.PaidAt ?? value) != null, x => true),
                      (x => (x.PaidAt ?? value).AddDays(x.Total - x.Total) >= value, x => (x.PaidAt ?? moment) >= moment),
                      (x => x.PaidAt!.Value.Date == value, x => x.PaidAt?.Date == Midnight), (x => x.PaidAt!.Value.AddDays(1) >= last, x => x.PaidAt >= moment),
                  })
