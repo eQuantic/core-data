@@ -166,7 +166,8 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
             return dialect.Concatenated(InOneCollation(function.Arguments, Part));
         }
 
-        return dialect.Compute(new SqlFunction(function, Render, value => Bind(dialect.BindValue(value)), Collations(function).FirstOrDefault()));
+        // The year of a date, and its day, are read off its own clock.
+        return dialect.Compute(new SqlFunction(dialect.ComparesMoments ? OwnDates.OnItsClock(function) : function, Render, value => Bind(dialect.BindValue(value)), Collations(function).FirstOrDefault()));
     }
 
     /// <summary>A part of a text another is added to: C# adds nothing for a null.</summary>

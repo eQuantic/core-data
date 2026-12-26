@@ -50,38 +50,61 @@ internal static class ValueChoices
         _ => false,
     };
 
-    private static QueryFilter Compare(QueryValue left, ComparisonOperator op, QueryValue right, Func<ColumnValue, bool> heldOtherwise, bool holdsForNull)
+    /// <summary>The comparisons of each side of the choices in two values.</summary>
+    /// <param name="left">The left value.</param>
+    /// <param name="op">The operator.</param>
+    /// <param name="right">The right value.</param>
+    /// <param name="heldOtherwise">Whether the store holds a member in another form than the value it reads as.</param>
+    /// <param name="holdsForNull">Whether an ordered comparison with a null holds, as the negation of one does.</param>
+    /// <param name="read">What two sides are beside each other; as they are when left out.</param>
+    public static QueryFilter Compare(QueryValue left, ComparisonOperator op, QueryValue right, Func<ColumnValue, bool> heldOtherwise, bool holdsForNull,
+        Func<QueryValue, QueryValue, (QueryValue Left, QueryValue Right)>? read = null)
     {
-        switch (Narrow(left))
+        return Each(left, heldOtherwise, one => Each(right, heldOtherwise, another => Sides(read?.Invoke(one, another) ?? (one, another))));
+
+        QueryFilter Sides((QueryValue Left, QueryValue Right) sides) => (Narrow(sides.Left), Narrow(sides.Right)) switch
         {
-            case ConditionalValue conditional:
-                return Either(conditional.Test, new LogicalFilter(LogicalOperator.Not, [conditional.Test]), Of(conditional.WhenTrue), Of(conditional.Otherwise));
-            case DefaultedValue defaulted:
-                return Either(Null(defaulted.Value, ComparisonOperator.NotEqual), Null(defaulted.Value, ComparisonOperator.Equal), Of(defaulted.Value), Of(defaulted.Other));
-            case ConstantValue known when Narrow(right) is ConstantValue other:
-                return new ConstantFilter(Holds(known.Value, op, other.Value, holdsForNull));
-            case ColumnValue column when Narrow(right) is ConstantValue bound && heldOtherwise(column):
-                return bound.Value is null && EnumOrder.IsOrdered(op) ? new ConstantFilter(holdsForNull) : Negated(new ComparisonFilter(column.Path, op, bound.Value));
-        }
+            (ConstantValue known, ConstantValue other) => new ConstantFilter(Holds(known.Value, op, other.Value, holdsForNull)),
+            (ColumnValue column, ConstantValue bound) => Bounded(column, op, bound, sides.Left, sides.Right),
+            (ConstantValue bound, ColumnValue column) => Bounded(column, Flipped(op), bound, sides.Right, sides.Left),
+            _ => Negated(new ValueFilter(sides.Left, op, sides.Right)),
+        };
 
-        return IsChoice(right) || (Narrow(left) is ConstantValue && Narrow(right) is ColumnValue)
-            ? Compare(right, Flipped(op), left, heldOtherwise, holdsForNull)
-            : Negated(new ValueFilter(left, op, right));
-
-        QueryFilter Of(QueryValue side) =>
-            Compare(left is WidenedValue widened ? new WidenedValue(side, widened.Type) : side, op, right, heldOtherwise, holdsForNull);
-
-        QueryFilter Null(QueryValue value, ComparisonOperator test) =>
-            Compare(value, test, new ConstantValue(null, typeof(object)), heldOtherwise, holdsForNull: false);
+        QueryFilter Bounded(ColumnValue column, ComparisonOperator toward, ConstantValue bound, QueryValue member, QueryValue value) =>
+            !heldOtherwise(column) ? Negated(new ValueFilter(member, toward, value))
+            : bound.Value is null && EnumOrder.IsOrdered(toward) ? new ConstantFilter(holdsForNull)
+            : Negated(new ComparisonFilter(column.Path, toward, bound.Value));
 
         QueryFilter Negated(QueryFilter comparison) => holdsForNull && EnumOrder.IsOrdered(op) ? new NegatedOrderFilter(comparison) : comparison;
-
-        static QueryFilter Either(QueryFilter test, QueryFilter otherwise, QueryFilter whenTrue, QueryFilter whenFalse) =>
-            new LogicalFilter(LogicalOperator.Or,
-                [new LogicalFilter(LogicalOperator.And, [test, whenTrue]), new LogicalFilter(LogicalOperator.And, [otherwise, whenFalse])]);
     }
 
-    private static bool Holds(object? left, ComparisonOperator op, object? right, bool holdsForNull)
+    /// <summary>A test of each side of the choices in a value, where that side is the one taken.</summary>
+    /// <param name="value">The value; one that is no choice is tested as it is.</param>
+    /// <param name="heldOtherwise">Whether the store holds a member in another form than the value it reads as.</param>
+    /// <param name="test">The test of a side.</param>
+    public static QueryFilter Each(QueryValue value, Func<ColumnValue, bool> heldOtherwise, Func<QueryValue, QueryFilter> test)
+    {
+        return Narrow(value) switch
+        {
+            ConditionalValue conditional => Either(conditional.Test, new LogicalFilter(LogicalOperator.Not, [conditional.Test]), conditional.WhenTrue, conditional.Otherwise),
+            DefaultedValue defaulted => Either(Null(defaulted.Value, ComparisonOperator.NotEqual), Null(defaulted.Value, ComparisonOperator.Equal), defaulted.Value, defaulted.Other),
+            _ => test(value),
+        };
+
+        QueryFilter Either(QueryFilter taken, QueryFilter otherwise, QueryValue whenTaken, QueryValue other) => new LogicalFilter(LogicalOperator.Or,
+            [new LogicalFilter(LogicalOperator.And, [taken, Of(whenTaken)]), new LogicalFilter(LogicalOperator.And, [otherwise, Of(other)])]);
+
+        QueryFilter Of(QueryValue side) => Each(value is WidenedValue widened ? new WidenedValue(side, widened.Type) : side, heldOtherwise, test);
+
+        QueryFilter Null(QueryValue tested, ComparisonOperator op) => Compare(tested, op, new ConstantValue(null, typeof(object)), heldOtherwise, holdsForNull: false);
+    }
+
+    /// <summary>What C# answers for two values.</summary>
+    /// <param name="left">The left value.</param>
+    /// <param name="op">The operator.</param>
+    /// <param name="right">The right value.</param>
+    /// <param name="holdsForNull">What it answers for an order with a null.</param>
+    public static bool Holds(object? left, ComparisonOperator op, object? right, bool holdsForNull)
     {
         if (left is null || right is null)
         {

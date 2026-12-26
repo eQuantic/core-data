@@ -33,6 +33,16 @@ public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
             Assert.That(expected, Has.Count.InRange(1, InMemory().Count - 1), $"{filter}: what no row, or every row, passes proves nothing");
             Assert.That((await Shipments(scope).GetFilteredAsync(filter)).Select(row => row.Id), Is.EquivalentTo(expected), filter.ToString());
         }
+
+        // The application's own are held to what the connection says, computed with or not: another zone's clock finds other rows.
+        var other = DateTime.SpecifyKind(value, connection == MySqlDateTimeKind.Local ? DateTimeKind.Utc : DateTimeKind.Local);
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => x.PlacedAt > other, x => x.PlacedAt.AddDays(1) > other, x => x.PlacedAt.AddHours(x.Quantity) >= other, x => (x.ReturnedAt ?? other) > x.PlacedAt,
+                 })
+        {
+            Assert.That(Assert.CatchAsync(() => Shipments(scope).GetFilteredAsync(filter), filter.ToString())!.Message, Does.Contain("DateTimeKind"), filter.ToString());
+        }
     }
 }
 

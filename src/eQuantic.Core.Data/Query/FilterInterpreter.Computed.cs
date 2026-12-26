@@ -52,12 +52,8 @@ public static partial class FilterInterpreter
             return new ConstantFilter(op == ComparisonOperator.NotEqual);
         }
 
-        var filter = new ValueFilter(left, op, right);
-        return OwnDates.Read(filter, OnACalendar, OwnDates.AsGiven) ?? filter;
+        return new ValueFilter(left, op, right);
     }
-
-    /// <summary>A day has a clock alone, on every store; what a date is beside any other is the store's to say.</summary>
-    private static Func<DateTime, DateTime>? OnACalendar(QueryValue source) => source is ConstantValue ? null : OwnDates.IsDay(source) ? OwnDates.Clock : OwnDates.AsGiven;
 
     private static bool NeverFolds(QueryValue folded, QueryValue value) => value is ConstantValue { Value: string text } && folded switch
     {
@@ -326,11 +322,7 @@ public static partial class FilterInterpreter
         Compare(new BinaryNode { NodeType = ExpressionType.Equal, Left = left, Right = right }, ComparisonOperator.Equal);
 
     /// <summary>What the store computes, among values known beforehand: <c>years.Contains(x.PlacedAt.Year)</c>.</summary>
-    private static QueryFilter Among(QueryValue value, IReadOnlyList<object?> values)
-    {
-        var filter = new ValueInFilter(value, values);
-        return OwnDates.Read(filter, OnACalendar, OwnDates.AsGiven) ?? filter;
-    }
+    private static ValueInFilter Among(QueryValue value, IReadOnlyList<object?> values) => new(value, values);
 
     // ---------------------------------------------------------------- members
 

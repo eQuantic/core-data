@@ -117,9 +117,9 @@ internal sealed class MongoValueRenderer(Type document)
                 return Test(apart);
             case ValueInFilter chosen when ValueChoices.Apart(chosen, IsLabelled) is { } apart:
                 return Test(apart);
-            case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right)) is { } read:
+            case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right), NotHeldOtherwise, holdsForNull) is { } read:
                 return Test(read, holdsForNull);
-            case ValueInFilter own when OwnDates.Read(own, Beside, Alone(own.Value)) is { } read:
+            case ValueInFilter own when OwnDates.Read(own, Beside, Alone(own.Value), NotHeldOtherwise) is { } read:
                 return Test(read);
             case ValueFilter values:
                 return Compare(Value(Native(values.Left)), CanBeNull(values.Left), values.Operator, Value(Native(values.Right)), CanBeNull(values.Right), holdsForNull);
@@ -226,7 +226,8 @@ internal sealed class MongoValueRenderer(Type document)
             case ArithmeticValue arithmetic:
                 return Computed(arithmetic);
             case FunctionValue function:
-                return Computed(function);
+                // The year of a date, and its day, are read off its own clock.
+                return Computed(OwnDates.OnItsClock(function));
             default:
                 throw Unsupported(value.GetType().Name);
         }
@@ -457,7 +458,11 @@ internal sealed class MongoValueRenderer(Type document)
             : serializer;
 
     /// <summary>What a date of the application's is beside a member: what that member's serializer takes it for.</summary>
-    private Func<DateTime, DateTime>? Beside(QueryValue source) => source is ColumnValue column ? Taken(Field(column.Path).Serializer) : null;
+    private Func<DateTime, DateTime>? Beside(QueryValue source) =>
+        OwnDates.IsDay(source) ? OwnDates.Clock : source is ColumnValue column ? Taken(Field(column.Path).Serializer) : null;
+
+    /// <summary>A date that is not stored as one is refused.</summary>
+    private static bool NotHeldOtherwise(ColumnValue column) => false;
 
     private Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
         values.SelectMany(OwnDates.Sources).Any(source => Beside(source) == OwnDates.Moment) ? OwnDates.Moment : ByTheDriver;

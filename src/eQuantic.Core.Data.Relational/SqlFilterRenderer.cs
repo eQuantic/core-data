@@ -299,12 +299,13 @@ internal static class SqlFilterRenderer
                 return Visit(range, nulls);
             }
 
-            if (OwnDates.Read(values, Against, Alone(left, right)) is { } read)
+            var read = OwnDates.Read(values, Against, Alone(left, right), computed.IsHeldOtherwise, nulls == NullAnswer.Holds);
+            if (read is ValueFilter whole)
             {
-                (values, left, right) = (read, read.Left, read.Right);
+                (values, left, right, read) = (whole, whole.Left, whole.Right, null);
             }
 
-            if (ValueChoices.Apart(values, computed.IsHeldOtherwise, nulls == NullAnswer.Holds) is { } apart)
+            if ((read ?? ValueChoices.Apart(values, computed.IsHeldOtherwise, nulls == NullAnswer.Holds)) is { } apart)
             {
                 // Each side says what it answers for its own null.
                 return Visit(apart, nulls == NullAnswer.Unknown ? NullAnswer.Unknown : NullAnswer.Fails);
@@ -359,9 +360,8 @@ internal static class SqlFilterRenderer
         // end has would be compared with another moment, and one the application computes its own way means something else.
         QueryFilter? OverColumn(ValueFilter values) =>
             !computed.UsesMapping(values.Left) && !computed.UsesMapping(values.Right)
-            && DateRanges.Over(values, dialect.KeepsOffsets, (member, date) => Taken(ColumnOf(member), date)) is { } range && Bounds(range).All(Fits)
-                ? dialect.ComparesMoments ? range : Clocks(range)
-                : null;
+            && DateRanges.Over(values, dialect.KeepsOffsets, (member, date) => Taken(ColumnOf(member), date),
+                dialect.ComparesMoments ? DateTimeKind.Utc : DateTimeKind.Unspecified) is { } range && Bounds(range).All(Fits) ? range : null;
 
         // A date of the application's as the column itself is compared with it.
         DateTime Taken(RelationalColumn column, DateTime date) => dialect.ComparesMoments || column.DateStorage is not null ? Moment(date) : date;
@@ -369,12 +369,15 @@ internal static class SqlFilterRenderer
         // One of no kind is in UTC already, as the columns are.
         static DateTime Moment(DateTime date) => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
 
-        // And as what is computed from it is compared with it. A converter is handed the application's own date.
-        Func<DateTime, DateTime>? Against(QueryValue source) => source is ConstantValue || OwnDates.IsDay(source) ? null
-            : computed.IsDeclared(source) ? OwnDates.Moment : OwnDates.AsGiven;
+        // And as what is computed from it is compared with it. A converter is handed the application's own date, and a store that
+        // compares clocks takes the clock of any.
+        Func<DateTime, DateTime>? Against(QueryValue source) => source is ConstantValue ? null
+            : OwnDates.IsDay(source) ? dialect.ComparesMoments ? OwnDates.Clock : OwnDates.AsGiven
+            : computed.IsDeclared(source) || (dialect.ComparesMoments && !(source is ColumnValue column && computed.IsHeldOtherwise(column))) ? OwnDates.Moment
+            : OwnDates.AsGiven;
 
         Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
-            values.SelectMany(OwnDates.Sources).Any(computed.IsDeclared) ? OwnDates.Moment : OwnDates.AsGiven;
+            dialect.ComparesMoments || values.SelectMany(OwnDates.Sources).Any(computed.IsDeclared) ? OwnDates.Moment : OwnDates.AsGiven;
 
         static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
         {
@@ -382,15 +385,6 @@ internal static class SqlFilterRenderer
             NegatedOrderFilter negated => Bounds(negated.Reversed),
             LogicalFilter logical => logical.Operands.SelectMany(Bounds),
             _ => [],
-        };
-
-        // The ends of a range are clocks where dates compare as clocks, whatever zone a connection says its dates are of.
-        static QueryFilter Clocks(QueryFilter range) => range switch
-        {
-            ComparisonFilter { Value: DateTime date } bound => new ComparisonFilter(bound.Member, bound.Operator, DateTime.SpecifyKind(date, DateTimeKind.Unspecified)),
-            NegatedOrderFilter negated => new NegatedOrderFilter(Clocks(negated.Reversed)),
-            LogicalFilter logical => new LogicalFilter(logical.Operator, [.. logical.Operands.Select(Clocks)]),
-            _ => range,
         };
 
         bool Fits(ComparisonFilter bound)
@@ -403,7 +397,7 @@ internal static class SqlFilterRenderer
 
         string Among(ValueInFilter among, NullAnswer nulls)
         {
-            switch (OwnDates.Read(among, Against, Alone(among.Value)))
+            switch (OwnDates.Read(among, Against, Alone(among.Value), computed.IsHeldOtherwise))
             {
                 case ValueInFilter read:
                     among = read;
