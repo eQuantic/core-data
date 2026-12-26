@@ -349,12 +349,11 @@ public class SqlServerDialect : SqlDialect
     /// <remarks>
     ///     Decimal arithmetic has 38 digits to share, and what the operands claim before the point the quotient loses after
     ///     it: a whole number becomes a decimal with room for its twenty digits and no more. A double past the largest float fails
-    ///     the statement as one: <c>1E150</c>, past any float, stands for the infinity C# makes of it, which the server has not.
+    ///     the statement as one, and is the largest here: the server has no infinity for C#'s.
     /// </remarks>
     internal override string Widened(string value, Type from, Type to) =>
         WidenedValue.Drops(from, to) && from != typeof(decimal) && from != typeof(decimal?)
-            ? $"CASE WHEN ABS({value}) >= 3.4028235677973366E38 THEN SIGN({value}) * 1E150 WHEN ABS({value}) > 3.4028234663852886E38 THEN SIGN({value}) * 3.4028234663852886E38"
-              + $" ELSE CAST(CAST({value} AS real) AS float) END"
+            ? $"CAST(CASE WHEN ABS({value}) > 3.4028234663852886E38 THEN SIGN({value}) * 3.4028234663852886E38 ELSE {value} END AS real)"
             : to == typeof(decimal) ? $"CAST({value} AS decimal(20, 0))" : base.Widened(value, from, to);
 
     /// <inheritdoc />

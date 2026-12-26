@@ -253,7 +253,9 @@ public static class ComputedFilterShapes
     /// <summary>What is asked of them: each answers as C# does, and none fails the statement for a row it cannot cast.</summary>
     public static IEnumerable<Expression<Func<Shipment, bool>>> AskedOfExtremes()
     {
-        var many = Enumerable.Range(0, 200).Select(index => index + 0.5f).Append(2.9f).Append(float.MaxValue).ToArray();
+        var many = Enumerable.Range(0, 200).Select(index => index + 0.5f).Append(2.9f).ToArray();
+        float? wanted = 2.9f;
+        double? limit = 2.9;
         return
         [
             x => (float)x.Weight == 2.9f, x => (float)x.Weight != 2.9f, x => (float)x.Weight > 2.9f, x => (float)x.Weight <= 2.9f, x => 2.9f <= (float)x.Weight, x => !((float)x.Weight < 2.9f),
@@ -261,7 +263,8 @@ public static class ComputedFilterShapes
             x => (float)x.Weight <= float.NegativeInfinity, x => (float)x.Weight > float.NegativeInfinity, x => (float)x.Weight == 0f, x => (float)x.Weight > 2.9,
             x => (float?)x.Volume == 2.9f, x => (float?)x.Volume != 2.9f, x => !((float?)x.Volume > 2.9f), x => (float?)x.Volume <= float.PositiveInfinity, x => (float?)x.Volume == null,
             x => new[] { 2.9f, float.MaxValue }.Contains((float)x.Weight), x => !new[] { 2.9f, float.PositiveInfinity }.Contains((float)x.Weight), x => many.Contains((float)x.Weight),
-            x => new float?[] { 2.9f, null }.Contains((float?)x.Volume), x => (float)x.Weight >= x.Draft, x => (float)x.Weight == x.Draft, x => (float)x.Weight < x.Draft,
+            x => (float)x.Weight == wanted, x => (float)x.Weight != wanted, x => (float)x.Weight > limit, x => x.Draft > limit,
+            x => new float?[] { 2.9f, null }.Contains((float)x.Weight), x => new float?[] { 2.9f, null }.Contains((float?)x.Volume), x => (float)x.Weight >= x.Draft, x => (float)x.Weight == x.Draft, x => (float)x.Weight < x.Draft,
         ];
     }
 
@@ -329,6 +332,9 @@ public static class ComputedFilterShapes
         Case("a cast of a decimal among floating numbers", x => (float)x.Total == 9.9f || (float)x.Total == -0.5f),
         Case("a cast to a float among floating numbers in a list", x => new[] { 2.9f, 16f, 0.1f }.Contains((float)x.Weight)),
         Case("a cast of a nullable double among floating numbers", x => (float?)x.Volume != 2.9f && (float?)x.Volume != null),
+        Case("a cast of a double computed with among floating numbers", x => (float)x.Weight * 3f == -0.4f * 3f || (float)x.Weight + 1f == 3.9f),
+        Case("a cast of a decimal among doubles, inside a choice", x => ((double)x.Total == 9.9 ? 1 : 0) == 1),
+        Case("a default among floating numbers", x => (x.Keel ?? x.Draft) == 0.1f),
         Case("a cast of a decimal among doubles", x => (double)x.Total == 9.9 || (double)x.Total == 2.345),
         Case("a cast to a float among floating numbers of two members", x => (float)x.Weight >= x.Draft && x.Draft > 0.1f),
         Case("a comparison of floating numbers, two members", x => x.Draft == x.Keel),

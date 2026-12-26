@@ -46,7 +46,7 @@ internal static class CassandraPredicates
     /// </summary>
     public static async Task<Expression<Func<T, bool>>> ResolveAsync<T>(Expression<Func<T, bool>> filter, CassandraUnitOfWork unitOfWork,
         object? options, CancellationToken cancellationToken) =>
-        await RelationPredicates.ResolveAsync(PredicateNormalizer.Normalize(filter), Navigations(unitOfWork), Keys(unitOfWork, options),
+        await RelationPredicates.ResolveAsync(PredicateNormalizer.NormalizeWithCasts(filter), Navigations(unitOfWork), Keys(unitOfWork, options),
             cancellationToken).ConfigureAwait(false);
 
     /// <summary>
@@ -59,7 +59,7 @@ internal static class CassandraPredicates
     public static async Task<Expression<Func<T, bool>>> ResolveForWriteAsync<T>(Expression<Func<T, bool>> filter,
         CassandraUnitOfWork unitOfWork, Func<RelationPredicate, Task<IReadOnlyCollection<object?>?>>? scope, CancellationToken cancellationToken)
     {
-        var normalized = PredicateNormalizer.Normalize(filter);
+        var normalized = PredicateNormalizer.NormalizeWithCasts(filter);
         var navigations = Navigations(unitOfWork);
         var relations = RelationPredicates.Find(normalized, navigations);
 
@@ -75,12 +75,12 @@ internal static class CassandraPredicates
 
     /// <summary>The filter with every relation replaced by an empty key list, for a plan that runs nothing.</summary>
     public static Expression<Func<T, bool>> Unresolved<T>(Expression<Func<T, bool>> filter, CassandraUnitOfWork unitOfWork) =>
-        RelationPredicates.ResolveAsync(PredicateNormalizer.Normalize(filter), Navigations(unitOfWork),
+        RelationPredicates.ResolveAsync(PredicateNormalizer.NormalizeWithCasts(filter), Navigations(unitOfWork),
             (_, _, _, _) => Task.FromResult<IReadOnlyCollection<object?>>([]), CancellationToken.None).GetAwaiter().GetResult();
 
     /// <summary>What a filter's relations read first, for a plan (no read runs).</summary>
     public static IEnumerable<string> Notes(LambdaExpression filter, CassandraUnitOfWork unitOfWork) =>
-        RelationPredicates.Find(PredicateNormalizer.Normalize(filter), Navigations(unitOfWork)).Select(relation =>
+        RelationPredicates.Find(PredicateNormalizer.NormalizeWithCasts(filter), Navigations(unitOfWork)).Select(relation =>
             $"'{relation.Text}' resolves first: the related table ('{unitOfWork.ConfigurationOf(relation.Navigation.Target)!.TableName}') is " +
             $"read for the distinct {relation.Navigation.TargetKey.Name} of the rows that match (under this read's opt-ins), and this read " +
             $"takes {relation.Navigation.OwnerKey.Name} {(relation.Negated ? "NOT IN (client-side)" : "IN")} those keys; Explain runs nothing, " +

@@ -607,8 +607,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         WidenedValue widened => IsSingle(widened.Type) || Reads(widened.Operand),
         TruncatedValue truncated => Reads(truncated.Operand),
         NegatedValue negated => ComputesSingles(negated.Operand),
-        DefaultedValue defaulted => ComputesSingles(defaulted.Value) || ComputesSingles(defaulted.Other),
-        ConditionalValue conditional => ComputesSingles(conditional.WhenTrue) || ComputesSingles(conditional.Otherwise),
+        DefaultedValue defaulted => Reads(defaulted.Value) || Reads(defaulted.Other),
+        ConditionalValue conditional => Reads(conditional.WhenTrue) || Reads(conditional.Otherwise),
         _ => false,
     };
 

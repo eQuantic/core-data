@@ -103,7 +103,7 @@ public static partial class FilterInterpreter
         node is UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Type: { } type }
         && (type.Name == "float" || type is { GenericArguments: [{ Name: "float" }] })
         && (Path(node) is not null || EnclosingMember(node) is not null)
-        && Rebuilt(node).Lambda.Body is UnaryExpression cast && WidenedValue.Drops(cast.Operand.Type, cast.Type);
+        && PredicateNormalizer.WithoutNullable(Rebuilt(node).Lambda.Body) is UnaryExpression cast && WidenedValue.Drops(cast.Operand.Type, cast.Type);
 
     /// <summary>Whether a member beside a value, or beside one of an enclosing row, is compared as it is: none of the two is cast to fewer digits.</summary>
     private static bool IsTheMember(ExpressionNode member, ExpressionNode value) =>

@@ -85,7 +85,7 @@ internal sealed class MongoComputedFilters : ExpressionVisitor
         {
             // A test across a relation is resolved into the related keys first, and its condition comes back here.
             return test.ReadsParameter(document) && RelationPredicates.Find(predicate, MongoPredicates.Navigation).Count == 0
-                                                 && Cast(FilterInterpreter.Interpret(FilterInterpreter.ToNode(predicate)), document.Type) is var filter && Computes(filter)
+                                                 && FilterInterpreter.Interpret(FilterInterpreter.ToNode(predicate)) is var filter && Computes(filter, document.Type)
                 ? new MongoValueRenderer(document.Type).Filter(filter)
                 : null;
         }
@@ -95,41 +95,13 @@ internal sealed class MongoComputedFilters : ExpressionVisitor
         }
     }
 
-    /// <summary>
-    ///     A test of a decimal cast to a double, with the cast in it. The other stores take one for the other as C# does, and MongoDB
-    ///     compares the two exactly: the double <c>9.9</c> is a little more than <c>9.9m</c>.
-    /// </summary>
-    private static QueryFilter Cast(QueryFilter filter, Type document)
+    private static bool Computes(QueryFilter filter, Type document) => filter switch
     {
-        return filter switch
-        {
-            ComparisonFilter { Value: double value } comparison when Doubled(comparison.Member) is { } cast =>
-                new ValueFilter(cast, comparison.Operator, new ConstantValue(value, typeof(double))),
-            InFilter among when among.Values.Any(value => value is double) && Doubled(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
-            LogicalFilter logical => new LogicalFilter(logical.Operator, logical.Operands.Select(operand => Cast(operand, document)).ToList()),
-            _ => filter,
-        };
-
-        WidenedValue? Doubled(string path)
-        {
-            Type? type = document;
-            foreach (var name in path.Split('.'))
-            {
-                type = type?.GetProperty(name)?.PropertyType;
-            }
-
-            return type == typeof(decimal) ? new WidenedValue(new ColumnValue(path, type), typeof(double))
-                : type == typeof(decimal?) ? new WidenedValue(new ColumnValue(path, type), typeof(double?))
-                : null;
-        }
-    }
-
-    private static bool Computes(QueryFilter filter) => filter switch
-    {
+        _ when MongoValueRenderer.Doubled(filter, document) is not null => true,
         ValueFilter or ValueInFilter or ValueTextFilter or EmptyTextFilter { OrWhiteSpace: true } => true,
         EmptyTextFilter empty => empty.Text is not ColumnValue,
-        NegatedOrderFilter negated => Computes(negated.Reversed),
-        LogicalFilter logical => logical.Operands.Any(Computes),
+        NegatedOrderFilter negated => Computes(negated.Reversed, document),
+        LogicalFilter logical => logical.Operands.Any(operand => Computes(operand, document)),
         _ => false,
     };
 }

@@ -70,6 +70,8 @@ internal static class FilteredIndexScenarios
 {
     private static readonly string[] Numbered = ["it's", "back\\slash"];
 
+    private static readonly double Half = 0.5;
+
     internal static void Register(IServiceCollection services) =>
         services.AddRelationalModel(model => model.Entity<Permit>(permit => permit.Table("permits")));
 
@@ -83,7 +85,7 @@ internal static class FilteredIndexScenarios
     private static Task IndexAsync(IServiceScope scope) => ApplyAsync(scope, permit => permit
         .Index(x => x.Address, options => options.Unique().Named("ux_permits_open").Filtered(x => x.AcceptedAt == null && x.RevokedAt == null))
         .Index(x => x.Token, options => options.Unique().Named("ux_permits_token").Filtered(x => x.Token != null))
-        .Index(x => x.Badge, options => options.Unique().Named("ux_permits_badge").Filtered(x => (float)x.Score > 0.5f))
+        .Index(x => x.Badge, options => options.Unique().Named("ux_permits_badge").Filtered(x => (float)x.Score > Half))
         .Index(x => x.Number, options => options.Unique().Named("ux_permits_number")
             .Filtered(x => x.State == PermitState.Issued && Numbered.Contains(x.Kind)))
         .CompositeIndex(keys => keys.Ascending(x => x.Site).Descending(x => x.Floor),

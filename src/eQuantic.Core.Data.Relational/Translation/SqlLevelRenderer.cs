@@ -295,7 +295,7 @@ internal sealed class SqlLevelRenderer<TEntity>
                 var among = satisfying.Count > 0 ? $"{left} IN ({string.Join(", ", satisfying)})" : _dialect.FalseLiteral;
                 return Answered(among, (left, leftNullable));
             default:
-                right = Bind(column is null ? filter.Value : SqlFilterRenderer.Stored(_dialect, _configuration, column, filter.Value));
+                right = Added(_dialect.Compared(column is null ? filter.Value : SqlFilterRenderer.Stored(_dialect, _configuration, column, filter.Value)));
                 break;
         }
 
@@ -494,9 +494,11 @@ internal sealed class SqlLevelRenderer<TEntity>
 
     private string Quote(string identifier) => _dialect.Quote(identifier);
 
-    private string Bind(object? value)
+    private string Bind(object? value) => Added(_dialect.BindValue(value));
+
+    private string Added(object? bound)
     {
-        _parameters.Add(_dialect.BindValue(value));
+        _parameters.Add(bound);
         return "@p" + (_parameters.Count - 1);
     }
 

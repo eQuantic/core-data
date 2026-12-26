@@ -95,9 +95,37 @@ internal sealed class MongoValueRenderer(Type document)
 
     // ---------------------------------------------------------------- tests
 
+    /// <summary>
+    ///     A test of a decimal cast to a double, with the cast in it; <c>null</c> for any other. The other stores take one for the
+    ///     other as C# does, and MongoDB compares the two exactly: the double <c>9.9</c> is a little more than <c>9.9m</c>.
+    /// </summary>
+    public static QueryFilter? Doubled(QueryFilter filter, Type document)
+    {
+        return filter switch
+        {
+            ComparisonFilter { Value: double value } comparison when Cast(comparison.Member) is { } cast =>
+                new ValueFilter(cast, comparison.Operator, new ConstantValue(value, typeof(double))),
+            InFilter among when among.Values.Any(value => value is double) && Cast(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
+            _ => null,
+        };
+
+        WidenedValue? Cast(string path)
+        {
+            Type? type = document;
+            foreach (var name in path.Split('.'))
+            {
+                type = type?.GetProperty(name)?.PropertyType;
+            }
+
+            return type == typeof(decimal) ? new WidenedValue(new ColumnValue(path, type), typeof(double))
+                : type == typeof(decimal?) ? new WidenedValue(new ColumnValue(path, type), typeof(double?))
+                : null;
+        }
+    }
+
     private BsonValue Test(QueryFilter filter, bool holdsForNull = false)
     {
-        switch (filter)
+        switch (Doubled(filter, document) ?? filter)
         {
             case ConstantFilter known:
                 return known.Value;

@@ -32,7 +32,15 @@ public static class PredicateNormalizer
     ///     as it is written.
     /// </param>
     public static TExpression Normalize<TExpression>(TExpression expression, Func<Expression, bool>? keep) where TExpression : Expression =>
-        (TExpression)NoComparer.Instance.Visit(new Predicates(keep).Visit(((Expression)expression).ReplaceSpans()));
+        (TExpression)NoComparer.Instance.Visit(new Predicates(keep, casts: false).Visit(((Expression)expression).ReplaceSpans()));
+
+    /// <summary>
+    ///     The expression with its predicates settled, and a double cast to a float left as it is written: for a store where a range
+    ///     of a member may not be one of its values, as one of a Cassandra partition key is of their tokens.
+    /// </summary>
+    /// <param name="expression">An expression: a predicate, a projection, or a whole query.</param>
+    internal static TExpression NormalizeWithCasts<TExpression>(TExpression expression) where TExpression : Expression =>
+        (TExpression)NoComparer.Instance.Visit(new Predicates(keep: null, casts: true).Visit(((Expression)expression).ReplaceSpans()));
 
     /// <summary>The expression without the clauses that are known (<c>true &amp;&amp; x</c> is <c>x</c>, <c>!false</c> is <c>true</c>).</summary>
     /// <param name="expression">A predicate's body, its values already written in.</param>
@@ -73,12 +81,20 @@ public static class PredicateNormalizer
 
     private static bool HasUnknownLabel(Type enumType) => Modeling.EnumLabels.Unknown(enumType) is not null;
 
+    /// <summary>A number under the cast to its own nullable, which C# writes around one it compares with a nullable.</summary>
+    /// <param name="number">The number, cast or not.</param>
+    internal static Expression WithoutNullable(Expression number) =>
+        number is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: var bare }
+        && Nullable.GetUnderlyingType(number.Type) == bare.Type
+            ? bare
+            : number;
+
     /// <summary>
     ///     A predicate of the model, an index's or a check's, which is written as it was declared but for a cast: SQL Server takes
     ///     none in a filtered index.
     /// </summary>
     /// <param name="predicate">The predicate, as it was declared.</param>
-    internal static LambdaExpression Declared(LambdaExpression predicate) => (LambdaExpression)SingleCasts.Instance.Visit(predicate);
+    internal static LambdaExpression Declared(LambdaExpression predicate) => (LambdaExpression)SingleCasts.Instance.Visit(predicate.ReplaceSpans().EvaluateValues());
 
     /// <summary><c>Enumerable.Contains(values, item, null)</c> as <c>Enumerable.Contains(values, item)</c>, which translators know.</summary>
     private sealed class NoComparer : ExpressionVisitor
@@ -98,10 +114,12 @@ public static class PredicateNormalizer
     }
 
     /// <summary>Settles each predicate of an expression (a lambda that answers a <c>bool</c>); the rest stays as it is.</summary>
-    private sealed class Predicates(Func<Expression, bool>? keep) : ExpressionVisitor
+    private sealed class Predicates(Func<Expression, bool>? keep, bool casts) : ExpressionVisitor
     {
         protected override Expression VisitLambda<T>(Expression<T> node) =>
-            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(SingleCasts.Instance.Visit(Singles.Instance.Visit(node.EvaluateValues(keep)))) : base.VisitLambda(node);
+            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(Alone(Singles.Instance.Visit(node.EvaluateValues(keep)))) : base.VisitLambda(node);
+
+        private Expression Alone(Expression predicate) => casts ? predicate : SingleCasts.Instance.Visit(predicate);
     }
 
     /// <summary>
@@ -153,7 +171,7 @@ public static class PredicateNormalizer
             _ => null,
         };
 
-        private static Expression? Beside(Expression side, ExpressionType comparison, Expression other)
+        public static Expression? Beside(Expression side, ExpressionType comparison, Expression other)
         {
             if (Widened(side) is not { } single || other is not ConstantExpression { Value: double value } || double.IsNaN(value))
             {
@@ -175,7 +193,7 @@ public static class PredicateNormalizer
         }
 
         private static Expression? Widened(Expression side) =>
-            side is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: var single }
+            WithoutNullable(side) is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: var single }
             && (Nullable.GetUnderlyingType(side.Type) ?? side.Type) == typeof(double) && (Nullable.GetUnderlyingType(single.Type) ?? single.Type) == typeof(float)
                 ? single
                 : null;
@@ -213,8 +231,9 @@ public static class PredicateNormalizer
         {
             var visited = base.VisitMethodCall(node);
             return Singles.Membership(visited) is { } test && Number(test.Item) is { } number
-                   && Values(test.Source)?.Distinct().ToList() is { Count: > 0 and <= LongestOfRanges } values && !values.Any(value => value is float.NaN)
-                   && (Nullable.GetUnderlyingType(number.Type) is not null || values.TrueForAll(value => value is not null))
+                   // One that has a value is none of a list's nulls.
+                   && Values(test.Source)?.Where(value => value is not null || Nullable.GetUnderlyingType(number.Type) is not null).Distinct().ToList() is { Count: > 0 and <= LongestOfRanges } values
+                   && !values.Any(value => value is float.NaN)
                 ? values.Select(value => value is { } single ? Is(number, single) : Expression.Equal(number, Expression.Constant(null, number.Type))).Aggregate(Expression.OrElse)
                 : visited;
         }
@@ -231,6 +250,12 @@ public static class PredicateNormalizer
 
         private static Expression? Ranged(Expression side, ExpressionType comparison, Expression other)
         {
+            if (side is UnaryExpression { Operand: var cast } && Number(cast) is not null && Singles.Beside(side, comparison, other) is { } same)
+            {
+                // A declared predicate has a double beside it still.
+                return same is BinaryExpression single ? Ranged(single.Left, single.NodeType, single.Right) : same;
+            }
+
             if (other is not ConstantExpression { Value: float value } || float.IsNaN(value) || Number(side) is not { } number)
             {
                 return null;
@@ -267,7 +292,7 @@ public static class PredicateNormalizer
 
         /// <summary>The double a float is cast from; <c>null</c> for anything else.</summary>
         private static Expression? Number(Expression side) =>
-            side is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: var number }
+            WithoutNullable(side) is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: var number }
             && (Nullable.GetUnderlyingType(side.Type) ?? side.Type) == typeof(float) && (Nullable.GetUnderlyingType(number.Type) ?? number.Type) == typeof(double)
                 ? number
                 : null;

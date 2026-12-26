@@ -163,7 +163,7 @@ internal static class CassandraCql
         QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter = null,
         Expression<Func<TEntity, bool>>? globalFilter = null)
         where TEntity : class =>
-        Plan(configuration, Filters(options, extraFilter, globalFilter).Select(PredicateNormalizer.Normalize));
+        Plan(configuration, Filters(options, extraFilter, globalFilter).Select(PredicateNormalizer.NormalizeWithCasts));
 
     /// <summary>The pushdown plan of the filters as given (each already prepared: normalized, its relations resolved).</summary>
     public static CassandraCqlPlan Plan<TEntity>(CassandraEntityConfiguration configuration, IEnumerable<Expression<Func<TEntity, bool>>> filters)
