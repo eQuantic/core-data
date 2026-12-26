@@ -461,7 +461,7 @@ public static class ComputedFilterShapes
         DateTime[] values = [value, moment];
         // A day is read off a calendar, and is the same day whatever the zone.
         var day = new DateTime(2026, 3, 8, 0, 0, 0, kind);
-        DateTime[] days = [day, day.AddDays(1)];
+        DateTime[] days = [day, day.AddDays(1)], either = [day, value, moment];
         return
         [
             ("from a date computed", x => x.PlacedAt.AddDays(x.Quantity - x.Quantity) >= value, x => x.PlacedAt >= value),
@@ -475,6 +475,17 @@ public static class ComputedFilterShapes
             ("a day moved by nothing", x => x.PlacedAt.Date.AddDays(x.Quantity - x.Quantity) == day, x => x.PlacedAt.Date == day),
             ("a day after", x => x.PlacedAt.Date.AddDays(1) > day, x => x.PlacedAt.Date >= day),
             ("a day by default", x => ((DateTime?)x.ShippedAt!.Value.Date ?? day) == day, x => x.ShippedAt == null || x.ShippedAt.Value.Date == day),
+            ("a date or a day", x => (x.Quantity > 1 ? x.PlacedAt : x.PlacedAt.Date.AddDays(1)) <= value,
+                x => (x.Quantity > 1 && x.PlacedAt <= value) || (x.Quantity <= 1 && x.PlacedAt.Date < value.Date)),
+            ("a day, or a date by default", x => value > ((DateTime?)x.ShippedAt!.Value.Date ?? x.PlacedAt).AddDays(x.Quantity - x.Quantity),
+                x => (x.ShippedAt != null && x.ShippedAt.Value.Date <= value.Date) || (x.ShippedAt == null && x.PlacedAt < value)),
+            ("a day or a value, beside a date", x => (x.Quantity > 1 ? value : x.PlacedAt.Date) < x.PlacedAt,
+                x => (x.Quantity > 1 && x.PlacedAt > value) || (x.Quantity <= 1 && x.PlacedAt.Date < x.PlacedAt)),
+            ("a date or a day, in a list", x => either.Contains(x.Quantity > 1 ? x.PlacedAt : x.PlacedAt.Date),
+                x => (x.Quantity > 1 && either.Contains(x.PlacedAt)) || (x.Quantity <= 1 && x.PlacedAt.Date == day)),
+            ("a default moved", x => (x.ShippedAt ?? value).AddDays(x.Quantity - x.Quantity) >= value, x => x.ShippedAt == null || x.ShippedAt >= value),
+            ("a default in a list", x => values.Contains(x.ShippedAt ?? value), x => x.ShippedAt == null || values.Contains(x.ShippedAt.Value)),
+            ("the hour of a default", x => (x.ShippedAt ?? value).Hour == 1, x => x.ShippedAt == null || x.ShippedAt.Value.Hour == 1),
             ("in a list of days", x => days.Contains(x.PlacedAt.Date.AddDays(x.Quantity - x.Quantity)), x => days.Contains(x.PlacedAt.Date)),
             ("from a known span", x => x.PlacedAt.AddDays(120) >= later, x => x.PlacedAt.AddDays(x.Quantity - x.Quantity + 120) >= later),
             ("after known spans", x => x.PlacedAt.AddDays(100).AddDays(20) > later, x => x.PlacedAt.AddDays(x.Quantity - x.Quantity + 120) > later),

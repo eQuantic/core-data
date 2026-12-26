@@ -119,6 +119,24 @@ public abstract class ComputedFilterContract
         Assert.That(ComputedFilterShapes.Difference("the sides swapped", swapped.Select(row => row.Id), found), Is.Null);
     }
 
+    /// <summary>A converter is handed the application's own date, whatever the other side of the choice is compared with.</summary>
+    [Test]
+    public async Task A_choice_between_a_declared_date_and_one_a_converter_writes_compares_each_as_its_column_is([Values] DateTimeKind kind)
+    {
+        const string clock = "yyyy-MM-dd HH:mm:ss";
+        using var scope = (await SeededAsync(declare: shipment => shipment
+            .DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)
+            .Converts(x => x.ReturnedAt, at => at == null ? null : at.Value.ToString(clock, System.Globalization.CultureInfo.InvariantCulture),
+                text => text == null ? null : (DateTime?)DateTime.ParseExact(text, clock, System.Globalization.CultureInfo.InvariantCulture))))();
+        var value = DateTime.SpecifyKind(InMemory().First(row => row is { ShippedAt: null, ReturnedAt: not null }).ReturnedAt!.Value, kind);
+
+        var expected = (await Shipments(scope).GetFilteredAsync(x => x.ShippedAt == value || (x.ShippedAt == null && x.ReturnedAt == value))).ToList();
+        var found = await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt ?? x.ReturnedAt) == value);
+
+        Assert.That(expected.Any(row => row.ShippedAt is null), Is.True);
+        Assert.That(ComputedFilterShapes.Difference("a choice of two columns", found.Select(row => row.Id), expected), Is.Null);
+    }
+
     [Test]
     public async Task Any_combination_of_computed_filters_answers_as_LINQ_to_Objects_does()
     {

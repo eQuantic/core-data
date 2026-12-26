@@ -299,16 +299,16 @@ internal static class SqlFilterRenderer
                 return Visit(range, nulls);
             }
 
-            if (computed.IsMoment(left) || computed.IsMoment(right))
-            {
-                (left, right) = (OwnDates.Read(left, Moment), OwnDates.Read(right, Moment));
-                values = new ValueFilter(left, op, right);
-            }
-
             if (ValueChoices.Apart(values, computed.IsHeldOtherwise, nulls == NullAnswer.Holds) is { } apart)
             {
                 // Each side says what it answers for its own null.
                 return Visit(apart, nulls == NullAnswer.Unknown ? NullAnswer.Unknown : NullAnswer.Fails);
+            }
+
+            // Not before a choice is split: a converter is handed the application's own date.
+            if (computed.IsMoment(left) || computed.IsMoment(right))
+            {
+                (left, right) = (OwnDates.Read(left, Moment), OwnDates.Read(right, Moment));
             }
 
             if (left is ConstantValue)
