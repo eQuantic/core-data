@@ -299,6 +299,12 @@ internal static class SqlFilterRenderer
                 return Visit(range, nulls);
             }
 
+            if ((computed.DateOf(left) ?? computed.DateOf(right)) is { } dated)
+            {
+                (left, right) = (SqlValueRenderer.Taken(dated, left), SqlValueRenderer.Taken(dated, right));
+                values = new ValueFilter(left, op, right);
+            }
+
             if (ValueChoices.Apart(values, computed.IsHeldOtherwise, nulls == NullAnswer.Holds) is { } apart)
             {
                 // Each side says what it answers for its own null.
@@ -354,7 +360,11 @@ internal static class SqlFilterRenderer
         // end has would be compared with another moment, and one the application computes its own way means something else.
         QueryFilter? OverColumn(ValueFilter values) =>
             !computed.UsesMapping(values.Left) && !computed.UsesMapping(values.Right)
-            && DateRanges.Over(values, dialect.KeepsOffsets) is { } range && Bounds(range).All(Fits) ? range : null;
+            && DateRanges.Over(values, dialect.KeepsOffsets, (member, date) => Taken(ColumnOf(member), date)) is { } range && Bounds(range).All(Fits) ? range : null;
+
+        // A date of the application's as the column itself is compared with it.
+        DateTime Taken(RelationalColumn column, DateTime date) =>
+            date.Kind == DateTimeKind.Local && (dialect.ComparesMoments || column.DateStorage is not null) ? date.ToUniversalTime() : date;
 
         static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
         {
@@ -394,8 +404,9 @@ internal static class SqlFilterRenderer
                 return hasNull ? $"({any} OR {computed.Render(among.Value)} IS NULL)" : any;
             }
 
-            var sql = computed.Render(among.Value);
-            var list = $"{sql} IN ({string.Join(", ", values.Select(value => computed.Render(new ConstantValue(value, value!.GetType()))))})";
+            var dated = computed.DateOf(among.Value);
+            var sql = computed.Render(SqlValueRenderer.Taken(dated, among.Value));
+            var list = $"{sql} IN ({string.Join(", ", values.Select(value => computed.Render(SqlValueRenderer.Taken(dated, new ConstantValue(value, value!.GetType())))))})";
             return hasNull ? $"({list} OR {sql} IS NULL)" : SqlNulls.Answered(list, nulls, (sql, computed.CanBeNull(among.Value)));
         }
 

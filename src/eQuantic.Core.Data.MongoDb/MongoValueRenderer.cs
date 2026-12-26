@@ -30,7 +30,7 @@ internal sealed class MongoValueRenderer(Type document)
 
     private BsonDocument? Ranged(QueryFilter filter) => filter switch
     {
-        ValueFilter values => DateRanges.Over(values, keepsOffsets: false) is { } range ? Range(range) : null,
+        ValueFilter values => DateRanges.Over(values, keepsOffsets: false, Beside) is { } range ? Range(range) : null,
         // Each year of a list is a range of its own.
         ValueInFilter { Values: { Count: > 0 } values } among when values.All(value => value is not null) =>
             values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList() is var ranges
@@ -39,6 +39,13 @@ internal sealed class MongoValueRenderer(Type document)
                 : null,
         _ => null,
     };
+
+    /// <summary>A date of the application's as the moment the member's own serializer writes for it.</summary>
+    private DateTime Beside(string member, DateTime date) =>
+        // One the server has no digits for stays as it is, and is no bound.
+        date.Kind != DateTimeKind.Utc && date.Ticks % TimeSpan.TicksPerMillisecond == 0 && Serialized(Field(member).Serializer, date) is BsonDateTime written
+            ? written.ToUniversalTime()
+            : date;
 
     private BsonDocument? Range(QueryFilter range)
     {
@@ -105,7 +112,7 @@ internal sealed class MongoValueRenderer(Type document)
                 return Compare(Value(Native(values.Left), dates), CanBeNull(values.Left), values.Operator,
                     Value(Native(values.Right), dates), CanBeNull(values.Right), holdsForNull);
             case ValueInFilter among:
-                return Call("$in", Present(Value(among.Value), CanBeNull(among.Value)), new BsonArray(among.Values.Select(value => Constant(value, null))));
+                return Call("$in", Present(Value(among.Value), CanBeNull(among.Value)), new BsonArray(among.Values.Select(value => Constant(value, DateSerializer(among.Value)))));
             case ValueTextFilter text:
                 return Matches(text);
             case EmptyTextFilter { OrWhiteSpace: true } blank:

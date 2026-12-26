@@ -17,16 +17,21 @@ namespace eQuantic.Core.Data.ComputedFilters.Contract;
 public abstract class ComputedFilterContract
 {
     private Func<IServiceScope>? _shared;
+    private Func<IServiceScope>? _declared;
 
     /// <summary>Opens a database of the engine under test with the given services; the contract's tables are created in it.</summary>
     protected abstract Task<Func<IServiceScope>> NewDatabaseAsync(Action<IServiceCollection> register);
 
-    protected async Task<Func<IServiceScope>> SeededAsync(Action<IServiceCollection>? configure = null)
+    protected async Task<Func<IServiceScope>> SeededAsync(Action<IServiceCollection>? configure = null, Action<RelationalEntityBuilder<Shipment>>? declare = null)
     {
         var newScope = await NewDatabaseAsync(services =>
         {
             services.AddRelationalModel(model => model
-                .Entity<Shipment>(shipment => shipment.Table("shipments"))
+                .Entity<Shipment>(shipment =>
+                {
+                    shipment.Table("shipments");
+                    declare?.Invoke(shipment);
+                })
                 .Entity<Carrier>(carrier => carrier.Table("carriers"))
                 .Entity<Leg>(leg => leg.Table("legs")));
             configure?.Invoke(services);
@@ -83,6 +88,21 @@ public abstract class ComputedFilterContract
 
             var found = await Shipments(scope).GetFilteredAsync(filter.Filter);
             Assert.That(ComputedFilterShapes.Difference(filter.Text, found.Select(row => row.Id), rows.Where(filter.InMemory)), Is.Null);
+        }
+    }
+
+    /// <summary>With the machine in UTC, where CI once ran, a date of its own zone is any other one.</summary>
+    [Test]
+    public async Task A_date_beside_a_computed_one_is_what_it_is_beside_the_column_itself([Values] DateTimeKind kind, [Values] bool declared)
+    {
+        using var scope = declared
+            ? (_declared ??= await SeededAsync(declare: shipment => shipment.DateStorage(x => x.PlacedAt, withoutZone: true, precision: 3).DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)))()
+            : await ReadingAsync();
+        foreach (var (text, computed, plain) in ComputedFilterShapes.BesideAValue(kind))
+        {
+            var expected = (await Shipments(scope).GetFilteredAsync(plain)).ToList();
+            Assert.That(expected, Has.Count.InRange(1, InMemory().Count - 1), $"{text}: what no row, or every row, passes proves nothing");
+            Assert.That(ComputedFilterShapes.Difference(text, (await Shipments(scope).GetFilteredAsync(computed)).Select(row => row.Id), expected), Is.Null);
         }
     }
 

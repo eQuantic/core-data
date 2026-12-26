@@ -73,6 +73,30 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
         _ => null,
     };
 
+    /// <summary>The column a date is computed from; <c>null</c> for what is no date.</summary>
+    public RelationalColumn? DateOf(QueryValue value) => value switch
+    {
+        ColumnValue or EnclosingValue when IsDate(value.Type) => Column(value)!.Value.Column,
+        FunctionValue { Arguments: [var date, ..] } when IsDate(value.Type) => DateOf(date),
+        DefaultedValue defaulted => DateOf(defaulted.Value) ?? DateOf(defaulted.Other),
+        ConditionalValue conditional => DateOf(conditional.WhenTrue) ?? DateOf(conditional.Otherwise),
+        _ => null,
+    };
+
+    /// <summary>
+    ///     A value beside a date column, or beside what is computed from it, with the application's own dates as the column itself is
+    ///     compared with them: one of the machine's own zone is a moment beside a column declared with a date storage.
+    /// </summary>
+    public static QueryValue Taken(RelationalColumn? column, QueryValue value) => column?.DateStorage is null ? value : value switch
+    {
+        ConstantValue { Value: DateTime { Kind: DateTimeKind.Local } local } constant => new ConstantValue(local.ToUniversalTime(), constant.Type),
+        FunctionValue { Arguments.Count: > 0 } function when IsDate(function.Type) =>
+            new FunctionValue(function.Function, [Taken(column, function.Arguments[0]), .. function.Arguments.Skip(1)], function.Type, function.Method, function.Constants),
+        DefaultedValue defaulted => new DefaultedValue(Taken(column, defaulted.Value), Taken(column, defaulted.Other), defaulted.Type),
+        ConditionalValue choice => new ConditionalValue(choice.Test, Taken(column, choice.WhenTrue), Taken(column, choice.Otherwise), choice.Type),
+        _ => value,
+    };
+
     /// <summary>Whether a value may be null: a column that may, or what is computed from one.</summary>
     public bool CanBeNull(QueryValue value) => value switch
     {

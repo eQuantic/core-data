@@ -559,6 +559,9 @@ public sealed class PostgreSqlDialect : SqlDialect
     internal override string RoundedToEven(string number, bool floating) => floating ? Rounded(number) : base.RoundedToEven(number, floating);
 
     /// <inheritdoc />
+    internal override bool ComparesMoments => true;
+
+    /// <inheritdoc />
     public override object? BindValue(object? value) => value switch
     {
         // A zone-less date goes as the wall time with no kind, which Npgsql sends as `timestamp`: the server writes it

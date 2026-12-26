@@ -77,6 +77,18 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
     }
 
     [Test]
+    public async Task A_date_beside_a_computed_one_is_what_it_is_beside_the_member_itself([Values] DateTimeKind kind, [Values] bool absent)
+    {
+        using var scope = await ReadingAsync(absent);
+        foreach (var (text, computed, plain) in ComputedFilterShapes.BesideAValue(kind))
+        {
+            var expected = (await Shipments(scope).GetFilteredAsync(plain)).ToList();
+            Assert.That(expected, Has.Count.InRange(1, ComputedFilterShapes.Rows().Count - 1), $"{text}: what no row, or every row, passes proves nothing");
+            Assert.That(ComputedFilterShapes.Difference(text, (await Shipments(scope).GetFilteredAsync(computed)).Select(row => row.Id), expected), Is.Null);
+        }
+    }
+
+    [Test]
     public async Task Any_combination_of_computed_filters_answers_as_LINQ_to_Objects_does([Values] bool absent)
     {
         using var scope = await ReadingAsync(absent);

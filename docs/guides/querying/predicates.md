@@ -85,8 +85,11 @@ is false for a null `Discount`, and its negation true. Where C# would throw over
 **The same answer on every store.** A database's own function often means something else, so each is written for C#'s
 meaning: a half rounds to the even neighbour, `Trim()` takes off every white space C# knows and not spaces alone, a
 trailing space counts in `Length`, a day added is 24 hours across a change to summer time. The parts of a date are read
-in **UTC**, whatever the session's time zone. A `DateTime` of yours beside a computed date counts by its clock, whatever its
-`Kind`, as C# compares two of them: give `DateTime.UtcNow`, not `DateTime.Now`.
+in **UTC**, whatever the session's time zone.
+
+**A date of yours** beside a computed one counts as it does beside the member itself. A `DateTime.Now` is the moment it is on
+PostgreSQL, MongoDB and Cassandra, and beside a member declared with `[DateStorage]` on every store; MySQL, MariaDB and SQL
+Server compare any other member with its clock. `DateTime.UtcNow` is the same on all of them.
 
 **Two texts** compare under the comparison their columns declare. When two columns declare different ones, the stricter
 is used.

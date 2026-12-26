@@ -150,8 +150,6 @@ public static class ComputedFilterShapes
     // Days as the machine's own calendar has them, which C# compares by the wall and not by the moment.
     private static readonly DateTime[] LocalDays = [new(2026, 7, 7, 0, 0, 0, DateTimeKind.Local), new(2026, 7, 8, 0, 0, 0, DateTimeKind.Local)];
 
-    private static readonly DateTime[] LocalMoments = [new(2026, 3, 8, 1, 30, 0, DateTimeKind.Local), new(2026, 3, 9, 1, 59, 59, DateTimeKind.Unspecified)];
-
     private static readonly decimal[] Totals = [-10.9m, -2.5m, -1.5m, -0.5m, 0m, 0.5m, 1.5m, 2.5m, 9.9m, 10m, 10.5m, 10.9m, 101m, 2.345m];
 
     private static readonly DateTime[] Dates =
@@ -433,15 +431,6 @@ public static class ComputedFilterShapes
         Case("Date until", x => x.PlacedAt.Date <= Day),
         Case("Date of two members", x => x.ShippedAt!.Value.Date == x.PlacedAt.Date, x => x.ShippedAt?.Date == x.PlacedAt.Date),
         Case("AddDays against a value", x => x.PlacedAt.AddDays(10) > Since),
-        Case("AddDays against a value of no kind", x => x.PlacedAt.AddDays(120) >= new DateTime(2026, 7, 6, 1, 30, 0)),
-        Case("AddDays against a local value", x => x.PlacedAt.AddDays(120) < new DateTime(2026, 7, 6, 1, 30, 0, DateTimeKind.Local)),
-        Case("AddDays unlike a local value", x => x.PlacedAt.AddDays(120) != new DateTime(2026, 7, 6, 1, 30, 0, DateTimeKind.Local)),
-        Case("AddDays of a member against a local value", x => x.PlacedAt.AddDays(x.Quantity * 30) >= new DateTime(2026, 7, 6, 1, 30, 0, DateTimeKind.Local)),
-        Case("AddDays of a member unlike a value of no kind", x => x.PlacedAt.AddDays(x.Quantity * 30) != new DateTime(2026, 7, 6, 1, 30, 0)),
-        Case("a default against a local value", x => (x.ShippedAt ?? x.PlacedAt) >= new DateTime(2026, 3, 8, 1, 30, 0, DateTimeKind.Local)),
-        Case("a default against a value of no kind", x => (x.ShippedAt ?? x.PlacedAt) == new DateTime(2026, 3, 8, 1, 30, 0)),
-        Case("a local value as the default", x => (x.ShippedAt ?? new DateTime(2026, 3, 8, 1, 30, 0, DateTimeKind.Local)) > x.PlacedAt),
-        Case("a default in a list of local values", x => LocalMoments.Contains(x.ShippedAt ?? x.PlacedAt)),
         Case("AddDays of half a day", x => x.PlacedAt.AddDays(0.5) == Since.AddDays(0.5)),
         Case("AddDays of a member", x => x.PlacedAt.AddDays(x.Quantity) > Day),
         Case("AddDays between members", x => x.ShippedAt > x.PlacedAt.AddDays(1)),
@@ -456,6 +445,39 @@ public static class ComputedFilterShapes
         Case("Db.Year", x => Db.Year(x.PlacedAt) == 2026),
         Case("Db.Month and Db.Day", x => Db.Month(x.PlacedAt) == 1 && Db.Day(x.PlacedAt) == 1),
     ];
+
+    /// <summary>
+    ///     A date of the application's of each kind, beside a computed date and in the same question asked of the member itself. What
+    ///     a store takes one of the machine's own zone for is its own, and is the same in both. No span known beforehand is in the
+    ///     second of a pair, so the store computes there what is a range of the member in the first.
+    /// </summary>
+    /// <param name="kind">The kind of the application's dates.</param>
+    public static IEnumerable<(string Text, Expression<Func<Shipment, bool>> Computed, Expression<Func<Shipment, bool>> Plain)> BesideAValue(DateTimeKind kind)
+    {
+        // A row's date by its clock and as the moment it is, so that a row is on one of the two whichever the store compares; and
+        // both 120 days later, on the other side of a change to summer time where the zone has one.
+        var (value, moment) = Both(Utc(2026, 3, 8, 1, 30));
+        var (laterValue, later) = Both(Utc(2026, 7, 6, 1, 30));
+        DateTime[] values = [value, moment];
+        return
+        [
+            ("from a date computed", x => x.PlacedAt.AddDays(x.Quantity - x.Quantity) >= value, x => x.PlacedAt >= value),
+            ("before a date computed", x => value > x.PlacedAt.AddDays(x.Quantity - x.Quantity), x => x.PlacedAt < value),
+            ("unlike a date computed", x => x.PlacedAt.AddDays(x.Quantity - x.Quantity) != value && x.PlacedAt.AddDays(x.Quantity - x.Quantity) != moment,
+                x => x.PlacedAt != value && x.PlacedAt != moment),
+            ("from a default", x => (x.ShippedAt ?? x.PlacedAt) >= value, x => (x.ShippedAt != null && x.ShippedAt >= value) || (x.ShippedAt == null && x.PlacedAt >= value)),
+            ("as the default", x => (x.ShippedAt ?? value) > x.PlacedAt, x => (x.ShippedAt != null && x.ShippedAt > x.PlacedAt) || (x.ShippedAt == null && x.PlacedAt < value)),
+            ("as a choice", x => (x.Quantity > 1 ? value : x.PlacedAt) > x.ShippedAt, x => (x.Quantity > 1 && x.ShippedAt < value) || (x.Quantity <= 1 && x.PlacedAt > x.ShippedAt)),
+            ("in a list", x => values.Contains(x.PlacedAt.AddDays(x.Quantity - x.Quantity)), x => values.Contains(x.PlacedAt)),
+            ("from a known span", x => x.PlacedAt.AddDays(120) >= later, x => x.PlacedAt.AddDays(x.Quantity - x.Quantity + 120) >= later),
+            ("after known spans", x => x.PlacedAt.AddDays(100).AddDays(20) > later, x => x.PlacedAt.AddDays(x.Quantity - x.Quantity + 120) > later),
+            ("a known span away", x => x.PlacedAt.AddDays(120) == later || x.PlacedAt.AddDays(120) == laterValue,
+                x => x.PlacedAt.AddDays(x.Quantity - x.Quantity + 120) == later || x.PlacedAt.AddDays(x.Quantity - x.Quantity + 120) == laterValue),
+        ];
+
+        (DateTime Clock, DateTime Moment) Both(DateTime date) =>
+            (DateTime.SpecifyKind(date, kind), kind == DateTimeKind.Utc ? date : DateTime.SpecifyKind(date.ToLocalTime(), kind));
+    }
 
     /// <summary>A member of a related row beside the row's own.</summary>
     public static IEnumerable<ComputedCase> AcrossAReference() =>
