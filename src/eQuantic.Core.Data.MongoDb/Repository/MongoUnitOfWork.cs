@@ -484,11 +484,27 @@ public abstract partial class MongoUnitOfWork : IQueryableUnitOfWork, IUnionQuer
     // -------------------------------------------------------------- explicit transactions (sessions)
 
     /// <summary>Opens a multi-document transaction; subsequent commits flush inside it. Requires a replica set.</summary>
+    /// <remarks>
+    ///     It reads from the primary, whatever the client's read preference: MongoDB takes a transaction's reads nowhere
+    ///     else. It begins at the client's read concern and commits at the client's write concern. The exception is a client
+    ///     at <c>available</c>, which MongoDB refuses in a transaction: it gets <c>local</c>, which promises more. One at
+    ///     <c>linearizable</c> is left to that refusal, since every level MongoDB takes there promises less. After the
+    ///     transaction, this unit of work's reads follow the client again; except at <c>available</c>, one a secondary
+    ///     answers waits for it to have what the transaction wrote.
+    /// </remarks>
     public async Task BeginTransactionAsync(CancellationToken cancellationToken = default)
     {
-        _session ??= await Client.StartSessionAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-        _session.StartTransaction();
+        // The session outlives the transaction, and its later reads ask for the writes they follow (causal consistency).
+        // MongoDB refuses to be asked that at 'available', which takes what the node has.
+        _session ??= await Client.StartSessionAsync(
+            new ClientSessionOptions { CausalConsistency = ReadsAvailable(Database.Settings?.ReadConcern) ? false : null },
+            cancellationToken).ConfigureAwait(false);
+        _session.StartTransaction(new TransactionOptions(
+            readConcern: ReadsAvailable(Client.Settings?.ReadConcern) ? ReadConcern.Local : null,
+            readPreference: ReadPreference.Primary));
     }
+
+    private static bool ReadsAvailable(ReadConcern? readConcern) => readConcern?.Level == ReadConcernLevel.Available;
 
     /// <summary>Commits the active transaction.</summary>
     public async Task CommitTransactionAsync(CancellationToken cancellationToken = default)

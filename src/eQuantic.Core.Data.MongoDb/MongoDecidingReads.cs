@@ -4,10 +4,10 @@ namespace eQuantic.Core.Data.MongoDb;
 
 /// <summary>
 ///     Where the provider reads what it decides a write by: which migrations ran, where a counter starts, which documents
-///     a set-based write is for. The application's read preference and read concern are for the application's own reads. A
-///     secondary that lags, or a <c>majority</c> read of what no majority has yet, misses writes the primary already
-///     answered for, and a write decided by that repeats a migration, hands a number out twice or reaches the wrong
-///     documents.
+///     a set-based write is for, which unique indexes a batch skips duplicates by. The application's read preference and
+///     read concern are for the application's own reads. A secondary that lags, or a <c>majority</c> read of what no
+///     majority has yet, misses writes the primary already answered for, and a write decided by that repeats a migration,
+///     hands a number out twice or reaches the wrong documents.
 /// </summary>
 internal static class MongoDecidingReads
 {
