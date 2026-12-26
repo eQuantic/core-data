@@ -90,6 +90,17 @@ command made with `Connection.CreateCommand()` and no `Transaction` is refused t
 that cannot run inside a transaction (PostgreSQL's `CREATE INDEX CONCURRENTLY`) does not belong in a
 migration on these engines.
 
+### A step that takes long
+
+On Cassandra each statement of a migration waits 2 minutes for its answer, not the 12 seconds the driver
+gives a query, and `CassandraMigrationOptions.StatementTimeout` changes that. A migration that fails there
+keeps the steps before the failure, the step that timed out may still take effect, and running it again
+finds what is already done: see [Migrations on Cassandra](../providers/cassandra.md#migrations).
+
+On the relational engines a migration's commands take the command timeout of the connection string
+(`Command Timeout` on PostgreSQL and SQL Server, `Default Command Timeout` on MySQL and MariaDB), 30
+seconds unless it says otherwise.
+
 ## Adopting a schema that exists: baselines
 
 A database another tool created (Entity Framework migrations, a DBA's scripts) already has its
@@ -159,6 +170,9 @@ reads the catalogue first and skips what is already as it would leave it:
 
 A step whose starting point is neither (both names exist, say) still fails. The same migrations
 therefore take a new database and an old one to the same schema, on every engine.
+
+Cassandra holds its `AddField`, `DropField`, `RenameField` and `DropCollection` to the same table, with one
+more condition: a column `AddField` finds has to have the type the model declares, or the step fails.
 
 On a relational store, `AddField` adds the column the way `EnsureCollection()` would have created it:
 the type the model declares for that member, facets included (`varchar(n)`, `numeric(p,s)`), so the

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Linq.Expressions;
+using eQuantic.Core.Data.Cassandra.Migration;
 using eQuantic.Core.Data.Diagnostics;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
@@ -46,6 +47,10 @@ public abstract partial class CassandraUnitOfWork : IQueryableUnitOfWork
     /// <summary>The active write conventions — the registered <see cref="DataConventions" />, or the defaults.</summary>
     internal DataConventions Conventions =>
         _conventions ??= ServiceProvider.GetService(typeof(DataConventions)) as DataConventions ?? new DataConventions();
+
+    /// <summary>How the schema changes made for the provider's own tables run, or <c>null</c> for the defaults.</summary>
+    private CassandraMigrationOptions? SchemaOptions =>
+        ServiceProvider.GetService(typeof(CassandraMigrationOptions)) as CassandraMigrationOptions;
 
     /// <summary>The scope's service provider (handed to per-request convention accessors).</summary>
     internal IServiceProvider Services => ServiceProvider;
@@ -435,7 +440,8 @@ public abstract partial class CassandraUnitOfWork : IQueryableUnitOfWork
                      .GroupBy(insert => CassandraSequences.SequenceName(insert.Item2.TableName, insert.Generated.Column)))
         {
             var count = sequence.Count();
-            var last = await CassandraSequences.AdvanceAsync(Session, sequence.Key, count, CommandLogger, SensitiveLogging).ConfigureAwait(false);
+            var last = await CassandraSequences.AdvanceAsync(Session, sequence.Key, count, CommandLogger, SensitiveLogging,
+                SchemaOptions).ConfigureAwait(false);
             var next = last - count + 1;
             foreach (var (entity, _, generated) in sequence)
             {
