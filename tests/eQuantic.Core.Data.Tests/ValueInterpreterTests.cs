@@ -21,6 +21,12 @@ public sealed class ValueInterpreterTests
         public double Weight { get; set; }
 
         public decimal? Discount { get; set; }
+
+        public DateTime PlacedAt { get; set; }
+
+        public DateTime? ShippedAt { get; set; }
+
+        public DateTimeOffset CalledAt { get; set; }
     }
 
     [Test]
@@ -149,6 +155,37 @@ public sealed class ValueInterpreterTests
         Assert.That(((ComparisonFilter)FilterInterpreter.Interpret<Line>(line => (long)line.Quantity > 10)).Member, Is.EqualTo("Quantity"));
         Assert.That(FilterInterpreter.Interpret<Line>(line => !((double?)line.Discount > 10)), Is.TypeOf<LogicalFilter>(), "a null passes the negation");
         Assert.That(FilterInterpreter.Interpret<Line>(line => (int)line.Price == 10), Is.Not.TypeOf<ComparisonFilter>(), "10.90 passes it, and is not 10");
+    }
+
+    /// <summary>What a date of the machine's own zone is belongs to the store: a bound is a date of the kind it was given.</summary>
+    [Test]
+    public void A_known_span_comes_off_a_value_as_the_store_takes_it([Values] DateTimeKind kind)
+    {
+        var value = new DateTime(2026, 7, 6, 1, 30, 0, kind);
+        var moved = (ValueFilter)FilterInterpreter.Interpret<Line>(line => line.PlacedAt.AddDays(100).AddDays(20) >= value);
+        var asked = new List<(string, DateTime)>();
+
+        var bound = (ComparisonFilter)DateRanges.Over(moved, keepsOffsets: false, (_, date) => date)!;
+        var taken = (ComparisonFilter)DateRanges.Over(moved, keepsOffsets: false, (member, date) =>
+        {
+            asked.Add((member, date));
+            return new DateTime(2026, 7, 6, 4, 30, 0, DateTimeKind.Utc);
+        })!;
+
+        Assert.That(bound.Value, Is.TypeOf<DateTime>().And.EqualTo(value.AddDays(-120)), "a DateTimeOffset would be the clock of the machine's own zone");
+        Assert.That(((DateTime)bound.Value!).Kind, Is.EqualTo(kind));
+        Assert.That(asked, Is.EqualTo(new[] { ("PlacedAt", value) }), "the value itself, before any span is taken off it");
+        Assert.That(taken.Value, Is.EqualTo(new DateTime(2026, 3, 8, 4, 30, 0, DateTimeKind.Utc)));
+    }
+
+    [Test]
+    public void A_moment_beside_a_moved_one_is_still_a_moment()
+    {
+        var moment = new DateTimeOffset(2026, 7, 6, 1, 30, 0, TimeSpan.FromHours(-3));
+
+        var moved = (ValueFilter)FilterInterpreter.Interpret<Line>(line => line.CalledAt.AddDays(120) >= moment);
+
+        Assert.That(((ComparisonFilter)DateRanges.Over(moved, keepsOffsets: true, (_, date) => date)!).Value, Is.EqualTo(moment.AddDays(-120)).And.TypeOf<DateTimeOffset>());
     }
 
     [Test]

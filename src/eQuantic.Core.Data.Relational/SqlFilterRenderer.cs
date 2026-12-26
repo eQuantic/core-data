@@ -299,7 +299,13 @@ internal static class SqlFilterRenderer
                 return Visit(range, nulls);
             }
 
-            if (ValueChoices.Apart(values, computed.IsHeldOtherwise, nulls == NullAnswer.Holds) is { } apart)
+            var read = OwnDates.Read(values, Against, Alone(left, right), computed.IsHeldOtherwise, nulls == NullAnswer.Holds);
+            if (read is ValueFilter whole)
+            {
+                (values, left, right, read) = (whole, whole.Left, whole.Right, null);
+            }
+
+            if ((read ?? ValueChoices.Apart(values, computed.IsHeldOtherwise, nulls == NullAnswer.Holds)) is { } apart)
             {
                 // Each side says what it answers for its own null.
                 return Visit(apart, nulls == NullAnswer.Unknown ? NullAnswer.Unknown : NullAnswer.Fails);
@@ -312,7 +318,8 @@ internal static class SqlFilterRenderer
 
             if (right is ConstantValue { Value: null })
             {
-                var present = computed.Column(left)?.Sql ?? computed.Render(left);
+                // Whether a date is one is all that is asked: what kind it is of says nothing.
+                var present = computed.Column(left)?.Sql ?? computed.Render(OwnDates.Read(left, computed.Clock));
                 return op switch
                 {
                     ComparisonOperator.Equal => $"{present} IS NULL",
@@ -354,7 +361,29 @@ internal static class SqlFilterRenderer
         // end has would be compared with another moment, and one the application computes its own way means something else.
         QueryFilter? OverColumn(ValueFilter values) =>
             !computed.UsesMapping(values.Left) && !computed.UsesMapping(values.Right)
-            && DateRanges.Over(values, dialect.KeepsOffsets) is { } range && Bounds(range).All(Fits) ? range : null;
+            && DateRanges.Over(values, dialect.KeepsOffsets, (member, date) => Taken(ColumnOf(member), date),
+                dialect.ComparesMoments ? DateTimeKind.Utc : DateTimeKind.Unspecified) is { } range && Bounds(range).All(Fits) ? range : null;
+
+        // A date of the application's as the column itself is compared with it.
+        DateTime Taken(RelationalColumn column, DateTime date) => dialect.ComparesMoments || column.DateStorage is not null ? Moment(date) : date;
+
+        // One of no kind is in UTC already, as the columns are.
+        static DateTime Moment(DateTime date) => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
+
+        // And as what is computed from it is compared with it. A converter is handed the application's own date.
+        Func<DateTime, DateTime>? Against(QueryValue source) => source is ConstantValue ? null
+            : OwnDates.IsDay(source) ? computed.Clock
+            : computed.IsDeclared(source) || (dialect.ComparesMoments && !(source is ColumnValue column && computed.IsHeldOtherwise(column))) ? computed.Moment
+            : OwnDates.AsGiven;
+
+        // Two of them beside a day are two clocks.
+        Func<DateTime, DateTime> Alone(params QueryValue[] values)
+        {
+            var sources = values.SelectMany(OwnDates.Sources).ToList();
+            return dialect.ComparesMoments || sources.Exists(computed.IsDeclared) ? computed.Moment
+                : sources.TrueForAll(source => source is ConstantValue || OwnDates.IsDay(source)) ? computed.Clock
+                : OwnDates.AsGiven;
+        }
 
         static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
         {
@@ -374,6 +403,15 @@ internal static class SqlFilterRenderer
 
         string Among(ValueInFilter among, NullAnswer nulls)
         {
+            switch (OwnDates.Read(among, Against, Alone(among.Value), computed.IsHeldOtherwise))
+            {
+                case ValueInFilter read:
+                    among = read;
+                    break;
+                case { } tests:
+                    return Visit(tests, nulls);
+            }
+
             if (ValueChoices.Apart(among, computed.IsHeldOtherwise) is { } apart)
             {
                 return Visit(apart, nulls);

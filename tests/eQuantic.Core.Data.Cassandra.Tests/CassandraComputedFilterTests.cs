@@ -132,6 +132,20 @@ public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
         .Select(month => new Departure { Id = $"d{month:D2}", Day = new DateTime(2025, 1, 15, 0, 0, 0, DateTimeKind.Utc).AddMonths(month) }).ToList();
 
     [Test]
+    public async Task A_date_moved_by_a_known_span_is_compared_with_the_moment_a_value_is([Values] DateTimeKind kind)
+    {
+        using var scope = await ReadingAsync();
+        var moment = new DateTime(2026, 7, 6, 1, 30, 0, DateTimeKind.Utc);
+        var later = kind == DateTimeKind.Local ? moment.ToLocalTime() : DateTime.SpecifyKind(moment, kind);
+
+        var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Where(Within(x => x.PlacedAt.AddDays(120) >= later)).AllowFiltering());
+
+        var expected = ComputedFilterShapes.Rows(Partition).Where(x => x.PlacedAt.AddDays(120) >= moment).ToList();
+        Assert.That(expected.Any(x => x.PlacedAt.AddDays(120) == moment), "a bound no row is on would hide an hour");
+        Assert.That(ComputedFilterShapes.Difference("a known span", found.Select(row => row.Id), expected), Is.Null);
+    }
+
+    [Test]
     public async Task A_date_against_a_value_runs_in_Cassandra_as_a_range_of_the_column()
     {
         using var scope = await ReadingAsync();

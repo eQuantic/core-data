@@ -261,13 +261,18 @@ public sealed class FilterInterpreterTests
         Assert.That(FilterInterpreter.Interpret<Sample>(x => x.Name.Trim().ToLower().Contains("AB")), Is.InstanceOf<ConstantFilter>());
     }
 
+    /// <summary>The interpreter hands the days over as they were given, and a store that compares moments reads them off the calendar.</summary>
     [Test]
     public void A_day_in_a_list_is_the_day_on_the_wall_whatever_its_kind()
     {
         var days = new[] { new DateTime(2026, 7, 8, 0, 0, 0, DateTimeKind.Local), new DateTime(2026, 7, 9), new DateTime(2026, 7, 10, 0, 0, 0, DateTimeKind.Utc) };
         var filter = (ValueInFilter)FilterInterpreter.Interpret<Moment>(x => days.Contains(x.At.AddMonths(1).Date));
 
-        Assert.That(filter.Values.Cast<DateTime>().Select(day => (day.Day, day.Kind)), Is.EqualTo(new[] { (8, DateTimeKind.Utc), (9, DateTimeKind.Utc), (10, DateTimeKind.Utc) }));
+        var read = (ValueInFilter)OwnDates.Read(filter, source => OwnDates.IsDay(source) ? OwnDates.Clock : OwnDates.Moment, OwnDates.Moment, _ => false)!;
+
+        Assert.That(filter.Values, Is.EqualTo(days));
+        Assert.That(read.Values.Cast<DateTime>().Select(day => (day.Day, day.Hour, day.Kind)),
+            Is.EqualTo(new[] { (8, 0, DateTimeKind.Utc), (9, 0, DateTimeKind.Utc), (10, 0, DateTimeKind.Utc) }));
     }
 
     private sealed class Moment

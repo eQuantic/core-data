@@ -17,16 +17,21 @@ namespace eQuantic.Core.Data.ComputedFilters.Contract;
 public abstract class ComputedFilterContract
 {
     private Func<IServiceScope>? _shared;
+    private Func<IServiceScope>? _declared;
 
     /// <summary>Opens a database of the engine under test with the given services; the contract's tables are created in it.</summary>
     protected abstract Task<Func<IServiceScope>> NewDatabaseAsync(Action<IServiceCollection> register);
 
-    protected async Task<Func<IServiceScope>> SeededAsync(Action<IServiceCollection>? configure = null)
+    protected async Task<Func<IServiceScope>> SeededAsync(Action<IServiceCollection>? configure = null, Action<RelationalEntityBuilder<Shipment>>? declare = null)
     {
         var newScope = await NewDatabaseAsync(services =>
         {
             services.AddRelationalModel(model => model
-                .Entity<Shipment>(shipment => shipment.Table("shipments"))
+                .Entity<Shipment>(shipment =>
+                {
+                    shipment.Table("shipments");
+                    declare?.Invoke(shipment);
+                })
                 .Entity<Carrier>(carrier => carrier.Table("carriers"))
                 .Entity<Leg>(leg => leg.Table("legs")));
             configure?.Invoke(services);
@@ -84,6 +89,116 @@ public abstract class ComputedFilterContract
             var found = await Shipments(scope).GetFilteredAsync(filter.Filter);
             Assert.That(ComputedFilterShapes.Difference(filter.Text, found.Select(row => row.Id), rows.Where(filter.InMemory)), Is.Null);
         }
+    }
+
+    /// <summary>With the machine in UTC, where CI once ran, a date of its own zone is any other one.</summary>
+    [Test]
+    public async Task A_date_beside_a_computed_one_is_what_it_is_beside_the_column_itself([Values] DateTimeKind kind, [Values] bool declared)
+    {
+        using var scope = declared
+            ? (_declared ??= await SeededAsync(declare: shipment => shipment.DateStorage(x => x.PlacedAt, withoutZone: true, precision: 3).DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)))()
+            : await ReadingAsync();
+        foreach (var (text, computed, plain) in ComputedFilterShapes.BesideAValue(kind))
+        {
+            var expected = (await Shipments(scope).GetFilteredAsync(plain)).ToList();
+            Assert.That(expected, Has.Count.InRange(1, InMemory().Count - 1), $"{text}: what no row, or every row, passes proves nothing");
+            Assert.That(ComputedFilterShapes.Difference(text, (await Shipments(scope).GetFilteredAsync(computed)).Select(row => row.Id), expected), Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task A_comparison_between_a_declared_date_and_a_plain_one_is_the_same_from_either_side([Values] DateTimeKind kind)
+    {
+        using var scope = (await SeededAsync(declare: shipment => shipment.DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)))();
+        var value = new DateTime(2026, 3, 8, 1, 30, 0, kind);
+
+        // In each part the value is what it is beside the column it is compared with there.
+        var expected = (await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt != null && x.ShippedAt > x.PlacedAt) || (x.ShippedAt == null && x.PlacedAt < value))).ToList();
+        var found = await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt ?? value) > x.PlacedAt);
+        var swapped = await Shipments(scope).GetFilteredAsync(x => x.PlacedAt < (x.ShippedAt ?? value));
+
+        Assert.That(expected, Has.Count.InRange(1, InMemory().Count - 1));
+        Assert.That(ComputedFilterShapes.Difference("a default beside a plain column", found.Select(row => row.Id), expected), Is.Null);
+        Assert.That(ComputedFilterShapes.Difference("the sides swapped", swapped.Select(row => row.Id), expected), Is.Null);
+
+        // And so it is beside a choice between the two.
+        var plain = (await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt != null && x.ShippedAt >= value) || (x.ShippedAt == null && x.PlacedAt >= value))).ToList();
+        var chosen = await Shipments(scope).GetFilteredAsync(x => value <= (x.ShippedAt ?? x.PlacedAt));
+
+        Assert.That(plain, Has.Count.InRange(1, InMemory().Count - 1));
+        Assert.That(ComputedFilterShapes.Difference("a choice between the two", chosen.Select(row => row.Id), plain), Is.Null);
+    }
+
+    /// <summary>A converter is handed the application's own date, whatever the other side of the choice is compared with.</summary>
+    [Test]
+    public async Task A_choice_between_a_declared_date_and_one_a_converter_writes_compares_each_as_its_column_is([Values] DateTimeKind kind)
+    {
+        const string clock = "yyyy-MM-dd HH:mm:ss";
+        var handed = new HashSet<DateTimeKind>();
+        using var scope = (await SeededAsync(declare: shipment => shipment
+            .DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)
+            .Converts(x => x.ReturnedAt, at => at == null || handed.Add(at.Value.Kind) && false ? null : at.Value.ToString(clock, System.Globalization.CultureInfo.InvariantCulture),
+                text => text == null ? null : (DateTime?)DateTime.ParseExact(text, clock, System.Globalization.CultureInfo.InvariantCulture))))();
+        var value = DateTime.SpecifyKind(InMemory().First(row => row is { ShippedAt: null, ReturnedAt: not null }).ReturnedAt!.Value, kind);
+
+        var expected = (await Shipments(scope).GetFilteredAsync(x => x.ShippedAt == value || (x.ShippedAt == null && x.ReturnedAt == value))).ToList();
+        handed.Clear();
+        var found = await Shipments(scope).GetFilteredAsync(x => (x.ShippedAt ?? x.ReturnedAt) == value);
+
+        Assert.That(handed, Is.EqualTo(new[] { kind }));
+        Assert.That(expected.Any(row => row.ShippedAt is null), Is.True);
+        Assert.That(ComputedFilterShapes.Difference("a choice of two columns", found.Select(row => row.Id), expected), Is.Null);
+
+        // Two dates of the application's are two moments there, and the row that has neither column is asked of them.
+        var now = kind == DateTimeKind.Local ? DateTime.Now : DateTime.SpecifyKind(DateTime.UtcNow, kind);
+        var (lately, soon) = (DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow.AddMinutes(5));
+        var neither = InMemory().Where(row => row is { ShippedAt: null, ReturnedAt: null }).Select(row => row.Id).ToList();
+        var due = await Shipments(scope).GetFilteredAsync(x => x.ShippedAt == null && x.ReturnedAt == null
+            && (x.ShippedAt ?? x.ReturnedAt ?? now) >= lately && (x.ShippedAt ?? x.ReturnedAt ?? now) <= soon);
+
+        Assert.That(neither, Is.Not.Empty);
+        Assert.That(due.Select(row => row.Id), Is.EquivalentTo(neither));
+    }
+
+    /// <summary>A rule of the table has its dates written in it, with no parameter for the store to tell their type by.</summary>
+    [Test]
+    public async Task A_rule_over_a_choice_between_a_declared_date_and_a_plain_one_is_created_and_held([Values] DateTimeKind kind)
+    {
+        var since = new DateTime(2000, 1, 1, 0, 0, 0, kind);
+        using var scope = (await SeededAsync(declare: shipment => shipment
+            .DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)
+            .Check("ck_shipments_since", x => (x.ShippedAt ?? x.PlacedAt) >= since)
+            .Check("ck_shipments_packed", x => (x.Packs > 1000 ? x.ShippedAt : x.PlacedAt) >= since)))();
+        var (before, after) = (new DateTime(1999, 12, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        // No packs are not more than a thousand: the row is held to the date of the other side, as C# holds it.
+        foreach (var (packs, shipped, rule) in new (int?, DateTime?, string)[] { (2000, null, "ck_shipments_since"), (null, after, "ck_shipments_packed") })
+        {
+            var early = ComputedFilterShapes.Rows()[0];
+            (early.Id, early.Packs, early.ShippedAt, early.PlacedAt) = ("early", packs, shipped, before);
+            using var other = scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            await Shipments(other).AddAsync(early);
+            var refusal = Assert.CatchAsync(() => other.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync(), rule);
+
+            Assert.That(refusal!.ToString(), Does.Contain(rule));
+        }
+    }
+
+    /// <summary>SQL Server takes 2100 parameters in a statement: each side of the choice is asked for the list once.</summary>
+    [Test]
+    public async Task A_long_list_of_dates_beside_a_choice_between_a_declared_date_and_a_plain_one_is_one_a_statement_takes([Values] DateTimeKind kind)
+    {
+        using var scope = (await SeededAsync(declare: shipment => shipment.DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)))();
+        // Each by its clock and as the moment it is, since a local date is one of them beside the first column and may be the other beside the second.
+        var held = InMemory().Where((_, index) => index % 3 == 0).Select(row => DateTime.SpecifyKind(row.ShippedAt ?? row.PlacedAt, DateTimeKind.Utc)).ToList();
+        var dates = held.Concat(held.Select(date => date.ToLocalTime())).Select(date => DateTime.SpecifyKind(date, kind)).Distinct().ToList();
+        var many = dates.Concat(Enumerable.Range(1, 1000 - dates.Count).Select(day => new DateTime(1900, 1, 1, 0, 0, 0, kind).AddDays(day))).ToArray();
+
+        var expected = (await Shipments(scope).GetFilteredAsync(x => x.ShippedAt != null && dates.Contains(x.ShippedAt.Value) || x.ShippedAt == null && dates.Contains(x.PlacedAt))).ToList();
+        var found = await Shipments(scope).GetFilteredAsync(x => many.Contains(x.ShippedAt ?? x.PlacedAt));
+
+        Assert.That(expected, Has.Count.InRange(1, InMemory().Count - 1));
+        Assert.That(ComputedFilterShapes.Difference("a long list", found.Select(row => row.Id), expected), Is.Null);
     }
 
     [Test]

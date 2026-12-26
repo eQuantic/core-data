@@ -5,6 +5,9 @@ using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
+using MongoDB.Bson.Serialization.Attributes;
+using MongoDB.Bson.Serialization.Serializers;
 using MongoDB.Driver;
 
 namespace eQuantic.Core.Data.MongoDb.Tests;
@@ -74,6 +77,118 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
             var found = await Shipments(scope).GetFilteredAsync(filter.Filter);
             Assert.That(ComputedFilterShapes.Difference(filter.Text, found.Select(row => row.Id), rows.Where(filter.InMemory)), Is.Null);
         }
+    }
+
+    [Test]
+    public async Task A_date_beside_a_computed_one_is_what_it_is_beside_the_member_itself([Values] DateTimeKind kind, [Values] bool absent)
+    {
+        using var scope = await ReadingAsync(absent);
+        foreach (var (text, computed, plain) in ComputedFilterShapes.BesideAValue(kind))
+        {
+            var expected = (await Shipments(scope).GetFilteredAsync(plain)).ToList();
+            Assert.That(expected, Has.Count.InRange(1, ComputedFilterShapes.Rows().Count - 1), $"{text}: what no row, or every row, passes proves nothing");
+            Assert.That(ComputedFilterShapes.Difference(text, (await Shipments(scope).GetFilteredAsync(computed)).Select(row => row.Id), expected), Is.Null);
+        }
+    }
+
+    /// <summary>What a member keeps of a date is no rule for a value beside a date computed from it: that one keeps what it is given.</summary>
+    [Test]
+    public async Task A_value_beside_what_is_computed_from_a_date_kept_in_part_is_neither_rounded_nor_refused([Values] DateTimeKind kind)
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var shifts = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Shift, string>>();
+        var noon = new DateTime(2026, 7, 6, 12, 0, 0, DateTimeKind.Utc);
+        await shifts.AddRangeAsync([new Shift { Id = "a", Day = noon.Date, StartsAt = noon, Hours = 8 }, new Shift { Id = "b", Day = noon.Date.AddDays(1), StartsAt = noon.AddSeconds(1), Hours = 9 }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        // The moment of a start, half a second later; and a time of a day, which a member that keeps days alone reads by its clock.
+        var half = kind == DateTimeKind.Local ? noon.AddMilliseconds(500).ToLocalTime() : DateTime.SpecifyKind(noon.AddMilliseconds(500), kind);
+        var eight = new DateTime(2026, 7, 6, 8, 0, 0, kind);
+        DateTime[] halves = [half], times = [eight];
+
+        foreach (var (filter, expected) in new (Expression<Func<Shift, bool>>, string[])[]
+                 {
+                     (x => x.StartsAt.AddMilliseconds(500) >= half, ["a", "b"]), (x => x.StartsAt.AddMilliseconds(500) > half, ["b"]),
+                     (x => x.StartsAt.AddMilliseconds(500) == half, ["a"]), (x => x.StartsAt.AddMilliseconds(200) >= half, ["b"]),
+                     (x => x.StartsAt.AddSeconds(x.Hours - x.Hours + 0.5) == half, ["a"]), (x => halves.Contains(x.StartsAt.AddSeconds(x.Hours - x.Hours + 0.5)), ["a"]),
+                     (x => x.StartsAt.Year == 2026, ["a", "b"]),
+                     (x => x.Day.AddHours(8) <= eight, ["a"]), (x => x.Day.AddHours(5) > eight, ["b"]), (x => x.Day.AddHours(x.Hours) == eight, ["a"]),
+                     (x => times.Contains(x.Day.AddHours(x.Hours)), ["a"]),
+                 })
+        {
+            Assert.That((await shifts.GetFilteredAsync(filter)).Select(shift => shift.Id).Order(), Is.EqualTo(expected), filter.ToString());
+        }
+    }
+
+    /// <summary>A date of no kind is in UTC beside a declared member and the machine's own beside any other, and one beside a day is its clock.</summary>
+    [Test]
+    public async Task A_value_is_what_it_is_beside_the_member_it_is_compared_with([Values] DateTimeKind kind)
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var sendings = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sending, string>>();
+        var noon = new DateTime(2026, 7, 6, 12, 0, 0, DateTimeKind.Utc);
+        Sending[] rows =
+        [
+            .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"placed {hours}", PlacedAt = noon.AddHours(hours) }),
+            .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"sent {hours}", PlacedAt = noon, SentAt = noon.AddHours(hours) }),
+            .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"noted {hours}", PlacedAt = noon.AddDays(9), Noted = noon.AddHours(hours) }),
+            new Sending { Id = "noted before", PlacedAt = noon.AddDays(9), Noted = noon.AddSeconds(-1) },
+            .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"heard {hours}", PlacedAt = noon.AddDays(9), Heard = noon.AddHours(hours) }),
+            .. Enumerable.Range(-2, 5).Select(days => new Sending { Id = $"kept {days}", PlacedAt = noon.AddDays(9), Kept = noon.Date.AddDays(days) }),
+            .. Enumerable.Range(-2, 5).Select(days => new Sending { Id = $"day {days}", PlacedAt = noon.AddHours(1), Day = noon.Date.AddDays(days) }),
+        ];
+        await sendings.AddRangeAsync(rows);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        var (value, today) = (DateTime.SpecifyKind(noon, kind), DateTime.SpecifyKind(noon.Date, kind));
+        var (declared, plain) = (kind == DateTimeKind.Local ? value.ToUniversalTime() : noon, value.ToUniversalTime());
+        var heard = kind == DateTimeKind.Utc ? noon : noon.AddHours(-5.5);
+        DateTime[] values = [value];
+
+        foreach (var (filter, expected) in new (Expression<Func<Sending, bool>>, Func<Sending, bool>)[]
+                 {
+                     (x => (x.SentAt ?? value) > x.PlacedAt, x => (x.SentAt ?? plain) > x.PlacedAt),
+                     (x => x.PlacedAt < (x.SentAt ?? value), x => (x.SentAt ?? plain) > x.PlacedAt),
+                     (x => values.Contains(x.SentAt ?? value), x => (x.SentAt ?? declared) == declared),
+                     (x => (x.SentAt ?? value).AddHours(x.Hours) >= value, x => (x.SentAt ?? declared) >= declared),
+                     (x => (x.SentAt ?? x.PlacedAt) >= value, x => x.SentAt == null ? x.PlacedAt >= plain : x.SentAt >= declared),
+                     (x => values.Contains(x.SentAt ?? x.PlacedAt), x => x.SentAt == null ? x.PlacedAt == plain : x.SentAt == declared),
+                     (x => (x.Hours == 0 ? x.PlacedAt : x.SentAt) >= value, x => x.PlacedAt >= plain),
+                     (x => x.PlacedAt >= (x.Day ?? value), x => x.PlacedAt >= (x.Day ?? plain)),
+                     (x => x.Day == (x.SentAt ?? today), x => x.Day == noon.Date),
+                     (x => x.Heard >= value, x => x.Heard >= heard), (x => x.Heard.AddDays(1) >= value.AddDays(1), x => x.Heard >= heard),
+                     (x => x.Heard.AddHours(x.Hours) >= value, x => x.Heard >= heard), (x => x.Kept.AddHours(x.Hours + 13) <= value, x => x.Kept.AddHours(13) <= noon),
+                     (x => x.Kept >= value, x => x.Kept >= noon.Date), (x => x.Kept.AddHours(x.Hours) >= value.AddDays(-1).AddHours(1), x => x.Kept >= noon.Date.AddDays(kind == DateTimeKind.Utc ? 0 : -1)),
+                     (x => x.Noted >= value, x => x.Noted >= noon), (x => x.Noted.AddDays(1) >= value.AddDays(1), x => x.Noted >= noon),
+                     (x => x.Noted.AddHours(x.Hours) >= value, x => x.Noted >= noon),
+                     // The serializer keeps whole seconds, of a value beside the member as of one beside a date computed from it.
+                     (x => x.Noted >= value.AddTicks(-9_000_000), x => x.Noted >= noon.AddSeconds(-1)),
+                     (x => x.Noted.AddHours(x.Hours) >= value.AddTicks(-9_000_000), x => x.Noted >= noon.AddSeconds(kind == DateTimeKind.Utc ? 0 : -1)), (x => values.Contains(x.Noted.AddHours(x.Hours)), x => x.Noted == noon),
+                 })
+        {
+            Assert.That((await sendings.GetFilteredAsync(filter)).Select(sending => sending.Id).Order(), Is.EqualTo(rows.Where(expected).Select(sending => sending.Id).Order()), filter.ToString());
+        }
+    }
+
+    /// <summary>The first date and the last are what the driver writes them as, in every zone.</summary>
+    [Test]
+    public async Task The_first_date_and_the_last_beside_a_computed_one_are_the_ones_a_document_holds()
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var sendings = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sending, string>>();
+        await sendings.AddRangeAsync([new Sending { Id = "first", PlacedAt = DateTime.MinValue }, new Sending { Id = "last", PlacedAt = DateTime.MaxValue }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        Assert.That((await sendings.GetFilteredAsync(x => (x.ReadAt ?? x.PlacedAt) == DateTime.MinValue)).Select(sending => sending.Id), Is.EqualTo(new[] { "first" }));
+        Assert.That((await sendings.GetFilteredAsync(x => (x.ReadAt ?? x.PlacedAt) == DateTime.MaxValue)).Select(sending => sending.Id), Is.EqualTo(new[] { "last" }));
+
+        // A declared member moves them as it moves any other local date.
+        var (first, last) = (DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Local), DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Local));
+        await sendings.AddRangeAsync([new Sending { Id = "sent first", SentAt = first }, new Sending { Id = "sent last", SentAt = last }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.That((await sendings.GetFilteredAsync(x => x.SentAt!.Value.AddHours(x.Hours) == first)).Select(sending => sending.Id), Is.EqualTo(new[] { "sent first" }));
+        Assert.That((await sendings.GetFilteredAsync(x => (x.SentAt ?? x.ReadAt) == last)).Select(sending => sending.Id), Is.EqualTo(new[] { "sent last" }));
     }
 
     [Test]
@@ -190,4 +305,79 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         Assert.That(ComputedFilterShapes.Difference("the global filter", (await Shipments(scope).GetAllAsync()).Select(row => row.Id),
             ComputedFilterShapes.Related().Where(x => x.Total * x.Quantity > 20)), Is.Null);
     }
+}
+
+/// <summary>Dates kept in part: a day, and a start to the second.</summary>
+public sealed class Sending : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    public DateTime PlacedAt { get; set; }
+
+    public DateTime? ReadAt { get; set; }
+
+    [Modeling.DateStorage(Precision = 3)]
+    public DateTime? SentAt { get; set; }
+
+    [BsonDateTimeOptions(DateOnly = true)]
+    public DateTime? Day { get; set; }
+
+    [BsonSerializer(typeof(ClockSerializer))]
+    public DateTime Noted { get; set; }
+
+    [BsonSerializer(typeof(DaySerializer))]
+    public DateTime Kept { get; set; }
+
+    [BsonSerializer(typeof(OfficeSerializer))]
+    public DateTime Heard { get; set; }
+
+    public int Hours { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
+}
+
+/// <summary>A date serializer of the application's own.</summary>
+/// <param name="written">The moment it writes a date as.</param>
+public abstract class OwnDateSerializer(Func<DateTime, DateTime> written) : StructSerializerBase<DateTime>, IRepresentationConfigurable
+{
+    public BsonType Representation => BsonType.DateTime;
+
+    public override void Serialize(BsonSerializationContext context, BsonSerializationArgs args, DateTime value) =>
+        context.Writer.WriteDateTime(BsonUtils.ToMillisecondsSinceEpoch(DateTime.SpecifyKind(written(value), DateTimeKind.Utc)));
+
+    public override DateTime Deserialize(BsonDeserializationContext context, BsonDeserializationArgs args) =>
+        BsonUtils.ToDateTimeFromMillisecondsSinceEpoch(context.Reader.ReadDateTime());
+
+    public IBsonSerializer WithRepresentation(BsonType representation) => this;
+}
+
+/// <summary>The clock of a date, whatever its kind, to the second.</summary>
+public sealed class ClockSerializer() : OwnDateSerializer(date => date.AddTicks(-(date.Ticks % TimeSpan.TicksPerSecond)));
+
+/// <summary>The day of a date, whatever its kind.</summary>
+public sealed class DaySerializer() : OwnDateSerializer(date => date.Date);
+
+/// <summary>A date that is not in UTC is one of an office that is not where the machine is.</summary>
+public sealed class OfficeSerializer() : OwnDateSerializer(date => date.Kind == DateTimeKind.Utc ? date : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(date, DateTimeKind.Unspecified), Office))
+{
+    private static readonly TimeZoneInfo Office = TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata");
+}
+
+public sealed class Shift : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    [BsonDateTimeOptions(DateOnly = true)]
+    public DateTime Day { get; set; }
+
+    [Modeling.DateStorage(Precision = 0)]
+    public DateTime StartsAt { get; set; }
+
+    public int Hours { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
 }
