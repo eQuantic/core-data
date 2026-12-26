@@ -100,7 +100,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case NegatedOrderFilter negated:
                 return Test(negated.Reversed, definite, holdsForNull: true);
             case ComparisonFilter { Value: ParameterMember outer } comparison:
-                return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new EnclosingValue(outer, Member(enclosing[outer.Parameter], outer.Path, taken).Type)), definite, holdsForNull);
+                return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new EnclosingValue(outer, Known(enclosing[outer.Parameter], outer.Path).Type)), definite, holdsForNull);
             case ComparisonFilter { Value: not SetScalar } comparison:
                 return Compare(comparison, definite, holdsForNull);
             case ValueFilter own when OwnDates.Read(own, Beside, Alone(own.Left, own.Right), NotHeldOtherwise, holdsForNull) is { } read:
@@ -694,12 +694,10 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             EnclosingValue outer => Of(outer),
             _ => throw Unsupported("the count of a list that is not the document's own"),
         };
-        return stored.Type == typeof(byte[]) ? throw Unsupported($"the length of '{stored.Member.Name}', whose bytes a document holds as a text")
-            : stored.Type.GetInterfaces().Prepend(stored.Type).Any(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>)
-                                                                          && type.GetGenericArguments()[0] is { IsGenericType: true } pair && pair.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
-                ? throw Unsupported($"the count of '{stored.Member.Name}', which a document holds as an object")
-            : stored.Term.Form == CosmosStoredForm.OfTheMember ? throw Unsupported($"the count of '{stored.Member.Name}', which a converter of its own writes")
-            : new Term($"ARRAY_LENGTH({stored.Term.Sql})", stored.Term.Nullable);
+        // C# throws over the count of a list that is null: a document without one meets neither a test nor its negation.
+        return stored.Term.Form != CosmosStoredForm.OfTheMember && forms.IsList(stored.Type)
+            ? new Term($"ARRAY_LENGTH({stored.Term.Sql})")
+            : throw Unsupported($"the count of '{stored.Member.Name}', which a document does not hold as an array");
     }
 
     /// <summary>A date's year. A number does not start with a zero, so the year of four digits is read with a one before it.</summary>
@@ -849,7 +847,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private bool IsLabelled(ColumnValue column) => Of(column).Term.Form == CosmosStoredForm.Label;
 
-    private ColumnValue Column(string path) => new(path, Member(row, path, taken).Type);
+    private ColumnValue Column(string path) => new(path, Known(row, path).Type);
 
     private Stored Of(ColumnValue column) => Of(row, column.Path);
 
@@ -857,7 +855,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private Stored Of(ParameterExpression owner, string path)
     {
-        var member = Member(owner, path, taken);
+        var member = Known(owner, path);
         var index = _read.IndexOf((owner, path));
         if (index < 0)
         {
@@ -869,23 +867,48 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         var nullable = false;
         for (Expression? step = member; !nullable && step is MemberExpression access;)
         {
-            // One of a type its document need not be of may not be there.
             nullable = access.Member is PropertyInfo each ? MemberNullability.CanBeNull(each) : !access.Type.IsValueType || Nullable.GetUnderlyingType(access.Type) is not null;
             step = access.Expression;
             while (step is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } cast)
             {
-                nullable |= !cast.Type.IsValueType;
                 step = cast.Operand;
+            }
+
+            if (step is MemberExpression { Type: var list } && forms.HasNoMembers(list))
+            {
+                throw Unsupported($"'{access.Member.Name}' of a list, which a document holds as an array; call Count() to count it");
             }
         }
 
         return new Stored(new Term(CosmosMarker.Member(index), nullable, Simple: true, forms.Of(member.Member), forms.ConverterOf(member.Member)), member.Member);
     }
 
-    /// <summary>A member by its path, read through a nullable as the SDK names it.</summary>
-    public static MemberExpression Member(ParameterExpression owner, string path, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken) =>
-        taken.TryGetValue((owner, path), out var member) ? member : (MemberExpression)path.Split('.').Aggregate((Expression)owner, (current, name) =>
-            Expression.PropertyOrField(Nullable.GetUnderlyingType(current.Type) is { } type ? Expression.Convert(current, type) : current, name));
+    private MemberExpression Known(ParameterExpression owner, string path) =>
+        Member(owner, path, taken) ?? throw Unsupported($"'{path}', which is no member of a '{owner.Type.Name}'");
+
+    /// <summary>A member by its path, read through a nullable as the SDK names it; <c>null</c> for one the owner's type does not have.</summary>
+    public static MemberExpression? Member(ParameterExpression owner, string path, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken)
+    {
+        if (taken.TryGetValue((owner, path), out var known))
+        {
+            return known;
+        }
+
+        Expression current = owner;
+        foreach (var name in path.Split('.'))
+        {
+            var from = Nullable.GetUnderlyingType(current.Type) is { } type ? Expression.Convert(current, type) : current;
+            var members = from.Type.GetMember(name, MemberTypes.Property | MemberTypes.Field, BindingFlags.Public | BindingFlags.Instance);
+            if ((Array.Find(members, each => each.DeclaringType == from.Type) ?? members.FirstOrDefault()) is not { } member)
+            {
+                return null;
+            }
+
+            current = Expression.MakeMemberAccess(from, member);
+        }
+
+        return current as MemberExpression;
+    }
 
     // ---------------------------------------------------------------- constants
 

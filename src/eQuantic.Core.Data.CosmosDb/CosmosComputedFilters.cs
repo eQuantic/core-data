@@ -105,7 +105,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
                 return not.Update(Clause(not.Operand, negated: true));
             default:
                 // A negated test goes whole, so that one a range answers is a range still.
-                return Computed(clause, negated) ?? Visit(new Mistaken(_forms is null).Visit(clause));
+                return Computed(clause, negated) ?? Visit(new Mistaken(_forms).Visit(clause));
         }
     }
 
@@ -166,8 +166,8 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     };
 
     /// <summary>
-    ///     The members a test reads of a document, or of a part of one, that it takes for another type (<c>((Cruise)x).Boards</c>),
-    ///     by the path each is known by: the document's own type has no such member.
+    ///     The members a test reads that the document's own type does not have, by the path each is known by: a document, or a part
+    ///     of one, was taken for another type (<c>((Cruise)x).Boards</c>).
     /// </summary>
     private sealed class Taken : ExpressionVisitor
     {
@@ -183,7 +183,6 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         protected override Expression VisitMember(MemberExpression node)
         {
             var parts = new Stack<string>();
-            var otherwise = false;
             Expression? current = node;
             while (current is MemberExpression member)
             {
@@ -195,15 +194,16 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
                 current = member.Expression;
                 while (current is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } cast)
                 {
-                    otherwise |= !cast.Type.IsValueType;
                     current = cast.Operand;
                 }
             }
 
-            if (otherwise && current is ParameterExpression owner)
+            // One the type has is read as the type declares it, though the test names an interface's.
+            if (current is ParameterExpression owner && Nullable.GetUnderlyingType(node.Member.DeclaringType!) is null
+                                                     && string.Join('.', parts) is var path && CosmosValueRenderer.Member(owner, path, _members) is null)
             {
                 // The SDK has no "as", and a cast is as much to it: the member's name.
-                _members.TryAdd((owner, string.Join('.', parts)), (MemberExpression)new Casts().Visit(node));
+                _members.Add((owner, path), (MemberExpression)new Casts().Visit(node));
             }
 
             return base.VisitMember(node);
@@ -218,7 +218,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
 
     /// <summary>Whether a document holds a member as a text that does not compare as the member does: a date, or a label by its order.</summary>
     private bool IsText(string path, ParameterExpression row, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken, bool ordered) =>
-        CosmosValueRenderer.Member(row, path, taken).Member is var member
+        CosmosValueRenderer.Member(row, path, taken)?.Member is { } member
         && _forms!.Of(member) is var form && (form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (ordered && form == CosmosStoredForm.Label));
 
     /// <summary>Whether every function a test calls is one this engine knows, and everything it asks is one a document can be asked.</summary>
@@ -249,8 +249,8 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     // ---------------------------------------------------------------- what stays the SDK's
 
     /// <summary>Refuses, in a clause the SDK translates, what it gets wrong without a word.</summary>
-    /// <param name="outside">Whether the application runs the query itself, where a repository would have rendered it.</param>
-    private sealed class Mistaken(bool outside) : ExpressionVisitor
+    /// <param name="forms">What a document holds for each member; <c>null</c> where the application runs the query itself, and a repository would have rendered it.</param>
+    private sealed class Mistaken(CosmosStoredForms? forms) : ExpressionVisitor
     {
         private static readonly HashSet<Type> Dates = [typeof(DateTime), typeof(DateTimeOffset), typeof(TimeSpan), typeof(DateOnly), typeof(TimeOnly)];
 
@@ -260,14 +260,20 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         protected override Expression VisitMember(MemberExpression node) =>
             node is not { Expression: { } owner, Member.DeclaringType: { } declaring } || !owner.ReadsParameter() ? base.VisitMember(node)
             : Dates.Contains(declaring) ? throw Refused(node, "a document holds the date as a text, which has no such member")
-            : node.Member.Name == nameof(ICollection.Count) && typeof(IEnumerable).IsAssignableFrom(declaring)
-                ? throw Refused(node, "a document holds the list, and the SDK reads a count of it as a member of the list; call Count()")
+            : node.Member.Name == nameof(ICollection.Count) && typeof(IEnumerable).IsAssignableFrom(declaring) ? Counted(node, owner)
             : base.VisitMember(node);
 
         protected override Expression VisitUnary(UnaryExpression node) =>
             !node.ReadsParameter() ? base.VisitUnary(node)
             : ValueInterpreter.DropsFraction(node) ? throw Refused(node, "the cast would keep the fraction C# drops")
+            : node.NodeType == ExpressionType.ArrayLength ? Counted(node, node.Operand)
             : base.VisitUnary(node);
+
+        /// <summary>x.Lines.Count: the SDK reads it as a member of the list, which no document has, and Count() as what it is.</summary>
+        private Expression Counted(Expression node, Expression list) =>
+            forms?.IsList(list.Type) == true && CosmosStoredForms.Walked(list.Type) is { } element
+                ? Expression.Call(typeof(Enumerable), nameof(Enumerable.Count), [element], Visit(list))
+                : throw Refused(node, "the SDK reads it as a member of the list, which a document does not hold; call Count()");
 
         protected override Expression VisitBinary(BinaryExpression node) =>
             node.NodeType == ExpressionType.Divide && ValueInterpreter.Integral(node.Type) && node.ReadsParameter()
@@ -299,6 +305,6 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         }
 
         private NotSupportedException Refused(Expression part, string reason) =>
-            new($"'{part}' has no exact translation to Cosmos DB in this filter: {reason}." + (outside ? " Read through the repository, which writes it out." : string.Empty));
+            new($"'{part}' has no exact translation to Cosmos DB in this filter: {reason}." + (forms is null ? " Read through the repository, which writes it out." : string.Empty));
     }
 }

@@ -402,7 +402,11 @@ internal sealed class MongoValueRenderer(Type document)
         Expression current = Expression.Parameter(document, "document");
         foreach (var name in path.Split('.'))
         {
-            current = Expression.PropertyOrField(Nullable.GetUnderlyingType(current.Type) is null ? current : Expression.Property(current, "Value"), name);
+            var owner = Nullable.GetUnderlyingType(current.Type) is null ? current : Expression.Property(current, "Value");
+            // ((Cruise)x).Boards: the driver knows a type its documents are taken for.
+            current = owner.Type.GetProperty(name) is not null || owner.Type.GetField(name) is not null
+                ? Expression.PropertyOrField(owner, name)
+                : throw Unsupported($"'{path}', which is no member of a '{document.Name}'");
         }
 
         return (MemberExpression)current;

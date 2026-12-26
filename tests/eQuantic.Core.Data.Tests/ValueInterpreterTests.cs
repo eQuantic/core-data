@@ -37,6 +37,10 @@ public sealed class ValueInterpreterTests
 
         public int Count { get; set; }
 
+        public string Name { get; set; } = "";
+
+        public KeyValuePair<string, int> First { get; set; }
+
         public List<int> Numbers { get; } = [];
 
         public int[] Sizes { get; } = [];
@@ -55,6 +59,9 @@ public sealed class ValueInterpreterTests
         {
             Assert.That(counted, Is.TypeOf<FunctionValue>().With.Property(nameof(FunctionValue.Function)).EqualTo(ValueFunction.Count));
         }
+
+        Assert.That(Of(basket => basket.Name.Count()), Is.TypeOf<FunctionValue>().With.Property(nameof(FunctionValue.Function)).EqualTo(ValueFunction.Length));
+        Assert.That(((ColumnValue)Of(basket => basket.First.Value)).Path, Is.EqualTo("First.Value"));
 
         static QueryValue Of<TValue>(Expression<Func<Basket, TValue>> selector) => ValueInterpreter.Interpret(selector.Body, ValueScope.Of(selector.Parameters[0]));
     }

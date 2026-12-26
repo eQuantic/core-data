@@ -190,6 +190,19 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         }
     }
 
+    /// <summary>A document may be taken for one of a derived type, which the driver knows.</summary>
+    [Test]
+    public async Task A_member_of_a_derived_type_is_the_driver_s_to_translate()
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var sendings = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sending, string>>();
+        await sendings.AddRangeAsync([new Sending { Id = "plain" }, new Parcelled { Id = "parcel", PackedAt = new DateTime(2026, 7, 6, 0, 0, 0, DateTimeKind.Utc) }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        Assert.That((await sendings.GetFilteredAsync(x => ((Parcelled)x).PackedAt.Year == 2026)).Select(sending => sending.Id), Is.EqualTo(new[] { "parcel" }));
+    }
+
     /// <summary>The first date and the last are what the driver writes them as, in every zone.</summary>
     [Test]
     public async Task The_first_date_and_the_last_beside_a_computed_one_are_the_ones_a_document_holds()
@@ -327,8 +340,14 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
     }
 }
 
+/// <summary>A sending of another type, in the same collection.</summary>
+public sealed class Parcelled : Sending
+{
+    public DateTime PackedAt { get; set; }
+}
+
 /// <summary>Dates kept in part: a day, and a start to the second.</summary>
-public sealed class Sending : IEntity<string>
+public class Sending : IEntity<string>
 {
     public string Id { get; set; } = "";
 

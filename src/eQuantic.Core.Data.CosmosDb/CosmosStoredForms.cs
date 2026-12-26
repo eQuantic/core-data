@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Reflection;
@@ -50,6 +51,7 @@ internal sealed class CosmosStoredForms
     private readonly ConcurrentDictionary<Type, CosmosStoredForm> _types = new();
     private readonly ConcurrentDictionary<MemberInfo, CosmosStoredForm> _members = new();
     private readonly ConcurrentDictionary<MemberInfo, string?> _converters = new();
+    private readonly ConcurrentDictionary<Type, char> _opening = new();
 
     // Each library reads its own attributes alone: which of the two a serializer is made of shows in what it writes.
     private readonly Lazy<bool> _readsNewtonsoft;
@@ -105,6 +107,42 @@ internal sealed class CosmosStoredForms
         : _serializer is CosmosEntitySerializer && asked is PropertyInfo property && DateStorageRules.For(property) is not null && DateStorageRules.IsDate(property.PropertyType) ? CosmosStoredForm.UtcDate
         : ConverterOf(asked) is not null ? CosmosStoredForm.OfTheMember
         : Of(TypeOf(asked)));
+
+    /// <summary>Whether a document holds a type as an array, which has a length: the bytes of an array are a text, and a list the model converts is what it is converted to.</summary>
+    public bool IsList(Type type) => Opening(type) == '[';
+
+    /// <summary>Whether a document may hold what can be walked otherwise than as an object with the members its type has.</summary>
+    public bool HasNoMembers(Type type) => type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type) && Opening(type) != '{';
+
+    /// <summary>What opens the text of a type that can be walked: an empty one is written to see. A blank, where none can be made or written.</summary>
+    private char Opening(Type type) => type == typeof(string) || !typeof(IEnumerable).IsAssignableFrom(type) ? ' ' : _opening.GetOrAdd(type, asked =>
+    {
+        try
+        {
+            return Empty(asked) is { } empty && Written.MakeGenericMethod(asked).Invoke(this, BindingFlags.DoNotWrapExceptions, null, [empty], null) is string and [var first, ..] ? first : ' ';
+        }
+        catch (Exception failure) when (failure is NotSupportedException or InvalidOperationException or JsonException or Newtonsoft.Json.JsonException)
+        {
+            return ' ';
+        }
+    });
+
+    private static object? Empty(Type type)
+    {
+        if (Walked(type) is { } element && Array.CreateInstance(element, 0) is var none && type.IsInstanceOfType(none))
+        {
+            return none;
+        }
+
+        return type.GetField("Empty", BindingFlags.Public | BindingFlags.Static)?.GetValue(null)
+               ?? (type.IsAbstract ? null : type.GetConstructors().FirstOrDefault(constructor => constructor.GetParameters().All(parameter => parameter.HasDefaultValue)) is { } made
+                   ? made.Invoke([.. made.GetParameters().Select(parameter => parameter.DefaultValue)])
+                   : null);
+    }
+
+    /// <summary>What a type that can be walked holds.</summary>
+    public static Type? Walked(Type type) =>
+        type.GetInterfaces().Prepend(type).FirstOrDefault(each => each.IsGenericType && each.GetGenericTypeDefinition() == typeof(IEnumerable<>))?.GetGenericArguments()[0];
 
     /// <summary>The type of a member's value, under its nullable.</summary>
     public static Type TypeOf(MemberInfo member) =>

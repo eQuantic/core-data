@@ -51,6 +51,9 @@ public sealed class Signal : IEntity<string>
 
     public DateTime? KeptAt { get; set; }
 
+    /// <summary>The model keeps a set of codes as one text.</summary>
+    public HashSet<string>? Codes { get; set; }
+
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
@@ -172,7 +175,8 @@ public sealed class CosmosClientSerializerTests
     {
         var (signals, partition, rows, scope) = await ReadingAsync(
             (options, model) => options.Serializer = new CosmosEntitySerializer(CosmosEntitySerializer.BuildOptions(model)),
-            model => model.Converts<DateTimeOffset, long>(at => at.UtcTicks, ticks => new DateTimeOffset(ticks, TimeSpan.Zero)));
+            model => model.Converts<DateTimeOffset, long>(at => at.UtcTicks, ticks => new DateTimeOffset(ticks, TimeSpan.Zero))
+                .Converts<HashSet<string>, string>(codes => string.Join(',', codes), text => new HashSet<string>(text.Split(','))));
         await using var _ = scope;
         DateTimeOffset[] some = [Noon, Noon.AddHours(1)];
 
@@ -189,6 +193,7 @@ public sealed class CosmosClientSerializerTests
                      (x => x.SentAt.AddDays(1) > Noon, nameof(Signal.SentAt)), (x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday, nameof(Signal.Until)),
                      (x => (x.Weight > 1 ? x.Day : DayOfWeek.Monday) == DayOfWeek.Monday, nameof(Signal.Day)), (x => (x.Until ?? x.Day) > x.Day, nameof(Signal.Until)),
                      (x => x.Day == x.Short, nameof(Signal.Day)), (x => x.Day != x.Short, nameof(Signal.Day)), (x => (x.Until ?? x.Short) == x.Day, "a choice between"),
+                     (x => x.Codes!.Count > 1, nameof(Signal.Codes)), (x => !(x.Codes!.Count() * 2 > 3), nameof(Signal.Codes)),
                  })
         {
             var refusal = Assert.CatchAsync<NotSupportedException>(() => signals.GetFilteredAsync(filter, new QueryOptions<Signal>().Where(x => x.Category == partition)), filter.ToString());
@@ -206,6 +211,26 @@ public sealed class CosmosClientSerializerTests
         Assert.That(forms.Of(typeof(Tally).GetProperty(nameof(Tally.Total))!), Is.EqualTo(CosmosStoredForm.OfTheMember));
         Assert.That(forms.Of(typeof(Tally).GetProperty(nameof(Tally.Name))!), Is.EqualTo(CosmosStoredForm.Value));
         Assert.That(forms.Of(typeof(ReadTally).GetProperty(nameof(ReadTally.Total))!), Is.EqualTo(CosmosStoredForm.Value), "it is read from a text, and written as a number");
+    }
+
+    /// <summary>A serializer that writes the application's types alone cannot be asked with one of ours: an attribute is taken as read.</summary>
+    [Test]
+    public void A_serializer_of_the_application_s_types_alone_reads_the_attributes_it_may()
+    {
+        var known = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+        var options = new JsonSerializerOptions { TypeInfoResolver = new Known(known) };
+        using var client = new CosmosClient("https://localhost:8081", CosmosTestServer.EmulatorKey, new CosmosClientOptions { Serializer = new CosmosEntitySerializer(options) });
+        var forms = CosmosStoredForms.Of(client);
+
+        Assert.That(forms.Of(typeof(Signal).GetProperty(nameof(Signal.Day))!), Is.EqualTo(CosmosStoredForm.OfTheMember));
+        Assert.That(forms.Of(typeof(Signal).GetProperty(nameof(Signal.Weight))!), Is.EqualTo(CosmosStoredForm.Value));
+        Assert.That(() => forms.Of(typeof(Signal).GetField(nameof(Signal.Level))!), Throws.TypeOf<NotSupportedException>().With.Message.Contains("is a field"));
+    }
+
+    private sealed class Known(System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver inner) : System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver
+    {
+        public System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options) =>
+            type.Namespace?.StartsWith("System", StringComparison.Ordinal) == true ? inner.GetTypeInfo(type, options) : null;
     }
 
     /// <summary>A date of the application's is what the serializer would write of it, whether a filter computes from the member or not.</summary>

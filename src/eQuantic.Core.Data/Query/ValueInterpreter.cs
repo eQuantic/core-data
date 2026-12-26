@@ -162,7 +162,8 @@ internal static class ValueInterpreter
         : null;
 
     /// <summary>Whether a type is one of .NET's own collections: an application's own may be a mapped type like any other.</summary>
-    private static bool IsCollection(Type? type) => type?.Namespace?.StartsWith("System.Collections", StringComparison.Ordinal) == true;
+    private static bool IsCollection(Type? type) =>
+        type?.Namespace?.StartsWith("System.Collections", StringComparison.Ordinal) == true && typeof(IEnumerable).IsAssignableFrom(type);
 
     private static QueryValue? Called(MethodCallExpression call, ValueScope scope, bool summed)
     {
@@ -171,7 +172,8 @@ internal static class ValueInterpreter
         var arguments = call.Arguments;
         if (declaring == typeof(Enumerable) && name == nameof(Enumerable.Count) && arguments is [MemberExpression counted])
         {
-            return Path(counted, scope) is { } list ? new FunctionValue(ValueFunction.Count, [list], call.Type, null, []) : null;
+            // The letters of a text are its length.
+            return Path(counted, scope) is { } list ? new FunctionValue(list.Type == typeof(string) ? ValueFunction.Length : ValueFunction.Count, [list], call.Type, null, []) : null;
         }
 
         if (declaring == typeof(string) && name == nameof(string.Concat))
