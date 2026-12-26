@@ -82,8 +82,11 @@ public static class CassandraNamedLocks
 internal sealed class CassandraLeaseStore(ISession session, Microsoft.Extensions.Logging.ILogger? logger, bool sensitive,
     CassandraMigrationOptions? schema) : LeaseStore
 {
-    /// <summary>The pause between two reads that settle an insert: without a connection to any node, one fails at once.</summary>
-    private static readonly TimeSpan SettlePause = TimeSpan.FromMilliseconds(200);
+    /// <summary>
+    ///     The first pause between two reads that settle an insert, and the longest it grows to: without a connection to any
+    ///     node a read fails at once, and each failure is logged.
+    /// </summary>
+    private static readonly (TimeSpan First, TimeSpan Longest) SettlePause = (TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(2));
 
     public override async Task<Lease?> TryTakeAsync(string name, string owner, TimeSpan duration, CancellationToken cancellationToken)
     {
@@ -123,7 +126,7 @@ internal sealed class CassandraLeaseStore(ISession session, Microsoft.Extensions
     private async Task<string?> SettleAsync(string name, TimeSpan duration, CancellationToken cancellationToken)
     {
         var settling = Stopwatch.StartNew();
-        while (true)
+        for (var pause = SettlePause.First;; pause = pause * 2 < SettlePause.Longest ? pause * 2 : SettlePause.Longest)
         {
             try
             {
@@ -132,7 +135,7 @@ internal sealed class CassandraLeaseStore(ISession session, Microsoft.Extensions
             catch (Exception exception) when (settling.Elapsed < duration && exception is NoHostAvailableException
                 or OperationTimedOutException or SocketException or QueryTimeoutException)
             {
-                await Task.Delay(SettlePause, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(pause, cancellationToken).ConfigureAwait(false);
             }
         }
     }
