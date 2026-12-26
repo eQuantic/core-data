@@ -20,13 +20,19 @@ public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
     {
         var value = new DateTime(2026, 3, 8, 1, 30, 0, connection == MySqlDateTimeKind.Local ? DateTimeKind.Local : DateTimeKind.Utc);
         var (day, days) = (value.Date, new[] { value.Date, value.Date.AddDays(1) });
-        using var usual = (await SeededAsync())();
+        using var usual = (await SeededAsync(declare: shipment => shipment.DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)))();
         using var scope = Reopened(connection);
+        var other = DateTime.SpecifyKind(value, connection == MySqlDateTimeKind.Local ? DateTimeKind.Utc : DateTimeKind.Local);
+        var (otherDay, otherDays) = (other.Date, new[] { other.Date, other.Date.AddDays(1) });
         foreach (var filter in new Expression<Func<Shipment, bool>>[]
                  {
                      x => x.PlacedAt.Year == 2026, x => x.PlacedAt.Date == day, x => !(x.PlacedAt.Date > day), x => days.Contains(x.PlacedAt.Date), x => x.PlacedAt.AddDays(1) > value,
                      x => (x.ReturnedAt ?? value).Hour == 1, x => (x.ReturnedAt ?? value).Date == day, x => x.PlacedAt.AddHours(x.Quantity).Date >= day,
                      x => x.PlacedAt.AddHours(x.Quantity) >= value, x => days.Contains(x.PlacedAt.AddHours(x.Quantity).Date),
+                     // A day has a clock alone, and a declared date a moment: each is what it is whatever the kind.
+                     x => x.PlacedAt.Date < other, x => x.PlacedAt.AddHours(x.Quantity).Date >= otherDay, x => otherDays.Contains(x.PlacedAt.AddHours(x.Quantity).Date),
+                     x => (x.ReturnedAt ?? other).Hour == 1, x => x.ShippedAt >= other, x => x.ShippedAt!.Value.AddHours(x.Quantity) >= other,
+                     x => x.ShippedAt!.Value.AddHours(x.Quantity) >= value, x => (x.ShippedAt ?? value) >= other,
                  })
         {
             var expected = (await Shipments(usual).GetFilteredAsync(filter)).Select(row => row.Id).ToList();
@@ -35,7 +41,6 @@ public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
         }
 
         // The application's own are held to what the connection says, computed with or not: another zone's clock finds other rows.
-        var other = DateTime.SpecifyKind(value, connection == MySqlDateTimeKind.Local ? DateTimeKind.Utc : DateTimeKind.Local);
         foreach (var filter in new Expression<Func<Shipment, bool>>[]
                  {
                      x => x.PlacedAt > other, x => x.PlacedAt.AddDays(1) > other, x => x.PlacedAt.AddHours(x.Quantity) >= other, x => (x.ReturnedAt ?? other) > x.PlacedAt,

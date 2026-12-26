@@ -369,15 +369,14 @@ internal static class SqlFilterRenderer
         // One of no kind is in UTC already, as the columns are.
         static DateTime Moment(DateTime date) => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
 
-        // And as what is computed from it is compared with it. A converter is handed the application's own date, and a store that
-        // compares clocks takes the clock of any.
+        // And as what is computed from it is compared with it. A converter is handed the application's own date.
         Func<DateTime, DateTime>? Against(QueryValue source) => source is ConstantValue ? null
-            : OwnDates.IsDay(source) ? dialect.ComparesMoments ? OwnDates.Clock : OwnDates.AsGiven
-            : computed.IsDeclared(source) || (dialect.ComparesMoments && !(source is ColumnValue column && computed.IsHeldOtherwise(column))) ? OwnDates.Moment
+            : OwnDates.IsDay(source) ? computed.Clock
+            : computed.IsDeclared(source) || (dialect.ComparesMoments && !(source is ColumnValue column && computed.IsHeldOtherwise(column))) ? computed.Moment
             : OwnDates.AsGiven;
 
         Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
-            dialect.ComparesMoments || values.SelectMany(OwnDates.Sources).Any(computed.IsDeclared) ? OwnDates.Moment : OwnDates.AsGiven;
+            dialect.ComparesMoments || values.SelectMany(OwnDates.Sources).Any(computed.IsDeclared) ? computed.Moment : OwnDates.AsGiven;
 
         static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
         {

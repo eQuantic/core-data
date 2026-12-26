@@ -73,6 +73,12 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
         _ => null,
     };
 
+    /// <summary>A clock as the store takes it: one that compares moments takes the clock in UTC, and any other a clock of no zone.</summary>
+    public Func<DateTime, DateTime> Clock => dialect.ComparesMoments ? OwnDates.Clock : OwnDates.BareClock;
+
+    /// <summary>A moment as the store takes it.</summary>
+    public Func<DateTime, DateTime> Moment => dialect.ComparesMoments ? OwnDates.Moment : OwnDates.BareMoment;
+
     /// <summary>
     ///     Whether a value is a column declared with a date storage, which a date of the machine's own zone is compared with as the
     ///     moment it is, on an engine that compares any other column by the clock too.
@@ -167,7 +173,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
         }
 
         // The year of a date, and its day, are read off its own clock.
-        return dialect.Compute(new SqlFunction(dialect.ComparesMoments ? OwnDates.OnItsClock(function) : function, Render, value => Bind(dialect.BindValue(value)), Collations(function).FirstOrDefault()));
+        return dialect.Compute(new SqlFunction(OwnDates.OnItsClock(function, Clock), Render, value => Bind(dialect.BindValue(value)), Collations(function).FirstOrDefault()));
     }
 
     /// <summary>A part of a text another is added to: C# adds nothing for a null.</summary>

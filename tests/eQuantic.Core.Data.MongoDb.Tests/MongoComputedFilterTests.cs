@@ -5,7 +5,9 @@ using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Bson.Serialization.Attributes;
+using MongoDB.Bson.Serialization.Serializers;
 using MongoDB.Driver;
 
 namespace eQuantic.Core.Data.MongoDb.Tests;
@@ -130,6 +132,7 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         [
             .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"placed {hours}", PlacedAt = noon.AddHours(hours) }),
             .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"sent {hours}", PlacedAt = noon, SentAt = noon.AddHours(hours) }),
+            .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"noted {hours}", PlacedAt = noon.AddDays(9), Noted = noon.AddHours(hours) }),
             .. Enumerable.Range(-2, 5).Select(days => new Sending { Id = $"day {days}", PlacedAt = noon.AddHours(1), Day = noon.Date.AddDays(days) }),
         ];
         await sendings.AddRangeAsync(rows);
@@ -149,6 +152,8 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
                      (x => (x.Hours == 0 ? x.PlacedAt : x.SentAt) >= value, x => x.PlacedAt >= plain),
                      (x => x.PlacedAt >= (x.Day ?? value), x => x.PlacedAt >= (x.Day ?? plain)),
                      (x => x.Day == (x.SentAt ?? today), x => x.Day == noon.Date),
+                     (x => x.Noted >= value, x => x.Noted >= noon), (x => x.Noted.AddDays(1) >= value.AddDays(1), x => x.Noted >= noon),
+                     (x => x.Noted.AddHours(x.Hours) >= value, x => x.Noted >= noon), (x => values.Contains(x.Noted.AddHours(x.Hours)), x => x.Noted == noon),
                  })
         {
             Assert.That((await sendings.GetFilteredAsync(filter)).Select(sending => sending.Id).Order(), Is.EqualTo(rows.Where(expected).Select(sending => sending.Id).Order()), filter.ToString());
@@ -307,11 +312,30 @@ public sealed class Sending : IEntity<string>
     [BsonDateTimeOptions(DateOnly = true)]
     public DateTime? Day { get; set; }
 
+    [BsonSerializer(typeof(ClockSerializer))]
+    public DateTime Noted { get; set; }
+
     public int Hours { get; set; }
 
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
+}
+
+/// <summary>A serializer of the application's own, which writes the clock of a date whatever its kind.</summary>
+public sealed class ClockSerializer : StructSerializerBase<DateTime>, IRepresentationConfigurable<ClockSerializer>
+{
+    public BsonType Representation => BsonType.DateTime;
+
+    public override void Serialize(BsonSerializationContext context, BsonSerializationArgs args, DateTime value) =>
+        context.Writer.WriteDateTime(BsonUtils.ToMillisecondsSinceEpoch(DateTime.SpecifyKind(value, DateTimeKind.Utc)));
+
+    public override DateTime Deserialize(BsonDeserializationContext context, BsonDeserializationArgs args) =>
+        BsonUtils.ToDateTimeFromMillisecondsSinceEpoch(context.Reader.ReadDateTime());
+
+    public ClockSerializer WithRepresentation(BsonType representation) => this;
+
+    IBsonSerializer IRepresentationConfigurable.WithRepresentation(BsonType representation) => this;
 }
 
 public sealed class Shift : IEntity<string>

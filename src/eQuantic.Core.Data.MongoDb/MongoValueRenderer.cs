@@ -54,7 +54,9 @@ internal sealed class MongoValueRenderer(Type document)
         INullableSerializer nullable => Taken(nullable.ValueSerializer),
         DateTimeSerializer { DateOnly: true } => OwnDates.Clock,
         IMongoDateStorageSerializer => OwnDates.Moment,
-        _ => ByTheDriver,
+        DateTimeSerializer => ByTheDriver,
+        // One of the application's own writes a date its own way. A date in UTC is the moment it says.
+        _ => date => date.Kind != DateTimeKind.Utc && Serialized(serializer, date) is BsonDateTime written ? written.ToUniversalTime() : ByTheDriver(date),
     };
 
     private BsonDocument? Range(QueryFilter range)
@@ -227,7 +229,7 @@ internal sealed class MongoValueRenderer(Type document)
                 return Computed(arithmetic);
             case FunctionValue function:
                 // The year of a date, and its day, are read off its own clock.
-                return Computed(OwnDates.OnItsClock(function));
+                return Computed(OwnDates.OnItsClock(function, OwnDates.Clock));
             default:
                 throw Unsupported(value.GetType().Name);
         }

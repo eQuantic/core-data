@@ -25,6 +25,15 @@ internal static class OwnDates
     public static readonly Func<DateTime, DateTime> Moment = date => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : Clock(date);
 
     /// <summary>
+    ///     A date's clock with no kind, for a store that compares clocks: a driver may refuse a date of another kind than the one a
+    ///     connection says its dates are of, and a clock is of none.
+    /// </summary>
+    public static readonly Func<DateTime, DateTime> BareClock = date => DateTime.SpecifyKind(date, DateTimeKind.Unspecified);
+
+    /// <summary>The clock in UTC of the moment a date is, with no kind.</summary>
+    public static readonly Func<DateTime, DateTime> BareMoment = date => BareClock(Moment(date));
+
+    /// <summary>
     ///     A comparison with each date of the application's in it read, or <c>null</c> when that changes none. Where a date is one
     ///     thing beside one side of a choice and another beside the other, each side is compared apart.
     /// </summary>
@@ -59,7 +68,7 @@ internal static class OwnDates
     /// <param name="heldOtherwise">Whether the store holds a member in another form than the date it reads as.</param>
     public static QueryFilter? Read(ValueInFilter filter, Reading reading, Func<DateTime, DateTime> alone, Func<ColumnValue, bool> heldOtherwise)
     {
-        var own = filter.Values.OfType<DateTime>().Where(date => date.Kind != DateTimeKind.Utc).ToList();
+        var own = filter.Values.OfType<DateTime>().ToList();
         if (own.Count == 0 && !Any(filter.Value))
         {
             return null;
@@ -80,21 +89,21 @@ internal static class OwnDates
         }
 
         var tested = Read(filter.Value, alone);
-        return tested == filter.Value && (one == AsGiven || own.Count == 0) ? null : new ValueInFilter(tested, List(one));
+        return tested == filter.Value && own.TrueForAll(date => IsAs(date, one(date))) ? null : new ValueInFilter(tested, List(one));
 
         Func<DateTime, DateTime>? One(QueryValue value) => OwnDates.One(own, Sources(value).Select(source => reading(source) ?? alone));
 
-        List<object?> List(Func<DateTime, DateTime> read) => [.. filter.Values.Select(value => value is DateTime { Kind: not DateTimeKind.Utc } date ? read(date) : value)];
+        List<object?> List(Func<DateTime, DateTime> read) => [.. filter.Values.Select(value => value is DateTime date ? read(date) : value)];
     }
 
     /// <summary>
-    ///     A function with the dates of the application's it reads a part of (the year, the hour, the day) read off their own clock,
-    ///     for a store that would read it off the moment's.
+    ///     A function with the dates of the application's it reads a part of (the year, the hour, the day) read off their own clock.
     /// </summary>
     /// <param name="function">The function.</param>
-    public static FunctionValue OnItsClock(FunctionValue function) =>
+    /// <param name="clock">How the store takes a clock.</param>
+    public static FunctionValue OnItsClock(FunctionValue function, Func<DateTime, DateTime> clock) =>
         function is { Function: not ValueFunction.Named, Arguments: [var date, ..] } && IsDate(date.Type) && (!IsDate(function.Type) || IsDay(function))
-            ? Of(function, Read(date, Clock))
+            ? Of(function, Read(date, clock))
             : function;
 
     /// <summary>What a date is computed from: the members, the constants and the days, under what moves them and chooses between them.</summary>
@@ -123,7 +132,7 @@ internal static class OwnDates
     /// <summary>A value with each date of the application's in it read: itself when that changes none.</summary>
     private static QueryValue Read(QueryValue value, Func<DateTime, DateTime> read)
     {
-        if (read == AsGiven || !Any(value))
+        if (Dates(value).TrueForAll(date => IsAs(date, read(date))))
         {
             return value;
         }
@@ -157,9 +166,10 @@ internal static class OwnDates
         ? function
         : new FunctionValue(function.Function, [date, .. function.Arguments.Skip(1)], function.Type, function.Method, function.Constants);
 
-    /// <summary>The dates of the application's a value may be, or be moved from. One in UTC is a clock and a moment in one, on every store.</summary>
-    private static List<DateTime> Dates(QueryValue value) =>
-        [.. Sources(value).OfType<ConstantValue>().Select(source => source.Value).OfType<DateTime>().Where(date => date.Kind != DateTimeKind.Utc)];
+    /// <summary>The dates of the application's a value may be, or be moved from.</summary>
+    private static List<DateTime> Dates(QueryValue value) => [.. Sources(value).OfType<ConstantValue>().Select(source => source.Value).OfType<DateTime>()];
+
+    private static bool IsAs(DateTime date, DateTime read) => date == read && date.Kind == read.Kind;
 
     private static bool Any(QueryValue value) => Dates(value).Count > 0;
 
