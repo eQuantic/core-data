@@ -130,7 +130,9 @@ internal static class OwnDates
     }
 
     /// <summary>A value with each date of the application's in it read: itself when that changes none.</summary>
-    private static QueryValue Read(QueryValue value, Func<DateTime, DateTime> read)
+    /// <param name="value">The value.</param>
+    /// <param name="read">What a date of the application's is.</param>
+    public static QueryValue Read(QueryValue value, Func<DateTime, DateTime> read)
     {
         if (Dates(value).TrueForAll(date => IsAs(date, read(date))))
         {

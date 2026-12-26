@@ -318,7 +318,8 @@ internal static class SqlFilterRenderer
 
             if (right is ConstantValue { Value: null })
             {
-                var present = computed.Column(left)?.Sql ?? computed.Render(left);
+                // Whether a date is one is all that is asked: what kind it is of says nothing.
+                var present = computed.Column(left)?.Sql ?? computed.Render(OwnDates.Read(left, computed.Clock));
                 return op switch
                 {
                     ComparisonOperator.Equal => $"{present} IS NULL",
@@ -375,8 +376,14 @@ internal static class SqlFilterRenderer
             : computed.IsDeclared(source) || (dialect.ComparesMoments && !(source is ColumnValue column && computed.IsHeldOtherwise(column))) ? computed.Moment
             : OwnDates.AsGiven;
 
-        Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
-            dialect.ComparesMoments || values.SelectMany(OwnDates.Sources).Any(computed.IsDeclared) ? computed.Moment : OwnDates.AsGiven;
+        // Two of them beside a day are two clocks.
+        Func<DateTime, DateTime> Alone(params QueryValue[] values)
+        {
+            var sources = values.SelectMany(OwnDates.Sources).ToList();
+            return dialect.ComparesMoments || sources.Exists(computed.IsDeclared) ? computed.Moment
+                : sources.TrueForAll(source => source is ConstantValue || OwnDates.IsDay(source)) ? computed.Clock
+                : OwnDates.AsGiven;
+        }
 
         static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
         {

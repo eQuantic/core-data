@@ -167,14 +167,21 @@ public abstract class ComputedFilterContract
         var since = new DateTime(2000, 1, 1, 0, 0, 0, kind);
         using var scope = (await SeededAsync(declare: shipment => shipment
             .DateStorage(x => x.ShippedAt, withoutZone: true, precision: 3)
-            .Check("ck_shipments_since", x => (x.ShippedAt ?? x.PlacedAt) >= since)))();
-        var early = ComputedFilterShapes.Rows()[0];
-        (early.Id, early.ShippedAt, early.PlacedAt) = ("early", null, new DateTime(1999, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+            .Check("ck_shipments_since", x => (x.ShippedAt ?? x.PlacedAt) >= since)
+            .Check("ck_shipments_packed", x => (x.Packs > 1000 ? x.ShippedAt : x.PlacedAt) >= since)))();
+        var (before, after) = (new DateTime(1999, 12, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
 
-        await Shipments(scope).AddAsync(early);
-        var refusal = Assert.CatchAsync(() => scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync());
+        // No packs are not more than a thousand: the row is held to the date of the other side, as C# holds it.
+        foreach (var (packs, shipped, rule) in new (int?, DateTime?, string)[] { (2000, null, "ck_shipments_since"), (null, after, "ck_shipments_packed") })
+        {
+            var early = ComputedFilterShapes.Rows()[0];
+            (early.Id, early.Packs, early.ShippedAt, early.PlacedAt) = ("early", packs, shipped, before);
+            using var other = scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            await Shipments(other).AddAsync(early);
+            var refusal = Assert.CatchAsync(() => other.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync(), rule);
 
-        Assert.That(refusal!.ToString(), Does.Contain("ck_shipments_since"));
+            Assert.That(refusal!.ToString(), Does.Contain(rule));
+        }
     }
 
     /// <summary>SQL Server takes 2100 parameters in a statement: each side of the choice is asked for the list once.</summary>

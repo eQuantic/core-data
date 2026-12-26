@@ -33,6 +33,9 @@ public abstract class MySqlFamilyComputedFilterTests : ComputedFilterContract
                      x => x.PlacedAt.Date < other, x => x.PlacedAt.AddHours(x.Quantity).Date >= otherDay, x => otherDays.Contains(x.PlacedAt.AddHours(x.Quantity).Date),
                      x => (x.ReturnedAt ?? other).Hour == 1, x => x.ShippedAt >= other, x => x.ShippedAt!.Value.AddHours(x.Quantity) >= other,
                      x => x.ShippedAt!.Value.AddHours(x.Quantity) >= value, x => (x.ShippedAt ?? value) >= other,
+                     x => (x.Quantity > 5 ? otherDay : x.PlacedAt.Date) == otherDay, x => otherDays.Contains(x.Quantity > 5 ? otherDay : x.PlacedAt.Date),
+                     // What is only looked at for a null has no clock at all.
+                     x => (x.Quantity > 5 ? x.ReturnedAt : other) != null, x => (x.Quantity > 5 ? x.ReturnedAt : other) == null,
                  })
         {
             var expected = (await Shipments(usual).GetFilteredAsync(filter)).Select(row => row.Id).ToList();

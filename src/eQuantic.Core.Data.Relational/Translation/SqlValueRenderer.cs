@@ -158,6 +158,8 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
 
     private string Computed(FunctionValue function)
     {
+        // The year of a date, and its day, are read off its own clock.
+        function = OwnDates.OnItsClock(function, Clock);
         if (function is { Method: { } method, Constants: { } constants }
             && (function.Function == ValueFunction.Named || dialect.Functions.IsMapped(method)))
         {
@@ -172,8 +174,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
             return dialect.Concatenated(InOneCollation(function.Arguments, Part));
         }
 
-        // The year of a date, and its day, are read off its own clock.
-        return dialect.Compute(new SqlFunction(OwnDates.OnItsClock(function, Clock), Render, value => Bind(dialect.BindValue(value)), Collations(function).FirstOrDefault()));
+        return dialect.Compute(new SqlFunction(function, Render, value => Bind(dialect.BindValue(value)), Collations(function).FirstOrDefault()));
     }
 
     /// <summary>A part of a text another is added to: C# adds nothing for a null.</summary>

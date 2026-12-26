@@ -86,7 +86,7 @@ internal static class ValueChoices
     {
         return Narrow(value) switch
         {
-            ConditionalValue conditional => Either(conditional.Test, new LogicalFilter(LogicalOperator.Not, [conditional.Test]), conditional.WhenTrue, conditional.Otherwise),
+            ConditionalValue conditional => Either(Decided(conditional.Test), Not(conditional.Test), conditional.WhenTrue, conditional.Otherwise),
             DefaultedValue defaulted => Either(Null(defaulted.Value, ComparisonOperator.NotEqual), Null(defaulted.Value, ComparisonOperator.Equal), defaulted.Value, defaulted.Other),
             _ => test(value),
         };
@@ -95,6 +95,13 @@ internal static class ValueChoices
             [new LogicalFilter(LogicalOperator.And, [taken, Of(whenTaken)]), new LogicalFilter(LogicalOperator.And, [otherwise, Of(other)])]);
 
         QueryFilter Of(QueryValue side) => Each(value is WidenedValue widened ? new WidenedValue(side, widened.Type) : side, heldOtherwise, test);
+
+        // A side is taken or it is not. A CHECK holds for a row it cannot decide, where a null of the test leaves neither taken, and
+        // what is under a negation says what it answers for a null.
+        static QueryFilter Decided(QueryFilter test) => test is LogicalFilter { Operator: LogicalOperator.Not } or ValueFilter { Right: ConstantValue { Value: null } }
+            or ComparisonFilter { Value: null } or ConstantFilter ? test : Not(Not(test));
+
+        static LogicalFilter Not(QueryFilter test) => new(LogicalOperator.Not, [test]);
 
         QueryFilter Null(QueryValue tested, ComparisonOperator op) => Compare(tested, op, new ConstantValue(null, typeof(object)), heldOtherwise, holdsForNull: false);
     }

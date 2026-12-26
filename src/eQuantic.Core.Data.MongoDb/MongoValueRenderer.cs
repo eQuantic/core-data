@@ -55,8 +55,12 @@ internal sealed class MongoValueRenderer(Type document)
         DateTimeSerializer { DateOnly: true } => OwnDates.Clock,
         IMongoDateStorageSerializer => OwnDates.Moment,
         DateTimeSerializer => ByTheDriver,
-        // One of the application's own writes a date its own way. A date in UTC is the moment it says.
-        _ => date => date.Kind != DateTimeKind.Utc && Serialized(serializer, date) is BsonDateTime written ? written.ToUniversalTime() : ByTheDriver(date),
+        // One of the application's own may write the clock of a date for its moment, whatever digits of it that one keeps. A date in
+        // UTC is both.
+        _ => date => date.Kind != DateTimeKind.Utc && Serialized(serializer, date) is BsonDateTime written
+                     && (written.ToUniversalTime() - OwnDates.Clock(date)).Duration() <= TimeSpan.FromMinutes(1)
+            ? OwnDates.Clock(date)
+            : ByTheDriver(date),
     };
 
     private BsonDocument? Range(QueryFilter range)

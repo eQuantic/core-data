@@ -133,6 +133,7 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
             .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"placed {hours}", PlacedAt = noon.AddHours(hours) }),
             .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"sent {hours}", PlacedAt = noon, SentAt = noon.AddHours(hours) }),
             .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"noted {hours}", PlacedAt = noon.AddDays(9), Noted = noon.AddHours(hours) }),
+            new Sending { Id = "noted before", PlacedAt = noon.AddDays(9), Noted = noon.AddSeconds(-1) },
             .. Enumerable.Range(-2, 5).Select(days => new Sending { Id = $"day {days}", PlacedAt = noon.AddHours(1), Day = noon.Date.AddDays(days) }),
         ];
         await sendings.AddRangeAsync(rows);
@@ -153,7 +154,7 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
                      (x => x.PlacedAt >= (x.Day ?? value), x => x.PlacedAt >= (x.Day ?? plain)),
                      (x => x.Day == (x.SentAt ?? today), x => x.Day == noon.Date),
                      (x => x.Noted >= value, x => x.Noted >= noon), (x => x.Noted.AddDays(1) >= value.AddDays(1), x => x.Noted >= noon),
-                     (x => x.Noted.AddHours(x.Hours) >= value, x => x.Noted >= noon), (x => values.Contains(x.Noted.AddHours(x.Hours)), x => x.Noted == noon),
+                     (x => x.Noted.AddHours(x.Hours) >= value, x => x.Noted >= noon), (x => x.Noted.AddHours(x.Hours) >= value.AddTicks(-9_000_000), x => x.Noted >= noon), (x => values.Contains(x.Noted.AddHours(x.Hours)), x => x.Noted == noon),
                  })
         {
             Assert.That((await sendings.GetFilteredAsync(filter)).Select(sending => sending.Id).Order(), Is.EqualTo(rows.Where(expected).Select(sending => sending.Id).Order()), filter.ToString());
@@ -322,13 +323,13 @@ public sealed class Sending : IEntity<string>
     public void SetKey(string key) => Id = key;
 }
 
-/// <summary>A serializer of the application's own, which writes the clock of a date whatever its kind.</summary>
+/// <summary>A serializer of the application's own, which writes the clock of a date whatever its kind, to the second.</summary>
 public sealed class ClockSerializer : StructSerializerBase<DateTime>, IRepresentationConfigurable<ClockSerializer>
 {
     public BsonType Representation => BsonType.DateTime;
 
     public override void Serialize(BsonSerializationContext context, BsonSerializationArgs args, DateTime value) =>
-        context.Writer.WriteDateTime(BsonUtils.ToMillisecondsSinceEpoch(DateTime.SpecifyKind(value, DateTimeKind.Utc)));
+        context.Writer.WriteDateTime(BsonUtils.ToMillisecondsSinceEpoch(DateTime.SpecifyKind(value, DateTimeKind.Utc)) / 1000 * 1000);
 
     public override DateTime Deserialize(BsonDeserializationContext context, BsonDeserializationArgs args) =>
         BsonUtils.ToDateTimeFromMillisecondsSinceEpoch(context.Reader.ReadDateTime());
