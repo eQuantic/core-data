@@ -13,14 +13,14 @@ namespace eQuantic.Core.Data.MongoDb;
 ///     error, a duplicate key included, so inside one the duplicates cannot be discarded after the fact as an unordered
 ///     insert discards them outside it.
 ///     <para>
-///         The keys are the collection's <c>_id</c> and every unique index <c>listIndexes</c> reports (read outside the
-///         session: the command is not allowed inside a transaction, and an index is not transactional data). A sparse
-///         index holds only the documents carrying one of its fields, a partial index only the documents its
-///         <c>partialFilterExpression</c> matches (evaluated here for the operators MongoDB allows in one), and an index
-///         with a collation compares its strings under it: the stored documents are read with that collation, inside the
-///         session, and the batch's own strings are compared with the platform's culture comparison at the collation's
-///         strength. A document is kept when none of its keys is taken by a stored document or by a document kept before
-///         it in the batch.
+///         The keys are the collection's <c>_id</c> and every unique index <c>listIndexes</c> reports (read from the
+///         primary, outside the session: the command is not allowed inside a transaction, and an index is not
+///         transactional data). A sparse index holds only the documents carrying one of its fields, a partial index only
+///         the documents its <c>partialFilterExpression</c> matches (evaluated here for the operators MongoDB allows in
+///         one), and an index with a collation compares its strings under it: the stored documents are read with that
+///         collation, inside the session, and the batch's own strings are compared with the platform's culture comparison
+///         at the collation's strength. A document is kept when none of its keys is taken by a stored document or by a
+///         document kept before it in the batch.
 ///     </para>
 /// </summary>
 internal static class MongoTakenKeys
@@ -110,8 +110,10 @@ internal static class MongoTakenKeys
     private static async Task<IReadOnlyList<UniqueIndex>> UniqueIndexesAsync<TEntity>(IMongoCollection<TEntity> collection,
         CancellationToken cancellationToken)
     {
-        // listIndexes is not allowed inside a transaction: the definitions are read outside the session.
-        using var cursor = await collection.Indexes.ListAsync(cancellationToken).ConfigureAwait(false);
+        // listIndexes is not allowed inside a transaction: the definitions are read outside the session. From the primary, as
+        // the transaction itself: a secondary that lags misses an index just made, and a duplicate under it would abort
+        // the transaction.
+        using var cursor = await collection.OnPrimary().Indexes.ListAsync(cancellationToken).ConfigureAwait(false);
         var indexes = new List<UniqueIndex>();
         foreach (var definition in await cursor.ToListAsync(cancellationToken).ConfigureAwait(false))
         {
