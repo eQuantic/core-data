@@ -118,6 +118,53 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         }
     }
 
+    /// <summary>A date of no kind is in UTC beside a declared member and the machine's own beside any other, on both sides alike.</summary>
+    [Test]
+    public async Task A_value_beside_a_declared_date_is_one_moment_wherever_it_is_written([Values] DateTimeKind kind)
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var sendings = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sending, string>>();
+        var noon = new DateTime(2026, 7, 6, 12, 0, 0, DateTimeKind.Utc);
+        Sending[] rows =
+        [
+            .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"placed {hours}", PlacedAt = noon.AddHours(hours) }),
+            .. Enumerable.Range(-14, 29).Select(hours => new Sending { Id = $"sent {hours}", PlacedAt = noon, SentAt = noon.AddHours(hours) }),
+        ];
+        await sendings.AddRangeAsync(rows);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        var value = DateTime.SpecifyKind(noon, kind);
+        var moment = kind == DateTimeKind.Local ? value.ToUniversalTime() : noon;
+        DateTime[] values = [value];
+
+        foreach (var (filter, expected) in new (Expression<Func<Sending, bool>>, Func<Sending, bool>)[]
+                 {
+                     (x => (x.SentAt ?? value) > x.PlacedAt, x => (x.SentAt ?? moment) > x.PlacedAt),
+                     (x => x.PlacedAt < (x.SentAt ?? value), x => (x.SentAt ?? moment) > x.PlacedAt),
+                     (x => values.Contains(x.SentAt ?? value), x => (x.SentAt ?? moment) == moment),
+                     (x => (x.SentAt ?? value).AddHours(x.Hours) >= value, x => (x.SentAt ?? moment) >= moment),
+                     (x => (x.SentAt ?? x.PlacedAt) >= value, x => (x.SentAt ?? x.PlacedAt) >= moment),
+                     (x => (x.Hours == 0 ? x.PlacedAt : x.SentAt) >= value, x => x.PlacedAt >= moment),
+                 })
+        {
+            Assert.That((await sendings.GetFilteredAsync(filter)).Select(sending => sending.Id).Order(), Is.EqualTo(rows.Where(expected).Select(sending => sending.Id).Order()), filter.ToString());
+        }
+    }
+
+    /// <summary>The first date and the last are what the driver writes them as, in every zone.</summary>
+    [Test]
+    public async Task The_first_date_and_the_last_beside_a_computed_one_are_the_ones_a_document_holds()
+    {
+        using var database = NewDatabase(_ => { });
+        using var scope = database.NewScope();
+        var sendings = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sending, string>>();
+        await sendings.AddRangeAsync([new Sending { Id = "first", PlacedAt = DateTime.MinValue }, new Sending { Id = "last", PlacedAt = DateTime.MaxValue }]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        Assert.That((await sendings.GetFilteredAsync(x => (x.ReadAt ?? x.PlacedAt) == DateTime.MinValue)).Select(sending => sending.Id), Is.EqualTo(new[] { "first" }));
+        Assert.That((await sendings.GetFilteredAsync(x => (x.ReadAt ?? x.PlacedAt) == DateTime.MaxValue)).Select(sending => sending.Id), Is.EqualTo(new[] { "last" }));
+    }
+
     [Test]
     public async Task Any_combination_of_computed_filters_answers_as_LINQ_to_Objects_does([Values] bool absent)
     {
@@ -235,6 +282,24 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
 }
 
 /// <summary>Dates kept in part: a day, and a start to the second.</summary>
+public sealed class Sending : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    public DateTime PlacedAt { get; set; }
+
+    public DateTime? ReadAt { get; set; }
+
+    [Modeling.DateStorage(Precision = 3)]
+    public DateTime? SentAt { get; set; }
+
+    public int Hours { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
+}
+
 public sealed class Shift : IEntity<string>
 {
     public string Id { get; set; } = "";

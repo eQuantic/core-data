@@ -51,8 +51,8 @@ internal sealed class MongoValueRenderer(Type document)
         INullableSerializer nullable => Moment(date, nullable.ValueSerializer),
         DateTimeSerializer { DateOnly: true } => OwnDates.Clock(date),
         IMongoDateStorageSerializer when date.Kind == DateTimeKind.Unspecified => OwnDates.Clock(date),
-        // The driver takes one of no kind for one of the machine's own zone.
-        _ => date.ToUniversalTime(),
+        // The driver takes one of no kind for one of the machine's own zone, and moves neither the first date nor the last.
+        _ => BsonUtils.ToUniversalTime(date),
     };
 
     private BsonDocument? Range(QueryFilter range)
@@ -63,7 +63,7 @@ internal sealed class MongoValueRenderer(Type document)
                 var (field, serializer) = Field(bound.Member);
                 // The server keeps milliseconds: a bound between two of them would be another moment.
                 return Ticks(bound.Value) % TimeSpan.TicksPerMillisecond == 0 && Representation(serializer) == BsonType.DateTime
-                    ? new BsonDocument(field, new BsonDocument(Operator(bound.Operator), Constant(bound.Value, null)))
+                    ? new BsonDocument(field, new BsonDocument(Operator(bound.Operator), Constant(bound.Value)))
                     : null;
             case NegatedOrderFilter { Reversed: ComparisonFilter reversed }:
                 return Range(reversed) is { } holds
@@ -116,11 +116,13 @@ internal sealed class MongoValueRenderer(Type document)
             case ValueInFilter chosen when ValueChoices.Apart(chosen, IsLabelled) is { } apart:
                 return Test(apart);
             case ValueFilter values:
-                var dates = values.Left.Type is var type && IsDate(type) ? DateSerializer(values.Left) ?? DateSerializer(values.Right) : null;
-                return Compare(Value(Native(values.Left), dates), CanBeNull(values.Left), values.Operator,
-                    Value(Native(values.Right), dates), CanBeNull(values.Right), holdsForNull);
+                var beside = Moments(values.Left, values.Right);
+                return Compare(Value(Native(OwnDates.Read(values.Left, beside))), CanBeNull(values.Left), values.Operator,
+                    Value(Native(OwnDates.Read(values.Right, beside))), CanBeNull(values.Right), holdsForNull);
             case ValueInFilter among:
-                return Call("$in", Present(Value(among.Value), CanBeNull(among.Value)), new BsonArray(among.Values.Select(value => Constant(value, DateSerializer(among.Value)))));
+                var each = Moments(among.Value);
+                return Call("$in", Present(Value(OwnDates.Read(among.Value, each)), CanBeNull(among.Value)),
+                    new BsonArray(among.Values.Select(value => Constant(value is DateTime { Kind: not DateTimeKind.Utc } date ? each(date) : value))));
             case ValueTextFilter text:
                 return Matches(text);
             case EmptyTextFilter { OrWhiteSpace: true } blank:
@@ -195,7 +197,7 @@ internal sealed class MongoValueRenderer(Type document)
     /// <summary>The value under a widening of a whole number, which the server compares by itself with any other number.</summary>
     private static QueryValue Native(QueryValue value) => value is WidenedValue widened && ValueInterpreter.Integral(widened.Operand.Type) ? widened.Operand : value;
 
-    private BsonValue Value(QueryValue value, IBsonSerializer? dates = null)
+    private BsonValue Value(QueryValue value)
     {
         switch (value)
         {
@@ -203,7 +205,7 @@ internal sealed class MongoValueRenderer(Type document)
                 var (field, serializer) = Field(column.Path);
                 return IsNatural(column.Type, serializer) ? "$" + field : throw Unsupported($"'{column.Path}', which is not stored as the value it reads as");
             case ConstantValue constant:
-                return Constant(constant.Value, dates);
+                return Constant(constant.Value);
             case NegatedValue negated:
                 return Call("$multiply", Value(negated.Operand), -1);
             case WidenedValue widened:
@@ -216,9 +218,9 @@ internal sealed class MongoValueRenderer(Type document)
             case TruncatedValue truncated:
                 return Call("$toLong", Value(truncated.Operand));
             case DefaultedValue defaulted:
-                return Call("$ifNull", Value(defaulted.Value, dates), Value(defaulted.Other, dates));
+                return Call("$ifNull", Value(defaulted.Value), Value(defaulted.Other));
             case ConditionalValue conditional:
-                return Call("$cond", Test(conditional.Test), Value(conditional.WhenTrue, dates), Value(conditional.Otherwise, dates));
+                return Call("$cond", Test(conditional.Test), Value(conditional.WhenTrue), Value(conditional.Otherwise));
             case ArithmeticValue arithmetic:
                 return Computed(arithmetic);
             case FunctionValue function:
@@ -452,15 +454,18 @@ internal sealed class MongoValueRenderer(Type document)
             ? throw Unsupported("the order of what is not stored as the value it reads as")
             : serializer;
 
-    /// <summary>The serializer of the date a value is computed from, which knows how a constant beside it is meant.</summary>
-    private IBsonSerializer? DateSerializer(QueryValue value) => value switch
+    /// <summary>
+    ///     What a date of the application's is beside the values it is compared with: what the members they are computed from take it
+    ///     for, and those that say how they are stored before any other, whichever side they are on.
+    /// </summary>
+    private Func<DateTime, DateTime> Moments(params QueryValue[] values)
     {
-        ColumnValue column when IsDate(column.Type) => Field(column.Path).Serializer,
-        FunctionValue { Arguments: [var date, ..] } => DateSerializer(date),
-        DefaultedValue defaulted => DateSerializer(defaulted.Value) ?? DateSerializer(defaulted.Other),
-        ConditionalValue conditional => DateSerializer(conditional.WhenTrue) ?? DateSerializer(conditional.Otherwise),
-        _ => null,
-    };
+        var serializer = values.SelectMany(OwnDates.Sources).OfType<ColumnValue>().Select(column => Field(column.Path).Serializer)
+            .Select(field => field is INullableSerializer nullable ? nullable.ValueSerializer : field)
+            .OrderBy(field => field is IMongoDateStorageSerializer ? 0 : field is DateTimeSerializer { DateOnly: true } ? 1 : 2)
+            .FirstOrDefault();
+        return date => Moment(date, serializer);
+    }
 
     private static BsonValue Serialized(IBsonSerializer serializer, object? value)
     {
@@ -474,13 +479,13 @@ internal sealed class MongoValueRenderer(Type document)
             _ when type.IsEnum && value.GetType() != type => Enum.ToObject(type, value),
             _ => value,
         };
-        return typed is null || typed.GetType() == type ? serializer.ToBsonValue(typed) : Constant(typed, null);
+        return typed is null || typed.GetType() == type ? serializer.ToBsonValue(typed) : Constant(typed);
     }
 
-    private static BsonValue Constant(object? value, IBsonSerializer? dates) => value switch
+    private static BsonValue Constant(object? value) => value switch
     {
         null => BsonNull.Value,
-        DateTime date => new BsonDateTime(Moment(date, dates)),
+        DateTime date => new BsonDateTime(Moment(date, null)),
         DateTimeOffset moment => new BsonDateTime(moment.UtcDateTime),
         string text => Literal(text),
         Enum member => BsonValue.Create(Convert.ChangeType(member, Enum.GetUnderlyingType(member.GetType()), System.Globalization.CultureInfo.InvariantCulture)),
@@ -573,8 +578,6 @@ internal sealed class MongoValueRenderer(Type document)
         ComparisonOperator.LessThanOrEqual => "$lte",
         _ => throw Unsupported(op.ToString()),
     };
-
-    private static bool IsDate(Type type) => Unwrapped(type) is var date && (date == typeof(DateTime) || date == typeof(DateTimeOffset));
 
     private static Type Unwrapped(Type type) => Nullable.GetUnderlyingType(type) ?? type;
 

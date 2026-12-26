@@ -52,9 +52,8 @@ public static partial class FilterInterpreter
             return new ConstantFilter(op == ComparisonOperator.NotEqual);
         }
 
-        return OwnDates.IsDay(left) || OwnDates.IsDay(right)
-            ? new ValueFilter(OwnDates.Read(left, OwnDates.Clock), op, OwnDates.Read(right, OwnDates.Clock))
-            : new ValueFilter(left, op, right);
+        (left, right) = OwnDates.Beside(left, right);
+        return new ValueFilter(left, op, right);
     }
 
     private static bool NeverFolds(QueryValue folded, QueryValue value) => value is ConstantValue { Value: string text } && folded switch
@@ -324,10 +323,19 @@ public static partial class FilterInterpreter
         Compare(new BinaryNode { NodeType = ExpressionType.Equal, Left = left, Right = right }, ComparisonOperator.Equal);
 
     /// <summary>What the store computes, among values known beforehand: <c>years.Contains(x.PlacedAt.Year)</c>.</summary>
-    private static QueryFilter Among(QueryValue value, IReadOnlyList<object?> values) =>
-        OwnDates.IsDay(value)
-            ? new ValueInFilter(OwnDates.Read(value, OwnDates.Clock), values.Select(each => each is DateTime date ? OwnDates.Clock(date) : each).ToList())
-            : new ValueInFilter(value, values);
+    private static QueryFilter Among(QueryValue value, IReadOnlyList<object?> values)
+    {
+        if (!OwnDates.HasDay(value))
+        {
+            return new ValueInFilter(value, values);
+        }
+
+        var pairs = values.Select(each => OwnDates.Beside(value, new ConstantValue(each, each?.GetType() ?? typeof(object)))).ToList();
+        return pairs.TrueForAll(pair => pair.Right is ConstantValue)
+            ? new ValueInFilter(pairs.Count > 0 ? pairs[0].Left : value, pairs.Select(pair => ((ConstantValue)pair.Right).Value).ToList())
+            // A choice between a day and a date reads a value of the list in one way on each side.
+            : new LogicalFilter(LogicalOperator.Or, pairs.Select(pair => new ValueFilter(pair.Left, ComparisonOperator.Equal, pair.Right)).ToList<QueryFilter>());
+    }
 
     // ---------------------------------------------------------------- members
 
