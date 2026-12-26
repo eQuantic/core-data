@@ -299,16 +299,15 @@ internal static class SqlFilterRenderer
                 return Visit(range, nulls);
             }
 
+            if (OwnDates.Read(values, Against, Alone(left, right)) is { } read)
+            {
+                (values, left, right) = (read, read.Left, read.Right);
+            }
+
             if (ValueChoices.Apart(values, computed.IsHeldOtherwise, nulls == NullAnswer.Holds) is { } apart)
             {
                 // Each side says what it answers for its own null.
                 return Visit(apart, nulls == NullAnswer.Unknown ? NullAnswer.Unknown : NullAnswer.Fails);
-            }
-
-            // Not before a choice is split: a converter is handed the application's own date.
-            if (computed.IsMoment(left) || computed.IsMoment(right))
-            {
-                (left, right) = (OwnDates.Read(left, Moment), OwnDates.Read(right, Moment));
             }
 
             if (left is ConstantValue)
@@ -368,6 +367,13 @@ internal static class SqlFilterRenderer
         // One of no kind is in UTC already, as the columns are.
         static DateTime Moment(DateTime date) => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
 
+        // And as what is computed from it is compared with it. A converter is handed the application's own date.
+        Func<DateTime, DateTime>? Against(QueryValue source) => source is ConstantValue || OwnDates.IsDay(source) ? null
+            : computed.IsDeclared(source) ? OwnDates.Moment : OwnDates.AsGiven;
+
+        Func<DateTime, DateTime> Alone(params QueryValue[] values) =>
+            values.SelectMany(OwnDates.Sources).Any(computed.IsDeclared) ? OwnDates.Moment : OwnDates.AsGiven;
+
         static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
         {
             ComparisonFilter bound => [bound],
@@ -386,6 +392,15 @@ internal static class SqlFilterRenderer
 
         string Among(ValueInFilter among, NullAnswer nulls)
         {
+            switch (OwnDates.Read(among, Against, Alone(among.Value)))
+            {
+                case ValueInFilter read:
+                    among = read;
+                    break;
+                case { } tests:
+                    return Visit(tests, nulls);
+            }
+
             if (ValueChoices.Apart(among, computed.IsHeldOtherwise) is { } apart)
             {
                 return Visit(apart, nulls);
@@ -406,9 +421,8 @@ internal static class SqlFilterRenderer
                 return hasNull ? $"({any} OR {computed.Render(among.Value)} IS NULL)" : any;
             }
 
-            Func<DateTime, DateTime> taken = computed.IsMoment(among.Value) ? Moment : date => date;
-            var sql = computed.Render(OwnDates.Read(among.Value, taken));
-            var list = $"{sql} IN ({string.Join(", ", values.Select(value => computed.Render(OwnDates.Read(new ConstantValue(value, value!.GetType()), taken))))})";
+            var sql = computed.Render(among.Value);
+            var list = $"{sql} IN ({string.Join(", ", values.Select(value => computed.Render(new ConstantValue(value, value!.GetType()))))})";
             return hasNull ? $"({list} OR {sql} IS NULL)" : SqlNulls.Answered(list, nulls, (sql, computed.CanBeNull(among.Value)));
         }
 

@@ -74,10 +74,10 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
     };
 
     /// <summary>
-    ///     Whether a date is computed from a column declared with a date storage, which a date of the machine's own zone is compared
-    ///     with as the moment it is, on an engine that compares any other column by the clock too.
+    ///     Whether a value is a column declared with a date storage, which a date of the machine's own zone is compared with as the
+    ///     moment it is, on an engine that compares any other column by the clock too.
     /// </summary>
-    public bool IsMoment(QueryValue value) => OwnDates.Any(value, each => each is ColumnValue or EnclosingValue && Column(each)!.Value.Column.DateStorage is not null);
+    public bool IsDeclared(QueryValue value) => value is ColumnValue or EnclosingValue && Column(value)!.Value.Column.DateStorage is not null;
 
     /// <summary>Whether a value may be null: a column that may, or what is computed from one.</summary>
     public bool CanBeNull(QueryValue value) => value switch

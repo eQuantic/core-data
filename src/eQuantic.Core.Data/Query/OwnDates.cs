@@ -4,11 +4,72 @@ using System.Linq;
 
 namespace eQuantic.Core.Data.Query;
 
-/// <summary>The dates of the application's in a value a store computes, and what they are beside the dates of the row.</summary>
+/// <summary>
+///     The dates of the application's in what a store computes, each read as what it is beside the date it is compared with. A
+///     day (<c>x.PlacedAt.Date</c>, or a date moved from one) is read off a calendar and is no moment, so a date beside it is its
+///     clock; beside a member it is what that member is compared with, which the store and the member's own declaration say.
+/// </summary>
 internal static class OwnDates
 {
-    /// <summary>A date with each one of the application's in it read some other way.</summary>
-    /// <param name="value">The value; one that is no date is left as it is.</param>
+    /// <summary>What a date is beside another; <c>null</c> where that one has no say in it, as a constant has none.</summary>
+    /// <param name="source">What the other date is computed from: a member, a constant or a day.</param>
+    public delegate Func<DateTime, DateTime>? Reading(QueryValue source);
+
+    /// <summary>A date as the application gave it.</summary>
+    public static readonly Func<DateTime, DateTime> AsGiven = date => date;
+
+    /// <summary>A date's clock, which no store moves to another zone.</summary>
+    public static readonly Func<DateTime, DateTime> Clock = date => DateTime.SpecifyKind(date, DateTimeKind.Utc);
+
+    /// <summary>The moment a date is; one of no kind is in UTC already.</summary>
+    public static readonly Func<DateTime, DateTime> Moment = date => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : Clock(date);
+
+    /// <summary>A comparison with each date of the application's in it read, or <c>null</c> when that changes none.</summary>
+    /// <param name="filter">The comparison.</param>
+    /// <param name="reading">What a date is beside each source of the other side.</param>
+    /// <param name="alone">What a date is beside another of the application's, in a comparison that reads the row elsewhere.</param>
+    public static ValueFilter? Read(ValueFilter filter, Reading reading, Func<DateTime, DateTime> alone)
+    {
+        List<QueryValue> sources = [.. Sources(filter.Left), .. Sources(filter.Right)];
+        var readings = sources.Select(source => reading(source)).OfType<Func<DateTime, DateTime>>().Distinct().ToList();
+        if (!sources.Exists(IsOwn) || readings.Count == 0 || readings is [var given] && given == AsGiven)
+        {
+            return null;
+        }
+
+        return readings is [var one]
+            ? new ValueFilter(Read(filter.Left, one), filter.Operator, Read(filter.Right, one))
+            : new ValueFilter(Beside(filter.Left, filter.Right, reading, alone), filter.Operator, Beside(filter.Right, filter.Left, reading, alone));
+    }
+
+    /// <summary>A membership test with each date of the application's in it read, or <c>null</c> when that changes none.</summary>
+    /// <param name="filter">The membership test.</param>
+    /// <param name="reading">What a date is beside each source of the value.</param>
+    /// <param name="alone">What a date is beside another of the application's, in a comparison that reads the row elsewhere.</param>
+    public static QueryFilter? Read(ValueInFilter filter, Reading reading, Func<DateTime, DateTime> alone)
+    {
+        // The row is asked once for a list of numbers or of texts.
+        if (!Sources(filter.Value).Any())
+        {
+            return null;
+        }
+
+        var tests = filter.Values.Select(value => new ValueFilter(filter.Value, ComparisonOperator.Equal, new ConstantValue(value, value?.GetType() ?? typeof(object)))).ToList();
+        var read = tests.Select(test => Read(test, reading, alone)).ToList();
+        if (read.TrueForAll(test => test is null))
+        {
+            return null;
+        }
+
+        tests = [.. read.Select((test, index) => test ?? tests[index])];
+        return tests.TrueForAll(test => test.Right is ConstantValue)
+            ? new ValueInFilter(read.First(test => test is not null)!.Left, [.. tests.Select(test => ((ConstantValue)test.Right).Value)])
+            // A choice between a day and a date reads a value of the list in one way on each side.
+            : new LogicalFilter(LogicalOperator.Or, [.. tests]);
+    }
+
+    /// <summary>A date with each one of the application's in it read; a value that is no date is left as it is.</summary>
+    /// <param name="value">The value.</param>
     /// <param name="read">What a date of the application's is.</param>
     public static QueryValue Read(QueryValue value, Func<DateTime, DateTime> read) => value switch
     {
@@ -30,60 +91,30 @@ internal static class OwnDates
         _ => [value],
     };
 
-    /// <summary>Whether a date is computed from one, or is one, that meets a condition.</summary>
-    /// <param name="value">The value.</param>
-    /// <param name="condition">The condition.</param>
-    public static bool Any(QueryValue value, Func<QueryValue, bool> condition) => Sources(value).Any(condition);
+    /// <summary>Whether a source of a date is the day of another.</summary>
+    /// <param name="source">The source.</param>
+    public static bool IsDay(QueryValue source) => source is FunctionValue { Function: ValueFunction.Date };
 
-    /// <summary>
-    ///     Two values to compare, with each date of the application's in them read as what it is beside. A day (<c>x.PlacedAt.Date</c>,
-    ///     or a date moved from one) is read off a calendar and is no moment, so what is compared with it is compared by its clock,
-    ///     as C# compares any two dates; beside any other date, what it is belongs to the store.
-    /// </summary>
-    /// <param name="left">The left value.</param>
-    /// <param name="right">The right value.</param>
-    public static (QueryValue Left, QueryValue Right) Beside(QueryValue left, QueryValue right)
+    /// <summary>A value as it is beside one part of another: of a choice, beside the side that is taken.</summary>
+    private static QueryValue Beside(QueryValue value, QueryValue part, Reading reading, Func<DateTime, DateTime> alone)
     {
-        List<QueryValue> sources = [.. Sources(left), .. Sources(right)];
-        if (!sources.Exists(IsDay) || !sources.Exists(IsOwn))
-        {
-            return (left, right);
-        }
-
-        return sources.TrueForAll(source => IsDay(source) || source is ConstantValue)
-            ? (Read(left, Clock), Read(right, Clock))
-            : (As(left, right), As(right, left));
-    }
-
-    /// <summary>Whether a date is the day of another, or may be one.</summary>
-    /// <param name="value">The value.</param>
-    public static bool HasDay(QueryValue value) => Any(value, IsDay);
-
-    /// <summary>A date's clock, which no store moves to another zone.</summary>
-    /// <param name="date">The date.</param>
-    public static DateTime Clock(DateTime date) => DateTime.SpecifyKind(date, DateTimeKind.Utc);
-
-    /// <summary>A value as it is beside one part of another: a choice between a day and a date is asked for the side it takes.</summary>
-    private static QueryValue As(QueryValue value, QueryValue part)
-    {
-        if (!Any(value, IsOwn))
+        if (!Sources(value).Any(IsOwn))
         {
             return value;
         }
 
+        var readings = Sources(part).Select(source => reading(source) ?? alone).Distinct().ToList();
         return part switch
         {
-            _ when IsDay(part) => Read(value, Clock),
-            _ when !HasDay(part) => value,
-            FunctionValue moved => As(value, moved.Arguments[0]),
+            _ when readings.Count == 0 => Read(value, alone),
+            _ when readings is [var one] => Read(value, one),
+            FunctionValue moved => Beside(value, moved.Arguments[0], reading, alone),
             DefaultedValue defaulted => new ConditionalValue(new ValueFilter(defaulted.Value, ComparisonOperator.NotEqual, new ConstantValue(null, typeof(object))),
-                As(value, defaulted.Value), As(value, defaulted.Other), value.Type),
-            ConditionalValue choice => new ConditionalValue(choice.Test, As(value, choice.WhenTrue), As(value, choice.Otherwise), value.Type),
+                Beside(value, defaulted.Value, reading, alone), Beside(value, defaulted.Other, reading, alone), value.Type),
+            ConditionalValue choice => new ConditionalValue(choice.Test, Beside(value, choice.WhenTrue, reading, alone), Beside(value, choice.Otherwise, reading, alone), value.Type),
             _ => value,
         };
     }
-
-    private static bool IsDay(QueryValue source) => source is FunctionValue { Function: ValueFunction.Date };
 
     private static bool IsOwn(QueryValue source) => source is ConstantValue { Value: DateTime { Kind: not DateTimeKind.Utc } };
 
