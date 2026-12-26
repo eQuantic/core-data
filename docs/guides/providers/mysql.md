@@ -107,7 +107,8 @@ Both engines commit DDL as it runs, so a migration that fails keeps the steps be
 - **An index that is already there** is compared by the server itself: the migration creates the declared
   one on an empty temporary table with the same columns, and reads both definitions back. The account
   that migrates needs the `CREATE TEMPORARY TABLES` privilege for it, and only when an index of that name
-  exists.
+  exists. Without it the migration fails with `Access denied for user ... to database`. Grant it and start
+  the application again: a session that is already open does not see the grant.
 - **A table is created with its foreign keys**, in one statement. When it references a table that a later
   step creates, `foreign_key_checks` is off for that statement and goes back to what it was right after.
 

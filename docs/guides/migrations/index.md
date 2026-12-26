@@ -136,16 +136,24 @@ already done:
 
 - The evolution steps read the catalogue first, as [below](#steps-on-a-database-created-from-a-newer-model).
 - `Index` and `CompositeIndex` pass when the table has that very index: its name, its columns with their
-  order and directions, its uniqueness and its filter. An index of the same name that differs in any of
-  them is refused by the server.
+  order and directions, its uniqueness and its filter. The server refuses any other of that name, also
+  one made by hand that differs by a comment alone. Comparing them
+  [takes a privilege](../providers/mysql.md#migrations), `CREATE TEMPORARY TABLES`.
 - `EnsureCollection` creates a table and its foreign keys in one statement, so no table is left without
   them. A migration that ends with a table it ensured referencing one that does not exist fails, naming
   both, until something creates it.
 - `ConvertField`, `ResizeField` and `Update` say the same thing again.
 - A `Run` step runs whole again. Write it so that it can, or give it a migration of its own.
 
-A migration that renames something and then gives the old name to something new cannot tell the two apart
-when it runs again. Make them two migrations.
+Do not put in one migration a step that would act on what a later one leaves:
+
+- A `DropField` of `note` and then a `RenameField` to `note` **lose the renamed values** on a second run,
+  which drops the column the first one renamed. `DropCollection("b")` and then `RenameCollection("a", "b")`
+  lose the table the same way.
+- A migration that renames something and then gives the old name to something new cannot tell the two apart
+  when it runs again, and fails.
+
+Split into two migrations, the first step is recorded before the second runs.
 
 ## Adopting a schema that exists: baselines
 
