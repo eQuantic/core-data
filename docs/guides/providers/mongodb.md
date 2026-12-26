@@ -164,6 +164,65 @@ the model or `[Entity("lines")]` names their collection. Anything else is part o
 reads through the repositories see the session's writes. Without a transaction, each `Commit` is
 an ordered bulk write per collection — per-document atomicity, the store's own guarantee.
 
+## Reading from secondaries
+
+A client can send its reads to secondaries (`readPreference=secondary` in the connection string) or ask
+for another read concern (`readConcernLevel=majority`). The repositories' reads follow it. The reads that
+decide a write do not: a secondary that lags would decide it on what is no longer true. These always come
+from the primary, at read concern `local`:
+
+- the migration history, so a migration already recorded is not applied again;
+- what a set-based write reads before it writes: the related keys and ids of a
+  [filter across a relation](#filters-across-relations-in-or-lookup), and the documents `UpdateAndGetAsync`
+  updates;
+- the highest number a collection holds, where a new counter starts;
+- the collections and indexes the [drift check](../migrations/tooling.md) compares with the model.
+
+After a failover the new primary has every write that a majority of the replica set acknowledged. A client
+that writes with `w=1` gives that up for what the application writes. Its migrations
+[wait for a majority all the same](#migrations-on-a-replica-set).
+
+## Migrations on a replica set
+
+Each step of a migration, and then its record in the history, waits until a majority of the replica set has
+it, whatever the connection string asks for (`w=1` included). A write that the primary alone has is gone
+when another node is elected, and a record that outlived its steps would keep them from ever running again.
+So a failover in the middle of a run leaves both the step and the record, or a migration that is still
+pending and that the next run applies [from its first step](../migrations/index.md#a-migration-that-was-not-recorded).
+
+**A `Run` step gets the same from the handle it receives.** What it writes through
+`context.AsMongo().Database` waits for a majority, unless the step names another write concern. These do not
+take it from the handle:
+
+- a transaction, which commits with the client's write concern unless its options name one;
+- a command sent with `RunCommandAsync`, which has the `writeConcern` written in it, or the server's default;
+- a client, a database or a repository of your own.
+
+```csharp
+.Run(async (context, ct) =>
+{
+    var database = context.AsMongo().Database;
+    using var session = await database.Client.StartSessionAsync(cancellationToken: ct);
+    session.StartTransaction(new TransactionOptions(writeConcern: WriteConcern.WMajority));
+    // …
+    await session.CommitTransactionAsync(ct);
+});
+```
+
+What a `Run` step reads through the handle still follows the client's read preference. With
+`readPreference=secondary`, read what the step decides by with `.WithReadPreference(ReadPreference.Primary)`.
+
+**When no majority answers, the run waits.** The client's `wtimeout` (`wtimeoutMS` in the connection string)
+and the token given to `RunAsync` end the wait, and so does a primary that steps down because it lost the
+others. The run then fails, and the next one goes on from what is there. The runner's lock is released with a
+majority too, so the failure can take up to [`LeaseDuration`](../writing/locks.md#tuning) longer to reach
+you, 30 seconds by default.
+
+An index over a collection that holds documents is the exception: the server builds it on every voting node
+that holds data before it answers, and `wtimeout` does not end that wait. The token does.
+
+A standalone server acknowledges by itself, and its migrations run as they do anywhere.
+
 ## Registration recap
 
 ```csharp

@@ -53,7 +53,8 @@ is the AOT-safe one.
 
 The runner discovers migrations in the given assemblies, orders them by timestamp, applies each
 **once** and records it in the history (a `_migrations` table/collection/container per store).
-Re-running is a no-op.
+Re-running is a no-op. On MongoDB the history is read from the primary, even when the application
+[reads from secondaries](../providers/mongodb.md#reading-from-secondaries).
 
 ### Several instances starting together
 
@@ -73,6 +74,11 @@ PostgreSQL and SQL Server run DDL in a transaction, so there each migration runs
 and its record in the history commit together, and a migration that fails leaves none of its steps
 behind, to run again whole on the next start. MySQL and MariaDB commit DDL as it runs: a migration
 that fails there keeps the steps before the failure, and is not recorded.
+
+On MongoDB and Cosmos DB too, each step takes effect as it runs, and a migration that stops in between
+[runs again](#a-migration-that-was-not-recorded). On a MongoDB replica set each step and the record
+[wait for a majority](../providers/mongodb.md#migrations-on-a-replica-set), so a failover never leaves the
+record without the steps.
 
 A `Run` step's SQL takes part in the transaction through the context:
 
@@ -157,18 +163,22 @@ index of their own, and [hold what one means](../providers/mysql.md#filtered-ind
 ### Steps on a database created from a newer model
 
 `EnsureCollection()` creates a table from the model as it is when the migration runs, so a database
-created today already has what later migrations add. On the relational engines each evolution step
-reads the catalogue first and skips what is already as it would leave it:
+created today already has what later migrations add, and one whose migration stopped before it was
+recorded has what that migration made. On the relational engines, MongoDB and Cosmos DB each evolution
+step passes over what is already as it would leave it:
 
-| Step | Skipped when |
-|---|---|
-| `AddField` | the column exists |
-| `DropField` | the column does not exist |
-| `RenameField` | the old name is gone and the new one exists |
-| `RenameCollection` | the old table is gone and the new one exists |
-| `DropCollection` | the table does not exist |
+| Step | Passed over on the relational engines when | On MongoDB when | On Cosmos DB when |
+|---|---|---|---|
+| `AddField` | the column exists | the document has the field | the item has the field |
+| `DropField` | the column does not exist | the document does not have the field | [refused](#store-honesty-in-migrations) |
+| `RenameField` | the old name is gone and the new one exists | the document does not have the old name | the item does not have the old name |
+| `RenameCollection` | the old table is gone and the new one exists | the old collection is gone and the new one exists | [refused](#store-honesty-in-migrations) |
+| `DropCollection` | the table does not exist | the collection does not exist | the container does not exist, and its database does |
 
-A step whose starting point is neither (both names exist, say) still fails. The same migrations
+On MongoDB and Cosmos DB a field's step goes document by document. One that holds both names of a
+`RenameField` keeps the old name's value, under the new name.
+
+Any other step whose starting point is neither (both names exist, say) still fails. The same migrations
 therefore take a new database and an old one to the same schema, on every engine.
 
 Cassandra holds its `AddField`, `DropField`, `RenameField` and `DropCollection` to the same table, with one
@@ -183,6 +193,21 @@ An `Update` binds its values the way the unit of work binds them: an enum stored
 its label, and on PostgreSQL a JSON member or a string-keyed dictionary goes into its `jsonb` column as a
 document.
 
+### A migration that was not recorded
+
+On MongoDB and Cosmos DB, a migration that stopped before it was recorded (the process died, the answer
+was lost) runs again from its first step. A step whose change is already there passes: the evolution
+steps as the table above says, and `EnsureCollection`, the indexes, `ConvertField` and `Update` because
+the second time changes nothing. Two things are left to you:
+
+- A `Run` step runs whole again. Write it so that it can.
+- Do not put in one migration a step that would act on what a later one leaves.
+  `DropCollection("b")` and then `RenameCollection("a", "b")` lose the data on a second run, which drops
+  the collection the first one renamed. Fields are no different: a `DropField` of `note` and then a
+  `RenameField` to `note` lose the renamed values, and a `RenameField` from `a` to `b` and then one from
+  `c` to `a` leave in `b` what `c` held. An `Update` from state 2 to 3 and then one from 1 to 2 take a
+  document from 1 to 3. Split into two migrations, the first step is recorded before the second runs.
+
 ### Unique indexes and missing values
 
 `Index(x => x.Email, unique: true)` over a member that may be missing accepts any number of rows without
@@ -196,6 +221,8 @@ Operations that a store cannot express refuse with guidance rather than approxim
 
 - Cassandra cannot change a column's type → `ConvertField` points you to add-and-backfill via `Run`.
 - Cosmos has no set-based unset → `DropField` explains the per-document rewrite path.
+- A Cosmos DB container keeps the name it was created with → `RenameCollection` points you to create,
+  copy and delete.
 - Cosmos DB and Cassandra have no filtered indexes → `Filtered(...)` says so.
 - Cassandra secondary indexes are single-column → `CompositeIndex` points to the primary key or `Run`.
 
