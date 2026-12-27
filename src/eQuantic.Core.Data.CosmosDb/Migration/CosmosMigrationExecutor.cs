@@ -200,7 +200,7 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
         var container = _database.GetContainer(configuration.ContainerName);
         var field = FieldElement(operation.Field);
         var partitionField = FlatPartitionField(configuration);
-        var declared = Declared(member!, value, CosmosStoredForms.Of(_database.Client));
+        var declared = Held(member!, value, CosmosStoredForms.Of(_database.Client));
 
         var query = new QueryDefinition(
             $"SELECT c[\"id\"], c[\"{partitionField}\"] FROM c WHERE NOT IS_DEFINED(c[\"{field}\"])");
@@ -256,7 +256,7 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
         var predicate = CosmosPredicates.Rendered((Expression<Func<TEntity, bool>>)operation.Predicate, _model, forms);
         var patch = operation.Sets
             .Select(assignment => PatchOperation.Set(FieldPath(assignment.Field),
-                Unconverted(assignment.Field.Body) is MemberExpression { Member: var member } ? forms.Stored(member, assignment.Value) : assignment.Value))
+                Unconverted(assignment.Field.Body) is MemberExpression { Member: var member } ? Held(member, assignment.Value, forms) : assignment.Value))
             .ToList();
 
         var items = await CosmosQueries.ReadAsync(CosmosQueries.Open<TEntity>(container).Where(predicate), cancellationToken).ConfigureAwait(false);
@@ -292,16 +292,24 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
                 "cannot address items through a single field — rewrite the documents with a Run(...) step.")
             : configuration.PartitionKeyPaths[0].TrimStart('/');
 
-    /// <summary>A declared default as a document holds it for the member: an attribute may give <c>0</c> to a decimal, or its number to an enum.</summary>
-    private static object? Declared(MemberInfo member, object? value, CosmosStoredForms forms)
+    /// <summary>
+    ///     A value as a document holds it for the member it is given to, which may be of another type: an attribute gives a zero to a
+    ///     decimal, or its number to an enum, and C# widens the member a set names (<c>Set(x => x.Stars, 5)</c>, of a short).
+    /// </summary>
+    private static object? Held(MemberInfo member, object? value, CosmosStoredForms forms)
     {
         var type = CosmosStoredForms.TypeOf(member);
+        var number = value is Enum label ? Convert.ChangeType(label, Enum.GetUnderlyingType(label.GetType()), CultureInfo.InvariantCulture) : value;
         var typed = value is null || type.IsInstanceOfType(value) ? value
-            : !ValueInterpreter.IsNumber(value.GetType()) ? value
-            : type.IsEnum ? Enum.ToObject(type, value)
-            : ValueInterpreter.IsNumber(type) ? Convert.ChangeType(value, type, CultureInfo.InvariantCulture)
+            : value is DateTimeOffset moment && type == typeof(DateTime) ? moment.UtcDateTime
+            : value is DateTime date && type == typeof(DateTimeOffset) ? new DateTimeOffset(date)
+            : !ValueInterpreter.IsNumber(number!.GetType()) ? value
+            : type.IsEnum ? Enum.ToObject(type, number)
+            : ValueInterpreter.IsNumber(type) ? Convert.ChangeType(number, type, CultureInfo.InvariantCulture)
             : value;
-        return typed is null || type.IsInstanceOfType(typed) ? forms.Stored(member, typed) : typed;
+        return typed is null || type.IsInstanceOfType(typed) ? forms.Stored(member, typed)
+            : forms.ConverterOf(member) is null ? typed
+            : throw new NotSupportedException($"'{member.Name}' is a '{type.Name}' that a converter writes, and the migration gives it a '{typed.GetType().Name}'. Give it a '{type.Name}'.");
     }
 
     private static Expression Unconverted(Expression expression) =>

@@ -17,19 +17,25 @@ internal static class CosmosSamples
 
     private static readonly double[] Hours = [-26, -2, -1, 0, 0.0004, 4, 10, 23, 24, 48, 240, 2400];
 
-    private static readonly int[] Numbers = [-20, -3, 0, 2, 10, 99, 100];
+    private static readonly int[] Whole = [-20, -3, 0, 2, 10, 99, 100];
 
     /// <summary>The values, or none for a type nothing is known of.</summary>
     /// <param name="type">The type, not a nullable one.</param>
     public static IReadOnlyList<object> Ascending(Type type) =>
-        type == typeof(DateTime) ? [.. Dates.Cast<object>()]
+        type == typeof(DateTime) ? [DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc), .. Dates.Cast<object>()]
         // Each a little after the one before it, and written west of it or east.
-        : type == typeof(DateTimeOffset) ? [.. Dates.SelectMany(date => new object[] { Moment(date, 0, 5), Moment(date, 1, -5), Moment(date, 2, 0) })]
-        : type == typeof(DateOnly) ? [.. Dates.Select(DateOnly.FromDateTime).Distinct().Cast<object>()]
+        : type == typeof(DateTimeOffset) ? [DateTimeOffset.MinValue, .. Dates.SelectMany(date => new object[] { Moment(date, 0, 5), Moment(date, 1, -5), Moment(date, 2, 0) })]
+        : type == typeof(DateOnly) ? [DateOnly.MinValue, .. Dates.Select(DateOnly.FromDateTime).Distinct().Cast<object>()]
         : type == typeof(TimeOnly) ? [.. Dates[1..7].Select(date => (object)TimeOnly.FromDateTime(date))]
         : type == typeof(TimeSpan) ? [.. Hours.Select(hours => (object)TimeSpan.FromHours(hours))]
-        : ValueInterpreter.IsNumber(type) ? [.. Numbers.Where(number => number >= 0 || IsSigned(type)).Select(number => Convert.ChangeType(number, type, CultureInfo.InvariantCulture))]
+        : ValueInterpreter.IsNumber(type) ? Numbers(type)
         : [];
+
+    /// <summary>Numbers of a type, a fraction among them where it has any.</summary>
+    /// <param name="type">The type, not a nullable one.</param>
+    public static IReadOnlyList<object> Numbers(Type type) =>
+        [.. Whole.Where(number => number >= 0 || IsSigned(type)).Select(number => ValueInterpreter.Integral(type) || number != 2 ? number : 2.5)
+            .Select(number => Convert.ChangeType(number, type, CultureInfo.InvariantCulture))];
 
     private static bool IsSigned(Type type) => type != typeof(byte) && type != typeof(ushort) && type != typeof(uint) && type != typeof(ulong);
 

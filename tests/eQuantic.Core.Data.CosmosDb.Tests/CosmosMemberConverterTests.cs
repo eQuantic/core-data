@@ -68,6 +68,28 @@ public sealed class Visit : IEntity<string>
     [JsonConverter(typeof(InitialsListConverter))]
     public List<DayOfWeek> Closed { get; set; } = [];
 
+    /// <summary>An empty one alone is written as a null, and any other as it is.</summary>
+    [JsonConverter(typeof(EmptyAsNullConverter))]
+    public string Nickname { get; set; } = "";
+
+    /// <summary>So is a zero.</summary>
+    [JsonConverter(typeof(ZeroAsNullConverter))]
+    public int Extras { get; set; }
+
+    /// <summary>No date is a zero, which sorts before every date.</summary>
+    [JsonConverter(typeof(EndConverter))]
+    public DateTime? EndsAt { get; set; }
+
+    /// <summary>The converter refuses the one that no document should hold.</summary>
+    [JsonConverter(typeof(VisitStateConverter))]
+    public VisitState State { get; set; } = VisitState.Open;
+
+    [JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
+    public short Stars { get; set; }
+
+    [JsonConverter(typeof(TenfoldConverter))]
+    public short Rank { get; set; }
+
     public List<VisitStop> Stops { get; set; } = [];
 
     [Unmapped, Newtonsoft.Json.JsonIgnore]
@@ -76,6 +98,74 @@ public sealed class Visit : IEntity<string>
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
+}
+
+public enum VisitState
+{
+    Unknown,
+    Open,
+    Closed,
+    Lost,
+}
+
+public sealed class VisitStateConverter : JsonConverter<VisitState>
+{
+    public override VisitState Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.GetString() switch
+    {
+        "O" => VisitState.Open,
+        "C" => VisitState.Closed,
+        "L" => VisitState.Lost,
+        var other => throw new JsonException($"No state is written '{other}'."),
+    };
+
+    public override void Write(Utf8JsonWriter writer, VisitState value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value == VisitState.Unknown ? throw new JsonException("An unknown state is not written.") : value.ToString()[..1]);
+}
+
+public sealed class EmptyAsNullConverter : JsonConverter<string>
+{
+    public override bool HandleNull => true;
+
+    public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.GetString() ?? "";
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) => writer.WriteStringValue(value.Length == 0 ? null : value);
+}
+
+public sealed class ZeroAsNullConverter : JsonConverter<int>
+{
+    public override bool HandleNull => true;
+
+    public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.TokenType == JsonTokenType.Null ? 0 : reader.GetInt32();
+
+    public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options)
+    {
+        if (value == 0)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteNumberValue(value);
+        }
+    }
+}
+
+public sealed class TenfoldConverter : JsonConverter<short>
+{
+    public override short Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => (short)(reader.GetInt32() / 10);
+
+    public override void Write(Utf8JsonWriter writer, short value, JsonSerializerOptions options) => writer.WriteNumberValue(value * 10);
+}
+
+public sealed class EndConverter : JsonConverter<DateTime?>
+{
+    public override bool HandleNull => true;
+
+    public override DateTime? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.GetInt64() is var seconds && seconds == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
+
+    public override void Write(Utf8JsonWriter writer, DateTime? value, JsonSerializerOptions options) =>
+        writer.WriteNumberValue(value is { } date ? new DateTimeOffset(date).ToUnixTimeSeconds() : 0);
 }
 
 public sealed class VisitStop
@@ -287,6 +377,12 @@ public sealed class CosmosMemberConverterTests
             SeenAt = new DateTimeOffset(Noon.AddHours(index)).ToOffset(TimeSpan.FromHours(index % 3)),
             KeptAt = Noon.AddSeconds(index),
             Closed = [DayOfWeek.Sunday],
+            Nickname = index % 3 == 0 ? "" : "k" + index % 3,
+            Extras = index % 4,
+            EndsAt = index % 3 == 0 ? null : Noon.AddHours(index - 5),
+            State = (VisitState)(1 + index % 3),
+            Stars = (short)(index % 5),
+            Rank = (short)(index % 5),
             Stops = [new VisitStop { Day = (DayOfWeek)(index % 3), Plain = (DayOfWeek)(index % 2) }],
         }).ToList();
         var visits = scope.Resolve<IAsyncRepository<Visit, string>>();
@@ -382,6 +478,139 @@ public sealed class CosmosMemberConverterTests
         }
     }
 
+    /// <summary>A converter may change a few values of its type alone: a document holds those otherwise all the same.</summary>
+    [Test]
+    public async Task A_value_that_alone_is_written_another_way_is_found_as_it_is_written()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+        string[] names = ["", "k1"];
+        int[] counts = [0, 2];
+
+        await AnswersAsync(visits, partition, rows,
+            x => x.Nickname == "", x => x.Nickname != "", x => names.Contains(x.Nickname), x => !names.Contains(x.Nickname), x => x.Nickname == "k1", x => x.Nickname != "k1",
+            x => x.Extras == 0, x => x.Extras != 0, x => counts.Contains(x.Extras), x => !counts.Contains(x.Extras), x => (x.Fee > 10m ? x.Extras : 0) == 0);
+
+        foreach (var filter in new Expression<Func<Visit, bool>>[] { x => x.Extras * 2 < 5, x => x.Extras < 2, x => x.Nickname.StartsWith("k") })
+        {
+            Assert.That(() => visits.GetFilteredAsync(filter, new QueryOptions<Visit>().Where(x => x.Category == partition)),
+                Throws.TypeOf<NotSupportedException>().With.Message.Contains("Cosmos DB has no exact expression"), filter.ToString());
+        }
+    }
+
+    /// <summary>A null that a converter writes as a value is a null still: before nothing, after nothing, and what a <c>??</c> replaces.</summary>
+    [Test]
+    public async Task A_null_written_as_a_value_has_no_order()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+        var later = Noon.AddDays(1);
+        DateTime?[] some = [Noon, null];
+
+        await AnswersAsync(visits, partition, rows,
+            x => x.EndsAt < Noon, x => x.EndsAt <= Noon, x => x.EndsAt > Noon, x => x.EndsAt >= Noon.AddMilliseconds(500), x => !(x.EndsAt < Noon), x => !(x.EndsAt > Noon),
+            x => (x.EndsAt ?? later) > Noon, x => (x.EndsAt ?? later) <= Noon, x => x.EndsAt == null, x => x.EndsAt != null, x => x.EndsAt == Noon, x => x.EndsAt != Noon,
+            x => some.Contains(x.EndsAt), x => !some.Contains(x.EndsAt), x => x.EndsAt.HasValue && x.Day == DayOfWeek.Monday, x => x.Stops.Any(stop => x.EndsAt < Noon));
+    }
+
+    [Test]
+    public async Task A_choice_is_compared_by_each_of_its_sides()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+        var today = Noon.Date;
+
+        await AnswersAsync(visits, partition, rows,
+            // 00:00 is before noon, whether the document has the day or the choice gives it.
+            x => (x.On ?? today) >= Noon, x => (x.On ?? today) < Noon, x => !((x.On ?? today) >= Noon), x => (x.Fee > 10m ? x.On : today) > Noon,
+            x => (x.Until ?? DayOfWeek.Friday) > DayOfWeek.Monday, x => (x.Total ?? 9.0m) == 10.5m, x => (x.Total ?? 9.0m) != 9m);
+    }
+
+    /// <summary>C# compares a short as an int, and with any number: one past every short, or between two of them, has an answer too.</summary>
+    [Test]
+    public async Task A_small_number_is_compared_with_a_wider_one()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+        var (past, two) = (70_000, 2L);
+        int[] some = [1, 70_000];
+
+        await AnswersAsync(visits, partition, rows,
+            x => x.Stars == 2, x => x.Stars != 2, x => x.Stars == two, x => some.Contains(x.Stars), x => !some.Contains(x.Stars), x => x.Rank == 2, x => x.Rank > 2, x => x.Rank <= two,
+            x => x.Rank > 2.5, x => x.Rank >= 2.5, x => x.Rank < 2.5, x => x.Rank <= 2.5, x => !(x.Rank < 2.5), x => some.Contains(x.Rank));
+        foreach (var (filter, all) in new (Expression<Func<Visit, bool>>, bool)[]
+                 {
+                     (x => x.Stars == past, false), (x => x.Stars != past, true), (x => x.Rank < past, true), (x => x.Rank <= past, true), (x => x.Rank > past, false), (x => x.Rank >= -past, true),
+                     (x => x.Rank == 2.5, false), (x => x.Rank != 2.5, true),
+                 })
+        {
+            Assert.That((await visits.GetFilteredAsync(filter, new QueryOptions<Visit>().Where(x => x.Category == partition))).Count(), Is.EqualTo(all ? rows.Count : 0), filter.ToString());
+        }
+    }
+
+    [Test]
+    public async Task An_order_asks_nothing_of_a_member_the_converter_refuses()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+
+        await AnswersAsync(visits, partition, rows, x => x.State < VisitState.Closed, x => x.State <= VisitState.Closed, x => x.State > VisitState.Open, x => !(x.State < VisitState.Closed));
+        Assert.That(await visits.GetFilteredAsync(x => x.State < VisitState.Open, new QueryOptions<Visit>().Where(x => x.Category == partition)), Is.Empty);
+    }
+
+    /// <summary>
+    ///     Which side of a date the converter leaves it on is told by the clock where it writes the clock, and by the moment where it
+    ///     writes that, wherever the machine is: a guess is wrong for a part of the day, east of UTC or west.
+    /// </summary>
+    [Test]
+    public void What_a_converter_drops_of_a_date_is_told_in_every_zone([Values("Asia/Singapore", "America/New_York", "Europe/London", "UTC")] string zone,
+        [Values] DateTimeKind kind, [Values(0, 1, 6, 12, 20, 23)] int hour)
+    {
+        Assume.That(!OperatingSystem.IsWindows(), "the zone of a process is a variable of its environment elsewhere alone");
+        var forms = CosmosStoredForms.Of(new CosmosEntitySerializer(CosmosEntitySerializer.BuildOptions(null)));
+        var (day, second) = (typeof(Visit).GetProperty(nameof(Visit.On))!, typeof(Visit).GetProperty(nameof(Visit.At))!);
+        var before = Environment.GetEnvironmentVariable("TZ");
+        try
+        {
+            Environment.SetEnvironmentVariable("TZ", zone);
+            TimeZoneInfo.ClearCachedData();
+            var date = new DateTime(2026, 7, 6, hour, 0, 0, kind);
+
+            Assert.That(forms.Kept(day, date), Is.EqualTo(hour == 0 ? 0 : -1), "the day");
+            Assert.That(forms.Kept(second, date), Is.Zero, "the second");
+            Assert.That(forms.Kept(second, date.AddMilliseconds(500)), Is.EqualTo(-1), "half a second after it");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TZ", before);
+            TimeZoneInfo.ClearCachedData();
+        }
+    }
+
+    private sealed class Logged
+    {
+        [Newtonsoft.Json.JsonConverter(typeof(NewtonsoftDayConverter))]
+        public DateTime At { get; set; }
+    }
+
+    [Test]
+    public void An_attribute_of_the_other_library_says_nothing([Values] bool closed)
+    {
+        // A context made for the application's types alone writes none of ours, and is of System.Text.Json as well.
+        var resolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+        var forms = CosmosStoredForms.Of(new CosmosEntitySerializer(closed ? new JsonSerializerOptions { TypeInfoResolver = new OfSystemAlone(resolver) } : new JsonSerializerOptions()));
+        var at = typeof(Logged).GetProperty(nameof(Logged.At))!;
+
+        Assert.That(forms.Of(at), Is.EqualTo(CosmosStoredForm.Date));
+        Assert.That(forms.Json(at, Noon), Is.EqualTo("\"2026-07-06T12:00:00Z\""));
+    }
+
+    private sealed class OfSystemAlone(System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver inner) : System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver
+    {
+        public System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options) =>
+            type.Namespace?.StartsWith("System", StringComparison.Ordinal) == true ? inner.GetTypeInfo(type, options) : null;
+    }
+
     /// <summary>The SDK writes a number as it is, whatever the client's serializer would make of it.</summary>
     [Test]
     public async Task A_number_the_model_converts_is_compared_as_the_document_holds_it()
@@ -444,10 +673,13 @@ public sealed class CosmosMemberConverterTests
         Assert.That((await scope.DocumentAsync(row.Id, partition))["keptAt"]!.GetValue<string>(), Is.EqualTo("2026-07-06T13:00:00Z"));
 
         var builder = new MigrationBuilder();
-        builder.For<Visit>(visit => visit.Update(x => x.Category == partition && x.Day == DayOfWeek.Saturday, sets => sets.Set(x => x.Day, DayOfWeek.Tuesday).Set(x => x.Price, 1.5m)));
+        builder.For<Visit>(visit => visit.Update(x => x.Category == partition && x.Day == DayOfWeek.Saturday, sets => sets.Set(x => x.Day, DayOfWeek.Tuesday).Set(x => x.Price, 1.5m)
+            // C# widens the member to the value's type.
+            .Set(x => x.Rank, 4).Set(x => (DateTimeOffset)x.KeptAt, new DateTimeOffset(Noon).ToOffset(TimeSpan.FromHours(3)))));
         await new CosmosMigrationExecutor(scope.Resolve<Database>(), scope.Resolve<CosmosModel>()).ApplyAsync(builder.Operations);
         document = await scope.DocumentAsync(row.Id, partition);
-        Assert.That((document["day"]!.GetValue<string>(), document["price"]!.GetValue<long>()), Is.EqualTo(("Tuesday", 150L)));
+        Assert.That((document["day"]!.GetValue<string>(), document["price"]!.GetValue<long>(), document["rank"]!.GetValue<int>(), document["keptAt"]!.GetValue<string>()),
+            Is.EqualTo(("Tuesday", 150L, 40, "2026-07-06T12:00:00Z")));
     }
 
     /// <summary>A default an attribute declares reaches the documents that predate its member in the form the member reads.</summary>
@@ -503,12 +735,19 @@ public sealed class CosmosMemberConverterTests
         await using var _ = scope;
         var own = scope.Container.GetItemLinqQueryable<Visit>();
 
-        foreach (var filter in new Expression<Func<Visit, bool>>[] { x => x.Day == DayOfWeek.Monday, x => x.Fee > 1m && x.Paid, x => x.Price == 1m })
+        foreach (var filter in new Expression<Func<Visit, bool>>[]
+                 {
+                     x => x.Day == DayOfWeek.Monday, x => x.Fee > 1m && x.Paid, x => x.Price == 1m, x => x.Price * 2 > 20m, x => x.Fee == x.Price, x => !(x.Fee > x.Price),
+                     x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday, x => x.Day > x.Until, x => x.Note == null, x => x.Nickname.Trim() == "a", x => x.Stops.Any(stop => stop.Day == DayOfWeek.Monday),
+                 })
         {
             Assert.That(() => own.ApplyQueryOptions(new QueryOptions<Visit>().Where(filter)), Throws.TypeOf<NotSupportedException>().With.Message.Contains("Read through the repository"), filter.ToString());
         }
 
-        Assert.That(() => own.ApplyQueryOptions(new QueryOptions<Visit>().Where(x => x.Fee > 1m && x.Until == null)), Throws.Nothing);
+        foreach (var filter in new Expression<Func<Visit, bool>>[] { x => x.Fee > 1m && x.Until == null, x => x.KeptAt >= Noon, x => x.Day == x.Until, x => x.Seats == x.Seats })
+        {
+            Assert.That(() => own.ApplyQueryOptions(new QueryOptions<Visit>().Where(filter)), Throws.Nothing, filter.ToString());
+        }
     }
 
     [Test]

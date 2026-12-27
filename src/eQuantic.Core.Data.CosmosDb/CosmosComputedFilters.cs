@@ -120,7 +120,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     {
         // The innermost document a test reads is the one it is a test of: x.Stops.Any(stop => stop.Quantity > 2 && x.LeftAt.Year == 2026).
         var depth = _enclosing.FindLastIndex(parameter => test.ReadsParameter(parameter));
-        if (_forms is null || depth < 0 )
+        if (_forms is null || depth < 0)
         {
             return null;
         }
@@ -145,7 +145,46 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
                 : throw new NotSupportedException($"'{test}' has no exact translation to Cosmos DB in this filter: the SDK writes the value as its type is written, and a " +
                                                   "converter writes the member otherwise. Read through the repository, which writes it out.");
 
-            bool HasItsOwn(QueryFilter part) => part is LogicalFilter { Operands: var operands } ? operands.Any(HasItsOwn) : IsItsOwn(part, row, taken);
+            bool HasItsOwn(QueryFilter part) => part switch
+            {
+                LogicalFilter { Operands: var operands } => operands.Any(HasItsOwn),
+                NegatedOrderFilter negated => HasItsOwn(negated.Reversed),
+                ComparisonFilter { Value: null } nothing => Read(row, nothing.Member) is { } member && _forms.NullOf(member) is not null,
+                ComparisonFilter { Value: ParameterMember outer } comparison => AreApart(Read(row, comparison.Member), comparison.Operator, Read(_enclosing[outer.Parameter], outer.Path)),
+                ComparisonFilter comparison => IsMistaken(Read(row, comparison.Member)),
+                InFilter among => IsMistaken(Read(row, among.Member)),
+                StringFilter text => IsMistaken(Read(row, text.Member)),
+                TextFilter text => IsMistaken(Read(row, text.Member)),
+                ValueFilter { Left: ColumnValue one, Right: ColumnValue other } both => AreApart(Read(row, one.Path), both.Operator, Read(row, other.Path)),
+                ValueFilter values => Holds(values.Left) || Holds(values.Right),
+                ValueInFilter among => Holds(among.Value),
+                ValueTextFilter text => Holds(text.Text) || Holds(text.Part),
+                EmptyTextFilter empty => Holds(empty.Text),
+                _ => false,
+            };
+
+            bool Holds(QueryValue value) => value switch
+            {
+                ColumnValue column => IsMistaken(Read(row, column.Path)),
+                EnclosingValue outer => IsMistaken(Read(_enclosing[outer.Member.Parameter], outer.Member.Path)),
+                FunctionValue function => function.Arguments.Any(Holds),
+                ArithmeticValue arithmetic => Holds(arithmetic.Left) || Holds(arithmetic.Right),
+                NegatedValue negated => Holds(negated.Operand),
+                WidenedValue widened => Holds(widened.Operand),
+                TruncatedValue truncated => Holds(truncated.Operand),
+                DefaultedValue defaulted => Holds(defaulted.Value) || Holds(defaulted.Other),
+                ConditionalValue conditional => HasItsOwn(conditional.Test) || Holds(conditional.WhenTrue) || Holds(conditional.Otherwise),
+                _ => false,
+            };
+
+            // Two that one converter writes are compared by what it writes, which tells whether they are equal, and their order where it sorts.
+            bool AreApart(MemberInfo? one, ComparisonOperator op, MemberInfo? other) => (IsMistaken(one) || IsMistaken(other))
+                && !(one is not null && other is not null && _forms.NullOf(one) == _forms.NullOf(other) && _forms.Of(one) == _forms.Of(other) && _forms.ConverterOf(one) == _forms.ConverterOf(other)
+                     && (!EnumOrder.IsOrdered(op) || _forms.Of(one) == CosmosStoredForm.Sortable));
+
+            bool IsMistaken(MemberInfo? member) => member is not null && _forms.IsMistaken(member);
+
+            MemberInfo? Read(ParameterExpression owner, string path) => CosmosValueRenderer.Member(owner, path, taken)?.Member;
         }
 
         if (!Computes(filter, row, taken) || !IsKnown(filter))
@@ -191,7 +230,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     {
         return filter switch
         {
-            ComparisonFilter { Value: null } nothing => Read(row, nothing.Member) is { } member && _forms!.Json(member, null) != "null",
+            ComparisonFilter { Value: null } nothing => Read(row, nothing.Member) is { } member && _forms!.NullOf(member) is not null,
             ComparisonFilter { Value: ParameterMember outer } comparison => Is(row, comparison.Member) || Is(_enclosing[outer.Parameter], outer.Path),
             ComparisonFilter comparison => Is(row, comparison.Member),
             InFilter among => Is(row, among.Member),

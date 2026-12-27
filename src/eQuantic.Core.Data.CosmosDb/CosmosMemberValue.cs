@@ -31,6 +31,13 @@ internal sealed class CosmosMemberValue(object converter, Type type, object? val
     /// <summary>Writes the value, with the settings of a serializer of System.Text.Json.</summary>
     public void Write(Utf8JsonWriter writer, JsonSerializerOptions options)
     {
+        if (converter is not JsonConverter)
+        {
+            // An attribute of Newtonsoft's says nothing to this library.
+            JsonSerializer.Serialize(writer, value, type, options);
+            return;
+        }
+
         var own = converter is JsonConverterFactory factory
             ? factory.CreateConverter(factory.CanConvert(type) ? type : Nullable.GetUnderlyingType(type) ?? type, options)!
             : (JsonConverter)converter;

@@ -52,6 +52,7 @@ internal sealed class CosmosStoredForms
     private readonly ConcurrentDictionary<MemberInfo, CosmosStoredForm> _members = new();
     private readonly ConcurrentDictionary<MemberInfo, Own?> _own = new();
     private readonly ConcurrentDictionary<MemberInfo, bool> _apart = new();
+    private readonly ConcurrentDictionary<MemberInfo, string?> _nulls = new();
     private readonly ConcurrentDictionary<Type, char> _opening = new();
 
     // Each library reads its own attributes alone: which of the two a serializer is made of shows in what it writes.
@@ -62,8 +63,9 @@ internal sealed class CosmosStoredForms
     private CosmosStoredForms(CosmosSerializer serializer)
     {
         _serializer = serializer;
-        _readsNewtonsoft = new Lazy<bool>(() => Writes(new OfNewtonsoft(), nameof(DayOfWeek.Friday), unasked: true));
-        _readsSystemText = new Lazy<bool>(() => Writes(new OfSystemText(), nameof(DayOfWeek.Friday), unasked: true));
+        // Newtonsoft writes any object: a serializer that refuses ours is made of System.Text.Json, over the application's types alone.
+        _readsNewtonsoft = new Lazy<bool>(() => serializer is not CosmosEntitySerializer && Writes(new OfNewtonsoft(), nameof(DayOfWeek.Friday), unasked: false));
+        _readsSystemText = new Lazy<bool>(() => serializer is CosmosEntitySerializer || Writes(new OfSystemText(), nameof(DayOfWeek.Friday), unasked: true));
         _writesFields = new Lazy<bool>(() => Writes(new OfFields(), "\"kept\"", unasked: false));
     }
 
@@ -190,6 +192,24 @@ internal sealed class CosmosStoredForms
         OwnOf(member) is not null
         || (TypeOf(member) is var type && (type == typeof(string) || type == typeof(bool) || ValueInterpreter.IsNumber(type)) && Of(member) != CosmosStoredForm.Value);
 
+    /// <summary>Whether the SDK, which writes a value beside a member by the value's type, answers a test of the member wrongly.</summary>
+    public bool IsMistaken(MemberInfo member) =>
+        NullOf(member) is not null || (Of(member) is CosmosStoredForm.Label or CosmosStoredForm.Sortable or CosmosStoredForm.Other && IsItsOwn(member));
+
+    /// <summary>What a converter writes of a member that is null; <c>null</c> where a document holds a null as one.</summary>
+    public string? NullOf(MemberInfo member) => _nulls.GetOrAdd(member, asked =>
+    {
+        try
+        {
+            return OwnOf(asked) is not null && Json(asked, null) is var written && written != "null" ? written : null;
+        }
+        catch (Exception failure) when (IsRefusal(failure))
+        {
+            // It was not made for one, and no document holds what it does not write.
+            return null;
+        }
+    });
+
     /// <summary>The converter a member alone is given, by whichever attribute the serializer reads.</summary>
     private Own? OwnOf(MemberInfo member) => _own.GetOrAdd(member, asked =>
     {
@@ -243,6 +263,19 @@ internal sealed class CosmosStoredForms
     /// <summary>A value as a document holds it for a member, which a comparison with the member names.</summary>
     public string Json(MemberInfo member, object? value) => Stored(member, value) is { } stored ? Json(stored) : "null";
 
+    /// <summary>What a document holds for a value of a member; <c>null</c> for one the converter refuses, which no document holds.</summary>
+    public string? Holds(MemberInfo member, object value)
+    {
+        try
+        {
+            return Json(member, value);
+        }
+        catch (Exception failure) when (IsRefusal(failure))
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     ///     Every text a document may hold for a value of a member: a decimal keeps the zeros it was given, so where one is written as
     ///     a text, <c>10.5</c> is <c>"10.5"</c>, <c>"10.50"</c> and each longer one.
@@ -280,44 +313,58 @@ internal sealed class CosmosStoredForms
     /// </summary>
     public int Kept(MemberInfo member, object value)
     {
-        object? read;
         try
         {
-            if (OwnOf(member) is { } own)
-            {
-                var asked = new CosmosMemberValue(own.Converter, Declared(member), value) { Reads = true };
-                Json(asked);
-                read = asked.Read;
-            }
-            else
-            {
-                read = Held.MakeGenericMethod(value.GetType()).Invoke(this, BindingFlags.DoNotWrapExceptions, null, [Json(value)], null);
-            }
+            return value is DateTime date ? KeptDate(member, date)
+                : ReadBack(member, value) is IComparable held && held.GetType() == value.GetType() ? Math.Sign(held.CompareTo(value))
+                : 0;
         }
         catch (Exception failure) when (IsRefusal(failure))
         {
             // A converter that only writes.
             return 0;
         }
+    }
 
-        return (read, value) switch
-        {
-            (DateTime held, DateTime given) => Beside(held, given),
-            (IComparable held, _) when held.GetType() == value.GetType() => Math.Sign(held.CompareTo(value)),
-            _ => 0,
-        };
+    // The start of a year and of half a year, and the second before each: a converter that moves a date to UTC moves one of them to
+    // another month, whatever part of a date it keeps, and to another hour in summer where it does not in winter.
+    private static readonly DateTime[] Turns = [new(2001, 1, 1), new(2000, 12, 31, 23, 59, 59), new(2001, 7, 1), new(2001, 6, 30, 23, 59, 59)];
 
-        // One is read in UTC whatever the other was, and one that says no zone is read as either: the nearest is the same date.
-        static int Beside(DateTime held, DateTime given)
+    private int KeptDate(MemberInfo member, DateTime given)
+    {
+        var held = (DateTime)ReadBack(member, given)!;
+        // Whether the converter writes the clock a date shows, whatever its zone, or the moment it is.
+        if (given.Kind == DateTimeKind.Utc || Array.TrueForAll(Turns, turn => Json(member, DateTime.SpecifyKind(turn, given.Kind)) == Json(member, DateTime.SpecifyKind(turn, DateTimeKind.Utc))))
         {
-            DateTime[] same = held.Kind switch
-            {
-                DateTimeKind.Utc => [given.ToUniversalTime()],
-                DateTimeKind.Local => [given.ToLocalTime()],
-                _ => [given, given.ToUniversalTime()],
-            };
-            return held.Ticks == given.Ticks ? 0 : Math.Sign(held.Ticks - same.MinBy(date => Math.Abs(held.Ticks - date.Ticks)).Ticks);
+            given = DateTime.SpecifyKind(given, DateTimeKind.Utc);
         }
+        else if (held.Kind == DateTimeKind.Utc || Array.TrueForAll(Turns, turn => DateTime.SpecifyKind(turn, given.Kind) is var own && Json(member, own) == Json(member, own.ToUniversalTime())))
+        {
+            given = given.ToUniversalTime();
+        }
+        else
+        {
+            // It writes the zone too, and reads the date as it was.
+            return Math.Sign(held.Ticks - given.Ticks);
+        }
+
+        // One that reads a moment as a local date moves it back.
+        return Math.Sign((held.Kind == DateTimeKind.Local && Array.Exists(Turns, turn => ((DateTime)ReadBack(member, DateTime.SpecifyKind(turn, DateTimeKind.Utc))!).Ticks != turn.Ticks)
+            ? held.ToUniversalTime()
+            : held).Ticks - given.Ticks);
+    }
+
+    /// <summary>What a member reads of a value once written.</summary>
+    private object? ReadBack(MemberInfo member, object value)
+    {
+        if (OwnOf(member) is not { } own)
+        {
+            return Held.MakeGenericMethod(value.GetType()).Invoke(this, BindingFlags.DoNotWrapExceptions, null, [Json(value)], null);
+        }
+
+        var asked = new CosmosMemberValue(own.Converter, Declared(member), value) { Reads = true };
+        Json(asked);
+        return asked.Read;
     }
 
     private T Read<T>(string json) => _serializer.FromStream<T>(new MemoryStream(Encoding.UTF8.GetBytes(json)));
@@ -345,13 +392,20 @@ internal sealed class CosmosStoredForms
                 : CosmosStoredForm.Label;
         }
 
-        return type == typeof(string) ? IsWritten(" Ab 1", "\" Ab 1\"") ? CosmosStoredForm.Value : CosmosStoredForm.Other
+        // A converter may change a few values alone, and the ones it does are the least of a type: an empty text or a zero, written as a null.
+        return type == typeof(string) ? IsWritten(" Ab 1", "\" Ab 1\"") && IsKept("", "\"\"") ? CosmosStoredForm.Value : CosmosStoredForm.Other
             : type == typeof(bool) ? IsWritten(true, "true") && IsWritten(false, "false") ? CosmosStoredForm.Value : CosmosStoredForm.Other
-            : ValueInterpreter.IsNumber(type) && IsWritten(Convert.ChangeType(3, type, CultureInfo.InvariantCulture), "3") ? CosmosStoredForm.Value
-            : type == typeof(DateTime) && IsWritten(new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc).AddMilliseconds(500), "\"2001-02-03T04:05:06.5Z\"") ? CosmosStoredForm.Date
-            : type == typeof(DateTimeOffset) && IsWritten(new DateTimeOffset(2001, 2, 3, 4, 5, 6, 500, TimeSpan.Zero), "\"2001-02-03T04:05:06.5\\u002B00:00\"") ? CosmosStoredForm.Date
+            : ValueInterpreter.IsNumber(type) && IsWritten(Convert.ChangeType(3, type, CultureInfo.InvariantCulture), "3")
+                                               && CosmosSamples.Numbers(type).All(number => IsKept(number, Convert.ToString(number, CultureInfo.InvariantCulture)!)) ? CosmosStoredForm.Value
+            : type == typeof(DateTime) && IsWritten(new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc).AddMilliseconds(500), "\"2001-02-03T04:05:06.5Z\"")
+                                       && IsKept(DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc), "\"0001-01-01T00:00:00Z\"") ? CosmosStoredForm.Date
+            : type == typeof(DateTimeOffset) && IsWritten(new DateTimeOffset(2001, 2, 3, 4, 5, 6, 500, TimeSpan.Zero), "\"2001-02-03T04:05:06.5\\u002B00:00\"")
+                                             && IsKept(DateTimeOffset.MinValue, "\"0001-01-01T00:00:00\\u002B00:00\"") ? CosmosStoredForm.Date
             : Sorts(CosmosSamples.Ascending(type), json) ? CosmosStoredForm.Sortable
             : CosmosStoredForm.Other;
+
+        // One the converter refuses is in no document, and changes nothing of what the others are.
+        bool IsKept(object sample, string expected) => Asked(sample, json) is null || IsWritten(sample, expected);
 
         // Compared as the JSON they are: two serializers escape the same text differently.
         bool IsWritten(object sample, string expected)
