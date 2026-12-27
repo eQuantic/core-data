@@ -90,6 +90,27 @@ public sealed class Visit : IEntity<string>
     [JsonConverter(typeof(TenfoldConverter))]
     public short Rank { get; set; }
 
+    /// <summary>A null is written as a zero, and a zero is read as one.</summary>
+    [JsonConverter(typeof(CountConverter))]
+    public int? Count { get; set; }
+
+    [JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
+    public long Ticket { get; set; }
+
+    /// <summary>No ratio is less than any other.</summary>
+    [JsonConverter(typeof(RatioConverter))]
+    public float? Ratio { get; set; }
+
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public VisitGrade Grade { get; set; }
+
+    [JsonConverter(typeof(EndConverter))]
+    public DateTime? StartsAt { get; set; }
+
+    /// <summary>Written as <see cref="Total" /> is, with the zeros it was given.</summary>
+    [JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
+    public decimal? Deposit { get; set; }
+
     public List<VisitStop> Stops { get; set; } = [];
 
     [Unmapped, Newtonsoft.Json.JsonIgnore]
@@ -98,6 +119,30 @@ public sealed class Visit : IEntity<string>
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
+}
+
+public enum VisitGrade : byte
+{
+    Low = 1,
+    High = 100,
+}
+
+public sealed class CountConverter : JsonConverter<int?>
+{
+    public override bool HandleNull => true;
+
+    public override int? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.GetInt32();
+
+    public override void Write(Utf8JsonWriter writer, int? value, JsonSerializerOptions options) => writer.WriteNumberValue(value ?? 0);
+}
+
+public sealed class RatioConverter : JsonConverter<float?>
+{
+    public override bool HandleNull => true;
+
+    public override float? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.GetSingle() is var ratio && ratio < 0 ? null : ratio;
+
+    public override void Write(Utf8JsonWriter writer, float? value, JsonSerializerOptions options) => writer.WriteNumberValue(value ?? -1);
 }
 
 public enum VisitState
@@ -206,6 +251,14 @@ public sealed class OldVisit : IEntity<string>
 
     [DefaultValue(GadgetGrade.Premium)]
     public GadgetGrade Grade { get; set; }
+
+    /// <summary>A name.</summary>
+    [DefaultValue(nameof(DayOfWeek.Sunday)), JsonConverter(typeof(JsonStringEnumConverter))]
+    public DayOfWeek Named { get; set; }
+
+    /// <summary>What the document holds.</summary>
+    [DefaultValue("C"), JsonConverter(typeof(VisitStateConverter))]
+    public VisitState State { get; set; }
 
     public string GetKey() => Id;
 
@@ -383,6 +436,12 @@ public sealed class CosmosMemberConverterTests
             State = (VisitState)(1 + index % 3),
             Stars = (short)(index % 5),
             Rank = (short)(index % 5),
+            Count = index % 4,
+            Ticket = index,
+            Ratio = index % 4 == 0 ? null : index % 4 * 0.1f,
+            Grade = index % 2 == 0 ? VisitGrade.Low : VisitGrade.High,
+            StartsAt = index % 4 == 0 ? null : Noon.AddHours(5 - index),
+            Deposit = index % 2 == 0 ? 10.5m : 9.0m,
             Stops = [new VisitStop { Day = (DayOfWeek)(index % 3), Plain = (DayOfWeek)(index % 2) }],
         }).ToList();
         var visits = scope.Resolve<IAsyncRepository<Visit, string>>();
@@ -558,6 +617,134 @@ public sealed class CosmosMemberConverterTests
         Assert.That(await visits.GetFilteredAsync(x => x.State < VisitState.Open, new QueryOptions<Visit>().Where(x => x.Category == partition)), Is.Empty);
     }
 
+    /// <summary>What a converter writes of a null is a value where it reads it as one: C# over what was read finds the zero.</summary>
+    [Test]
+    public async Task A_null_that_is_read_as_a_value_is_that_value()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+        int?[] some = [0, 3];
+
+        await AnswersAsync(visits, partition, rows, x => x.Count < 2, x => !(x.Count < 2), x => x.Count == 0, x => (x.Count ?? 5) == 0, x => some.Contains(x.Count), x => x.Count != null && x.Fee > 10m);
+        Assert.That(await visits.GetFilteredAsync(x => x.Count == null, new QueryOptions<Visit>().Where(x => x.Category == partition)), Is.Empty);
+    }
+
+    /// <summary>A long list of floats is one of what the store rounds, which is the null's text no more than a short one's.</summary>
+    [Test]
+    public async Task A_float_is_one_of_many_beside_a_null_that_is_a_number()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+        float?[] many = [.. Enumerable.Range(0, 300).Select(index => (float?)(index * 0.1f))];
+        float?[] few = [0.1f, null];
+
+        await AnswersAsync(visits, partition, rows, x => many.Contains(x.Ratio), x => !many.Contains(x.Ratio), x => few.Contains(x.Ratio), x => !few.Contains(x.Ratio), x => x.Ratio < 0.15f, x => x.Ratio == 0.1f);
+    }
+
+    /// <summary>A number no member of an enum is, one no whole number is, and none at all have the answer C# gives, or none is given.</summary>
+    [Test]
+    public async Task A_number_past_what_the_member_can_be_is_still_on_a_side_of_it()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+        var (limit, none, large, five) = (300, double.NaN, 9007199254740992d, 5d);
+        double[] some = [1, double.NaN, 2.5, double.PositiveInfinity];
+
+        await AnswersAsync(visits, partition, rows, x => (int)x.Grade < limit && x.Fee > 10m, x => (int)x.Grade != limit && x.Fee > 10m, x => (int)x.Grade < 100, x => x.Rank != none && x.Fee > 10m, x => some.Contains(x.Rank),
+            x => x.Ticket == five, x => x.Rank < double.PositiveInfinity && x.Fee > 10m, x => x.Rank > double.NegativeInfinity && x.Fee > 10m);
+        foreach (var filter in new Expression<Func<Visit, bool>>[] { x => (int)x.Grade > limit, x => (int)x.Grade == limit, x => x.Rank == none, x => x.Rank > double.PositiveInfinity })
+        {
+            Assert.That(await visits.GetFilteredAsync(filter, new QueryOptions<Visit>().Where(x => x.Category == partition)), Is.Empty, filter.ToString());
+        }
+
+        foreach (var filter in new Expression<Func<Visit, bool>>[] { x => x.Rank > none, x => x.Ticket == large })
+        {
+            Assert.That(() => visits.GetFilteredAsync(filter, new QueryOptions<Visit>().Where(x => x.Category == partition)), Throws.TypeOf<NotSupportedException>(), filter.ToString());
+        }
+    }
+
+    [Test]
+    public async Task Two_members_whose_nulls_are_values_are_in_no_order()
+    {
+        var (visits, partition, rows, scope) = await VisitingAsync(newtonsoft: false);
+        await using var _ = scope;
+
+        await AnswersAsync(visits, partition, rows, x => x.StartsAt < x.EndsAt, x => !(x.StartsAt < x.EndsAt), x => x.Stops.Any(stop => x.StartsAt < x.EndsAt), x => x.StartsAt == x.EndsAt, x => x.StartsAt != x.EndsAt);
+    }
+
+    /// <summary>
+    ///     What a converter drops of a date, by converters that move it, that read it with no kind, and that round it, over what each is
+    ///     known to do. In Casablanca the clock was UTC's all through 2001, and is an hour off now.
+    /// </summary>
+    [Test]
+    public void What_a_converter_rounds_of_a_date_is_told_in_every_zone([Values("Asia/Singapore", "America/New_York", "Asia/Kolkata", "Africa/Casablanca", "Pacific/Auckland", "UTC")] string zone,
+        [Values] DateTimeKind kind)
+    {
+        Assume.That(!OperatingSystem.IsWindows(), "the zone of a process is a variable of its environment elsewhere alone");
+        var forms = CosmosStoredForms.Of(new CosmosEntitySerializer(CosmosEntitySerializer.BuildOptions(null)));
+        var before = Environment.GetEnvironmentVariable("TZ");
+        try
+        {
+            Environment.SetEnvironmentVariable("TZ", zone);
+            TimeZoneInfo.ClearCachedData();
+            foreach (var ticks in new[] { 0, 1, TimeSpan.TicksPerSecond / 2, TimeSpan.TicksPerSecond * 29, TimeSpan.TicksPerSecond * 31, TimeSpan.TicksPerMinute * 30, TimeSpan.TicksPerHour * 4, TimeSpan.TicksPerHour * 20 - 1 })
+            {
+                var date = new DateTime(2026, 7, 6, 0, 0, 0, kind).AddTicks(ticks);
+                var moment = date.ToUniversalTime();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Kept(nameof(Kinds.Clock), date), Is.EqualTo(date.Ticks % TimeSpan.TicksPerSecond == 0 ? 0 : -1), $"the local clock of {date:O}");
+                    Assert.That(Kept(nameof(Kinds.Day), date), Is.EqualTo(moment.TimeOfDay == TimeSpan.Zero ? 0 : -1), $"the day in UTC of {date:O}");
+                    Assert.That(Kept(nameof(Kinds.Minute), date), Is.EqualTo(Math.Sign(NearestMinuteConverter.Of(moment).Ticks - moment.Ticks)), $"the nearest minute of {date:O}");
+                    Assert.That(Kept(nameof(Kinds.Hour), date), Is.EqualTo(moment.Ticks % TimeSpan.TicksPerHour == 0 ? 0 : 1), $"the hour that ends after {date:O}");
+                });
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TZ", before);
+            TimeZoneInfo.ClearCachedData();
+        }
+
+        int Kept(string member, DateTime date) => forms.Kept(typeof(Kinds).GetProperty(member)!, date);
+    }
+
+    private sealed class Kinds
+    {
+        [JsonConverter(typeof(LocalClockConverter))]
+        public DateTime Clock { get; set; }
+
+        [JsonConverter(typeof(MomentDayConverter))]
+        public DateTime Day { get; set; }
+
+        [JsonConverter(typeof(NearestMinuteConverter))]
+        public DateTime Minute { get; set; }
+
+        [JsonConverter(typeof(NextHourConverter))]
+        public DateTime Hour { get; set; }
+    }
+
+    private abstract class TextOfDateConverter(string format, Func<DateTime, DateTime> kept) : JsonConverter<DateTime>
+    {
+        // Read as it is written, with no kind.
+        public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            DateTime.ParseExact(reader.GetString()!, format, System.Globalization.CultureInfo.InvariantCulture);
+
+        public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(kept(value).ToString(format, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    private sealed class LocalClockConverter() : TextOfDateConverter("yyyy-MM-dd HH:mm:ss", date => date.ToLocalTime());
+
+    private sealed class MomentDayConverter() : TextOfDateConverter("yyyy-MM-dd", date => date.ToUniversalTime());
+
+    private sealed class NearestMinuteConverter() : TextOfDateConverter("yyyy-MM-dd HH:mm", date => Of(date.ToUniversalTime()))
+    {
+        public static DateTime Of(DateTime date) => new((date.Ticks + TimeSpan.TicksPerMinute / 2) / TimeSpan.TicksPerMinute * TimeSpan.TicksPerMinute, date.Kind);
+    }
+
+    private sealed class NextHourConverter() : TextOfDateConverter("yyyy-MM-dd HH", date => new DateTime((date.ToUniversalTime().Ticks + TimeSpan.TicksPerHour - 1) / TimeSpan.TicksPerHour * TimeSpan.TicksPerHour));
+
     /// <summary>
     ///     Which side of a date the converter leaves it on is told by the clock where it writes the clock, and by the moment where it
     ///     writes that, wherever the machine is: a guess is wrong for a part of the day, east of UTC or west.
@@ -680,6 +867,12 @@ public sealed class CosmosMemberConverterTests
         document = await scope.DocumentAsync(row.Id, partition);
         Assert.That((document["day"]!.GetValue<string>(), document["price"]!.GetValue<long>(), document["rank"]!.GetValue<int>(), document["keptAt"]!.GetValue<string>()),
             Is.EqualTo(("Tuesday", 150L, 40, "2026-07-06T12:00:00Z")));
+
+        // A half that is written to a whole number would be another number, and no one would know.
+        var halved = new MigrationBuilder();
+        halved.For<Visit>(visit => visit.Update(x => x.Category == partition, sets => sets.Set(x => x.Stars, 2.5)));
+        Assert.That(() => new CosmosMigrationExecutor(scope.Resolve<Database>(), scope.Resolve<CosmosModel>()).ApplyAsync(halved.Operations),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contains("gives 'Stars' 2.5"));
     }
 
     /// <summary>A default an attribute declares reaches the documents that predate its member in the form the member reads.</summary>
@@ -699,13 +892,13 @@ public sealed class CosmosMemberConverterTests
         await container.CreateItemAsync(new JsonObject { ["id"] = "a", ["category"] = "old" }, new PartitionKey("old"));
 
         var builder = new MigrationBuilder();
-        builder.For<OldVisit>(visit => visit.AddField(x => x.Day).AddField(x => x.Price).AddField(x => x.Grade));
+        builder.For<OldVisit>(visit => visit.AddField(x => x.Day).AddField(x => x.Price).AddField(x => x.Grade).AddField(x => x.Named).AddField(x => x.State));
         await new CosmosMigrationExecutor(database, model).ApplyAsync(builder.Operations);
 
         var read = (await container.ReadItemAsync<OldVisit>("a", new PartitionKey("old"))).Resource;
         var document = (await container.ReadItemAsync<JsonObject>("a", new PartitionKey("old"))).Resource;
         await container.DeleteContainerAsync();
-        Assert.That((read.Day, read.Price, read.Grade), Is.EqualTo((DayOfWeek.Friday, 3m, GadgetGrade.Premium)));
+        Assert.That((read.Day, read.Price, read.Grade, read.Named, read.State), Is.EqualTo((DayOfWeek.Friday, 3m, GadgetGrade.Premium, DayOfWeek.Sunday, VisitState.Closed)));
         Assert.That((document["day"]!.GetValue<string>(), document["price"]!.GetValue<long>(), document["grade"]!.GetValue<string>()), Is.EqualTo(("Friday", 300L, "Premium")));
     }
 
@@ -734,17 +927,21 @@ public sealed class CosmosMemberConverterTests
         var (_, _, _, scope) = await VisitingAsync(newtonsoft: false);
         await using var _ = scope;
         var own = scope.Container.GetItemLinqQueryable<Visit>();
+        var local = Noon.ToLocalTime();
+        DateTime[] some = [Noon, DateTime.SpecifyKind(Noon, DateTimeKind.Unspecified)];
 
         foreach (var filter in new Expression<Func<Visit, bool>>[]
                  {
                      x => x.Day == DayOfWeek.Monday, x => x.Fee > 1m && x.Paid, x => x.Price == 1m, x => x.Price * 2 > 20m, x => x.Fee == x.Price, x => !(x.Fee > x.Price),
                      x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday, x => x.Day > x.Until, x => x.Note == null, x => x.Nickname.Trim() == "a", x => x.Stops.Any(stop => stop.Day == DayOfWeek.Monday),
+                     // The SDK gives a local date its offset, and knows no null among the zeros nor a text among the numbers.
+                     x => x.KeptAt >= local, x => some.Contains(x.KeptAt), x => x.StartsAt < x.EndsAt, x => x.Stops.Any(stop => x.StartsAt < x.EndsAt), x => x.Total == x.Deposit,
                  })
         {
             Assert.That(() => own.ApplyQueryOptions(new QueryOptions<Visit>().Where(filter)), Throws.TypeOf<NotSupportedException>().With.Message.Contains("Read through the repository"), filter.ToString());
         }
 
-        foreach (var filter in new Expression<Func<Visit, bool>>[] { x => x.Fee > 1m && x.Until == null, x => x.KeptAt >= Noon, x => x.Day == x.Until, x => x.Seats == x.Seats })
+        foreach (var filter in new Expression<Func<Visit, bool>>[] { x => x.Fee > 1m && x.Until == null, x => x.KeptAt >= Noon, x => x.KeptAt >= Noon.AddMilliseconds(500), x => x.Day == x.Until, x => x.Seats == x.Seats, x => x.StartsAt == x.EndsAt })
         {
             Assert.That(() => own.ApplyQueryOptions(new QueryOptions<Visit>().Where(filter)), Throws.Nothing, filter.ToString());
         }

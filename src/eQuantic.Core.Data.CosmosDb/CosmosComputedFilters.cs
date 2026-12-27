@@ -151,38 +151,46 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
                 NegatedOrderFilter negated => HasItsOwn(negated.Reversed),
                 ComparisonFilter { Value: null } nothing => Read(row, nothing.Member) is { } member && _forms.NullOf(member) is not null,
                 ComparisonFilter { Value: ParameterMember outer } comparison => AreApart(Read(row, comparison.Member), comparison.Operator, Read(_enclosing[outer.Parameter], outer.Path)),
-                ComparisonFilter comparison => IsMistaken(Read(row, comparison.Member)),
-                InFilter among => IsMistaken(Read(row, among.Member)),
-                StringFilter text => IsMistaken(Read(row, text.Member)),
-                TextFilter text => IsMistaken(Read(row, text.Member)),
+                ComparisonFilter comparison => IsMistaken([Read(row, comparison.Member)], [comparison.Value]),
+                InFilter among => IsMistaken([Read(row, among.Member)], among.Values),
+                StringFilter text => IsMistaken([Read(row, text.Member)], []),
+                TextFilter text => IsMistaken([Read(row, text.Member)], []),
                 ValueFilter { Left: ColumnValue one, Right: ColumnValue other } both => AreApart(Read(row, one.Path), both.Operator, Read(row, other.Path)),
-                ValueFilter values => Holds(values.Left) || Holds(values.Right),
-                ValueInFilter among => Holds(among.Value),
-                ValueTextFilter text => Holds(text.Text) || Holds(text.Part),
-                EmptyTextFilter empty => Holds(empty.Text),
+                ValueFilter values => Holds([values.Left, values.Right], []),
+                ValueInFilter among => Holds([among.Value], among.Values),
+                ValueTextFilter text => Holds([text.Text, text.Part], []),
+                EmptyTextFilter empty => Holds([empty.Text], []),
                 _ => false,
             };
 
-            bool Holds(QueryValue value) => value switch
+            bool Holds(IEnumerable<QueryValue> values, IEnumerable<object?> beside)
             {
-                ColumnValue column => IsMistaken(Read(row, column.Path)),
-                EnclosingValue outer => IsMistaken(Read(_enclosing[outer.Member.Parameter], outer.Member.Path)),
-                FunctionValue function => function.Arguments.Any(Holds),
-                ArithmeticValue arithmetic => Holds(arithmetic.Left) || Holds(arithmetic.Right),
-                NegatedValue negated => Holds(negated.Operand),
-                WidenedValue widened => Holds(widened.Operand),
-                TruncatedValue truncated => Holds(truncated.Operand),
-                DefaultedValue defaulted => Holds(defaulted.Value) || Holds(defaulted.Other),
-                ConditionalValue conditional => HasItsOwn(conditional.Test) || Holds(conditional.WhenTrue) || Holds(conditional.Otherwise),
-                _ => false,
+                var parts = values.SelectMany(Parts).ToList();
+                return parts.OfType<ConditionalValue>().Any(conditional => HasItsOwn(conditional.Test))
+                       || IsMistaken([.. parts.Select(part => part is ColumnValue column ? Read(row, column.Path) : part is EnclosingValue outer ? Read(_enclosing[outer.Member.Parameter], outer.Member.Path) : null)],
+                           [.. beside, .. parts.OfType<ConstantValue>().Select(constant => constant.Value)]);
+            }
+
+            static IEnumerable<QueryValue> Parts(QueryValue value) => value switch
+            {
+                FunctionValue function => function.Arguments.SelectMany(Parts),
+                ArithmeticValue arithmetic => [.. Parts(arithmetic.Left), .. Parts(arithmetic.Right)],
+                NegatedValue negated => Parts(negated.Operand),
+                WidenedValue widened => Parts(widened.Operand),
+                TruncatedValue truncated => Parts(truncated.Operand),
+                DefaultedValue defaulted => [.. Parts(defaulted.Value), .. Parts(defaulted.Other)],
+                ConditionalValue conditional => [conditional, .. Parts(conditional.WhenTrue), .. Parts(conditional.Otherwise)],
+                _ => [value],
             };
 
-            // Two that one converter writes are compared by what it writes, which tells whether they are equal, and their order where it sorts.
-            bool AreApart(MemberInfo? one, ComparisonOperator op, MemberInfo? other) => (IsMistaken(one) || IsMistaken(other))
-                && !(one is not null && other is not null && _forms.NullOf(one) == _forms.NullOf(other) && _forms.Of(one) == _forms.Of(other) && _forms.ConverterOf(one) == _forms.ConverterOf(other)
-                     && (!EnumOrder.IsOrdered(op) || _forms.Of(one) == CosmosStoredForm.Sortable));
+            bool IsMistaken(IReadOnlyCollection<MemberInfo?> members, IReadOnlyCollection<object?> beside) =>
+                members.OfType<MemberInfo>().Any(member => _forms.IsMistaken(member) || beside.Any(value => _forms.IsMoved(member, value)));
 
-            bool IsMistaken(MemberInfo? member) => member is not null && _forms.IsMistaken(member);
+            // Two that one converter writes are compared by what it writes, which tells whether they are equal unless it writes equal values
+            // apart, and their order where it sorts, unless a null has a place in it.
+            bool AreApart(MemberInfo? one, ComparisonOperator op, MemberInfo? other) => IsMistaken([one, other], [])
+                && !(one is not null && other is not null && _forms.NullOf(one) == _forms.NullOf(other) && _forms.Of(one) == _forms.Of(other) && _forms.ConverterOf(one) == _forms.ConverterOf(other)
+                     && !_forms.WritesEqualApart(one) && (!EnumOrder.IsOrdered(op) || (_forms.Of(one) == CosmosStoredForm.Sortable && _forms.NullOf(one) is null)));
 
             MemberInfo? Read(ParameterExpression owner, string path) => CosmosValueRenderer.Member(owner, path, taken)?.Member;
         }

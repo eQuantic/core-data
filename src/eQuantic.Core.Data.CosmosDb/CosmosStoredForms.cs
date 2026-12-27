@@ -196,17 +196,54 @@ internal sealed class CosmosStoredForms
     public bool IsMistaken(MemberInfo member) =>
         NullOf(member) is not null || (Of(member) is CosmosStoredForm.Label or CosmosStoredForm.Sortable or CosmosStoredForm.Other && IsItsOwn(member));
 
-    /// <summary>What a converter writes of a member that is null; <c>null</c> where a document holds a null as one.</summary>
+    /// <summary>
+    ///     Whether the SDK writes a date beside a member otherwise than a document holds it: it gives a local one its offset, and one
+    ///     of no kind none, where a member kept in UTC has both in UTC.
+    /// </summary>
+    public bool IsMoved(MemberInfo member, object? value)
+    {
+        if (value is not (DateTime or DateTimeOffset) || Of(member) is not (CosmosStoredForm.Date or CosmosStoredForm.UtcDate) || !IsItsOwn(member))
+        {
+            return false;
+        }
+
+        // A fraction may be cut, and sorts as it did.
+        object whole = value switch
+        {
+            DateTime date => date.AddTicks(-(date.Ticks % TimeSpan.TicksPerSecond)),
+            DateTimeOffset moment => moment.AddTicks(-(moment.Ticks % TimeSpan.TicksPerSecond)),
+            _ => value,
+        };
+        return TypeOf(member) != whole.GetType() || Holds(member, whole) is not { } held || JsonSerializer.Deserialize<string>(held) != Newtonsoft.Json.JsonConvert.SerializeObject(whole).Trim('"');
+    }
+
+    /// <summary>
+    ///     What a converter writes of a member that is null; <c>null</c> where a document holds a null as one, and where the converter
+    ///     reads what it writes of it as a value (<c>0</c>), which the member then has.
+    /// </summary>
     public string? NullOf(MemberInfo member) => _nulls.GetOrAdd(member, asked =>
     {
         try
         {
-            return OwnOf(asked) is not null && Json(asked, null) is var written && written != "null" ? written : null;
+            return OwnOf(asked) is not null && Json(asked, null) is var written && written != "null" && ReadsNull(asked) ? written : null;
         }
         catch (Exception failure) when (IsRefusal(failure))
         {
             // It was not made for one, and no document holds what it does not write.
             return null;
+        }
+
+        bool ReadsNull(MemberInfo written)
+        {
+            try
+            {
+                return ReadBack(written, null) is null;
+            }
+            catch (Exception failure) when (IsRefusal(failure))
+            {
+                // A converter that only writes.
+                return true;
+            }
         }
     });
 
@@ -326,40 +363,55 @@ internal sealed class CosmosStoredForms
         }
     }
 
-    // The start of a year and of half a year, and the second before each: a converter that moves a date to UTC moves one of them to
-    // another month, whatever part of a date it keeps, and to another hour in summer where it does not in winter.
-    private static readonly DateTime[] Turns = [new(2001, 1, 1), new(2000, 12, 31, 23, 59, 59), new(2001, 7, 1), new(2001, 6, 30, 23, 59, 59)];
-
+    /// <summary>
+    ///     Told by what the converter writes of the dates beside it, and not by comparing the two: the one that is read may have
+    ///     another kind, or none, and what a clock is beside another depends on the zone and on the day.
+    /// </summary>
     private int KeptDate(MemberInfo member, DateTime given)
     {
-        var held = (DateTime)ReadBack(member, given)!;
-        // Whether the converter writes the clock a date shows, whatever its zone, or the moment it is.
-        if (given.Kind == DateTimeKind.Utc || Array.TrueForAll(Turns, turn => Json(member, DateTime.SpecifyKind(turn, given.Kind)) == Json(member, DateTime.SpecifyKind(turn, DateTimeKind.Utc))))
+        var text = Json(member, given);
+        var (first, last) = (!IsAlike(given, -1), !IsAlike(given, 1));
+        if ((first && last) || ReadBack(member, given) is not DateTime read)
         {
-            given = DateTime.SpecifyKind(given, DateTimeKind.Utc);
-        }
-        else if (held.Kind == DateTimeKind.Utc || Array.TrueForAll(Turns, turn => DateTime.SpecifyKind(turn, given.Kind) is var own && Json(member, own) == Json(member, own.ToUniversalTime())))
-        {
-            given = given.ToUniversalTime();
-        }
-        else
-        {
-            // It writes the zone too, and reads the date as it was.
-            return Math.Sign(held.Ticks - given.Ticks);
+            // Every date is written apart.
+            return 0;
         }
 
-        // One that reads a moment as a local date moves it back.
-        return Math.Sign((held.Kind == DateTimeKind.Local && Array.Exists(Turns, turn => ((DateTime)ReadBack(member, DateTime.SpecifyKind(turn, DateTimeKind.Utc))!).Ticks != turn.Ticks)
-            ? held.ToUniversalTime()
-            : held).Ticks - given.Ticks);
+        // The date the text stands for, of the kind that is written as the text again: a converter may write a date in UTC and read it as one of no kind.
+        DateTime[] held = [.. new[] { read.Kind, DateTimeKind.Utc, DateTimeKind.Local, DateTimeKind.Unspecified }.Distinct().Select(kind => DateTime.SpecifyKind(read, kind)).Where(date => IsAlike(date))];
+        return held.Length == 0 ? 0
+            : Array.Exists(held, date => !IsAlike(date, -1)) ? first ? 0 : -1
+            : Array.Exists(held, date => !IsAlike(date, 1)) ? last ? 0 : 1
+            : Math.Sign(Before(held[0]) - Before(given));
+
+        bool IsAlike(DateTime date, long ticks = 0) =>
+            (ticks >= 0 ? date.Ticks <= DateTime.MaxValue.Ticks - ticks : date.Ticks >= -ticks) && Holds(member, date.AddTicks(ticks)) == text;
+
+        // How many ticks before a date are written as it is.
+        long Before(DateTime date)
+        {
+            var (inside, outside) = (0L, 1L);
+            while (IsAlike(date, -outside))
+            {
+                (inside, outside) = (outside, outside * 2);
+            }
+
+            while (outside - inside > 1)
+            {
+                var middle = inside + (outside - inside) / 2;
+                (inside, outside) = IsAlike(date, -middle) ? (middle, outside) : (inside, middle);
+            }
+
+            return inside;
+        }
     }
 
     /// <summary>What a member reads of a value once written.</summary>
-    private object? ReadBack(MemberInfo member, object value)
+    private object? ReadBack(MemberInfo member, object? value)
     {
         if (OwnOf(member) is not { } own)
         {
-            return Held.MakeGenericMethod(value.GetType()).Invoke(this, BindingFlags.DoNotWrapExceptions, null, [Json(value)], null);
+            return value is null ? null : Held.MakeGenericMethod(value.GetType()).Invoke(this, BindingFlags.DoNotWrapExceptions, null, [Json(value)], null);
         }
 
         var asked = new CosmosMemberValue(own.Converter, Declared(member), value) { Reads = true };

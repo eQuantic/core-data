@@ -227,8 +227,8 @@ and migrations. It asks the client's own serializer, so a client made with Newto
   as text orders by its members' values. Any other form, such as a number as text (`"9"` is after `"10"`), is refused.
 - **A value the converter shortens** is compared with what the document holds. Where a date is kept in whole seconds,
   `x.At >= since` with half a second in `since` leaves out the document of that second, as it does in C# over what was read.
-- **A null the converter writes as a value**, such as `0` for no date, is still a null: `x.EndsAt < now` leaves it out, `??`
-  replaces it, and `x.EndsAt == null` finds it.
+- **A null the converter writes as a value**, such as `0` for no date, is still a null if the converter reads it back as one:
+  `x.EndsAt < now` leaves it out, `??` replaces it, and `x.EndsAt == null` finds it.
 - **Members compared with each other** have to be written alike. `x.Fee == x.Price` is refused when only one is in cents.
 - **Refused, with the reason**: computing with such a member (`x.Price * 2`), incrementing it or appending to it in a set-based
   update, and comparing a `DateTimeOffset` whose converter writes its offset, since one moment then has several texts.

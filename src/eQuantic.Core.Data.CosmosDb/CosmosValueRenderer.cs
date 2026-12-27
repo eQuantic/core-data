@@ -191,22 +191,25 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             return "false";
         }
 
-        if (among.Value is ColumnValue written && Of(written) is var kept)
+        if (among.Value is ColumnValue written)
         {
             // A converter may write a null too, which is then the text it writes.
-            if (kept.Null is not null && among.Values.Contains(null))
+            if (Of(written).Null is not null && among.Values.Contains(null))
             {
                 return Test(new LogicalFilter(LogicalOperator.Or,
                     [new ComparisonFilter(written.Path, ComparisonOperator.Equal, null), new InFilter(written.Path, among.Values.Where(each => each is not null).ToList())]), definite);
             }
 
-            if (!kept.Term.Computes)
+        }
+
+        if (Kept(among.Value) is { Term.Computes: false } kept)
+        {
+            // A number that is no value of the member's type is equal to none.
+            among = new ValueInFilter(among.Value, among.Values.Where(each => !CosmosNumber.IsNaN(each) || kept.Type.IsInstanceOfType(each))
+                .Select(each => each is null ? (null, 0) : Fitted(each, kept)).Where(each => each.Beside == 0).Select(each => each.Value).ToList());
+            if (among.Values.Count == 0)
             {
-                among = new ValueInFilter(written, among.Values.Select(each => each is null ? (null, 0) : Fitted(each, kept)).Where(each => each.Beside == 0).Select(each => each.Value).ToList());
-                if (among.Values.Count == 0)
-                {
-                    return "false";
-                }
+                return "false";
             }
         }
 
@@ -244,7 +247,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             WrittenAlike(stored);
         }
 
-        var value = among.Value is ColumnValue property && Of(property) is { Null: not null, Term.Form: not (CosmosStoredForm.Date or CosmosStoredForm.UtcDate) } own
+        var value = !_singles && among.Value is ColumnValue property && Of(property) is { Null: not null, Term.Form: not (CosmosStoredForm.Date or CosmosStoredForm.UtcDate) } own
             ? own.Property
             : Comparable(among.Value, stored, IsMoment(among.Value.Type));
         var values = string.Join(", ", among.Values
@@ -263,10 +266,16 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             return $"(({stored.Sql} ?? null) {(comparison.Operator == ComparisonOperator.Equal ? "IN" : "NOT IN")} (null, {none}))";
         }
 
-        var beside = 0;
-        if (comparison.Value is not null && !stored.Term.Computes)
+        var (given, beside) = (comparison.Value, 0);
+        if (given is not null && !stored.Term.Computes)
         {
-            (var fitted, beside) = Fitted(comparison.Value, stored);
+            if (CosmosNumber.IsNaN(given))
+            {
+                return !EnumOrder.IsOrdered(comparison.Operator) ? comparison.Operator == ComparisonOperator.Equal ? "false" : "true"
+                    : throw Unsupported($"'{stored.Member.Name}' beside NaN, which nothing is before or after");
+            }
+
+            (var fitted, beside) = Fitted(given, stored);
             if (beside != 0 && !EnumOrder.IsOrdered(comparison.Operator))
             {
                 // No value of the member's type is equal to it.
@@ -280,7 +289,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         {
             case CosmosStoredForm.Label when comparison.Value is not null && EnumOrder.IsOrdered(comparison.Operator):
                 // An enum kept as its labels orders by its members' values: the labels whose member satisfies the comparison.
-                var labels = EnumOrder.Satisfying(stored.Type, comparison.Operator, comparison.Value);
+                var labels = EnumOrder.Satisfying(stored.Type, comparison.Operator, given!);
                 var held = labels.Select(label => forms.Holds(stored.Member, label)).OfType<string>().ToList();
                 var satisfies = held.Count == 0 ? "false" : $"({stored.Sql} IN ({string.Join(", ", held)}))";
                 return !stored.Term.Nullable ? satisfies
@@ -1157,39 +1166,25 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     /// <summary>A value as one of the member's own type, which alone its converter writes: C# compares an enum as its number.</summary>
     private static object Typed(object value, Stored member) => Fitted(value, member) is (var typed, 0) ? typed
-        : throw Unsupported($"'{member.Member.Name}' beside {value}, which a '{member.Type.Name}' cannot be");
+        : throw Unsupported(string.Create(CultureInfo.InvariantCulture, $"'{member.Member.Name}' beside {value}, which a '{member.Type.Name}' cannot be"));
 
-    /// <summary>
-    ///     The value of a member's type nearest to a number C# compares it with, widened (<c>x.Stars == 5</c>, of a short), and on
-    ///     which side of the number it is: a whole number beside 2.5 is compared as 2, which is before it.
-    /// </summary>
+    /// <summary>A value as one of the member's own type, or the nearest one and on which side of the value it is (<see cref="CosmosNumber.As" />).</summary>
     private static (object Value, int Beside) Fitted(object value, Stored member)
     {
         var type = member.Type;
-        if (type.IsInstanceOfType(value) || type.IsEnum)
+        if (type.IsInstanceOfType(value) && value is not (double.PositiveInfinity or double.NegativeInfinity or float.PositiveInfinity or float.NegativeInfinity))
         {
-            return (type.IsEnum && value.GetType() != type ? Enum.ToObject(type, value) : value, 0);
+            return (value, 0);
         }
 
-        if (!ValueInterpreter.IsNumber(type) || !ValueInterpreter.IsNumber(value.GetType()))
+        if (!(type.IsEnum || ValueInterpreter.IsNumber(type)) || !(value is Enum || ValueInterpreter.IsNumber(value.GetType())))
         {
             throw Unsupported($"'{member.Member.Name}' beside a value of the type '{value.GetType().Name}'");
         }
 
-        if (!ValueInterpreter.Integral(type) || value is double.NaN or float.NaN)
-        {
-            var near = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
-            return (near, type == typeof(decimal) ? 0 : Convert.ToDouble(near, CultureInfo.InvariantCulture).CompareTo(Convert.ToDouble(value, CultureInfo.InvariantCulture)));
-        }
-
-        var (least, most) = (Limit(nameof(int.MinValue)), Limit(nameof(int.MaxValue)));
-        var number = value is double or float
-            ? Convert.ToDouble(value, CultureInfo.InvariantCulture) is var real && real < (double)least ? least - 1 : real > (double)most ? most + 1 : (decimal)real
-            : Convert.ToDecimal(value, CultureInfo.InvariantCulture);
-        var whole = Math.Clamp(decimal.Floor(number), least, most);
-        return (Convert.ChangeType(whole, type, CultureInfo.InvariantCulture), whole.CompareTo(number));
-
-        decimal Limit(string name) => Convert.ToDecimal(type.GetField(name)!.GetValue(null), CultureInfo.InvariantCulture);
+        return CosmosNumber.IsSeveral(type, value)
+            ? throw Unsupported(string.Create(CultureInfo.InvariantCulture, $"'{member.Member.Name}' beside {value}, to which C# finds more than one '{type.Name}' equal"))
+            : CosmosNumber.As(type, value);
     }
 
     private static string Number(object value) => value switch

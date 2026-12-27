@@ -294,22 +294,33 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
 
     /// <summary>
     ///     A value as a document holds it for the member it is given to, which may be of another type: an attribute gives a zero to a
-    ///     decimal, or its number to an enum, and C# widens the member a set names (<c>Set(x => x.Stars, 5)</c>, of a short).
+    ///     decimal, or its number or its name to an enum, and C# widens the member a set names (<c>Set(x => x.Stars, 5)</c>, of a short).
     /// </summary>
     private static object? Held(MemberInfo member, object? value, CosmosStoredForms forms)
     {
         var type = CosmosStoredForms.TypeOf(member);
-        var number = value is Enum label ? Convert.ChangeType(label, Enum.GetUnderlyingType(label.GetType()), CultureInfo.InvariantCulture) : value;
-        var typed = value is null || type.IsInstanceOfType(value) ? value
-            : value is DateTimeOffset moment && type == typeof(DateTime) ? moment.UtcDateTime
-            : value is DateTime date && type == typeof(DateTimeOffset) ? new DateTimeOffset(date)
-            : !ValueInterpreter.IsNumber(number!.GetType()) ? value
-            : type.IsEnum ? Enum.ToObject(type, number)
-            : ValueInterpreter.IsNumber(type) ? Convert.ChangeType(number, type, CultureInfo.InvariantCulture)
-            : value;
-        return typed is null || type.IsInstanceOfType(typed) ? forms.Stored(member, typed)
-            : forms.ConverterOf(member) is null ? typed
-            : throw new NotSupportedException($"'{member.Name}' is a '{type.Name}' that a converter writes, and the migration gives it a '{typed.GetType().Name}'. Give it a '{type.Name}'.");
+        if (value is null || type.IsInstanceOfType(value))
+        {
+            return forms.Stored(member, value);
+        }
+
+        switch (value)
+        {
+            case DateTimeOffset moment when type == typeof(DateTime):
+                return forms.Stored(member, moment.UtcDateTime);
+            case DateTime date when type == typeof(DateTimeOffset):
+                return forms.Stored(member, new DateTimeOffset(date));
+            case string name when type.IsEnum && Enum.GetNames(type).Contains(name):
+                return forms.Stored(member, Enum.Parse(type, name));
+            case var _ when (value is Enum || ValueInterpreter.IsNumber(value.GetType())) && (type.IsEnum || ValueInterpreter.IsNumber(type)):
+                var isWhole = type.IsEnum || ValueInterpreter.Integral(type);
+                return isWhole && (CosmosNumber.IsNaN(value) || CosmosNumber.As(type, value).Beside != 0)
+                    ? throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"The migration gives '{member.Name}' {value}, which a '{type.Name}' cannot be."))
+                    : forms.Stored(member, isWhole ? CosmosNumber.As(type, value).Value : Convert.ChangeType(value, type, CultureInfo.InvariantCulture));
+            default:
+                // A default may be declared in the form a document holds: the label of an enum, or a date's text.
+                return value;
+        }
     }
 
     private static Expression Unconverted(Expression expression) =>
