@@ -190,6 +190,9 @@ public sealed class ValueInterpreterTests
     {
         Assert.That(((ComparisonFilter)FilterInterpreter.Interpret<Line>(line => (double)line.Price > 10)).Member, Is.EqualTo("Price"));
         Assert.That(((ComparisonFilter)FilterInterpreter.Interpret<Line>(line => (long)line.Quantity > 10)).Member, Is.EqualTo("Quantity"));
+        Assert.That(((ComparisonFilter)FilterInterpreter.Interpret<Line>(line => (object)line.Quantity == null)).Member, Is.EqualTo("Quantity"));
+        Assert.That(((ComparisonFilter)FilterInterpreter.Interpret<Line>(line => line.PlacedAt >= new DateTimeOffset(2026, 7, 6, 0, 0, 0, TimeSpan.Zero))).Member, Is.EqualTo("PlacedAt"));
+        Assert.That(FilterInterpreter.Interpret<Line>(line => (float)line.Price == 0.1f), Is.TypeOf<ValueFilter>(), "more than one decimal is that float");
         Assert.That(FilterInterpreter.Interpret<Line>(line => !((double?)line.Discount > 10)), Is.TypeOf<LogicalFilter>(), "a null passes the negation");
         Assert.That(FilterInterpreter.Interpret<Line>(line => (int)line.Price == 10), Is.Not.TypeOf<ComparisonFilter>(), "10.90 passes it, and is not 10");
     }

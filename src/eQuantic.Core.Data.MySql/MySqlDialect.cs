@@ -172,8 +172,58 @@ public class MySqlDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>A cast has a name of its own for a whole number (<c>signed</c>).</remarks>
-    internal override string Widened(string value, Type from, Type to) =>
-        $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : IsFloating(to) ? "double" : "signed")})";
+    internal override string Widened(string value, Type from, Type to) => to == typeof(float) && !ValueInterpreter.Integral(from) ? InItsDigits(value, to, casts: true, alone: false)
+        : $"CAST({value} AS {(to == typeof(decimal) ? "decimal(40,20)" : to == typeof(float) ? "float" : to == typeof(double) ? "double" : "signed")})";
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     The server sends a <c>FLOAT</c> as a text of six digits, and a <c>DOUBLE</c> with all it has. By one it is a double on
+    ///     every version, where a cast to one is not taken before MySQL 8.0.17.
+    /// </remarks>
+    internal override string Selected(string sql, Type type) => IsSingle(type) ? $"({sql} * 1E0)" : sql;
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     Two floats are computed as doubles, whose digits a float has not. From halfway past the largest float C# has infinity,
+    ///     which the server has not: <see cref="Infinite" /> stands for it. That writes the number three times, so one computed of
+    ///     many is rounded by its half instead, which leaves any that is past the largest float past it still.
+    /// </remarks>
+    internal override string InItsDigits(string value, Type type, bool casts, bool alone)
+    {
+        if (!IsSingle(type))
+        {
+            return value;
+        }
+
+        // A cast past the largest float fails the statement.
+        return value.Length > LongestWrittenHere
+            ? $"({Held($"{value} * 5E-1")} * 2E0)"
+            : $"IF(ABS({value}) >= 3.4028235677973366E38, SIGN({value}) * 1E150, {Held(value)})";
+
+        static string Held(string number) => $"CAST(LEAST(GREATEST({number}, -3.4028234663852886E38), 3.4028234663852886E38) AS float)";
+    }
+
+    private const int LongestWrittenHere = 500;
+
+    /// <summary>What stands for a float's infinity: past any float, multiplied by one or divided by one, and still a double when squared.</summary>
+    private const double Infinite = 1E150;
+
+    /// <inheritdoc />
+    internal override object? Compared(object? value) =>
+        value is float number && float.IsInfinity(number) ? Math.CopySign(Infinite, number) : base.Compared(value);
+
+    /// <inheritdoc />
+    internal override object? Computed(object value) => Compared(value);
+
+    /// <inheritdoc />
+    internal override bool MayHold(object? value) => value switch
+    {
+        double number => double.IsFinite(number),
+        float number => !float.IsNaN(number),
+        _ => true,
+    };
+
+    private static bool IsSingle(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(float);
 
     /// <inheritdoc />
     /// <remarks>
@@ -326,6 +376,9 @@ public class MySqlDialect : SqlDialect
         // datetime holds no zone: a DateTimeOffset is stored as its instant in UTC, whatever offset it was written
         // with, and reads back as that instant (RelationalMaterializer).
         DateTimeOffset moment => moment.UtcDateTime,
+        // The driver writes a number into the statement as a text. A float's own is short of what a FLOAT column holds
+        // (0.1 for 0.100000001490116), and would equal nothing.
+        float number => (double)number,
         _ => base.BindValue(value),
     };
 

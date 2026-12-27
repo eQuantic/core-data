@@ -279,6 +279,7 @@ internal static class RelationalInclude
             }))
             : string.Join(", ", configuration.Keys.Select(key => dialect.Quote(key.Name) + " ASC"));
         var columns = string.Join(", ", configuration.Columns.Select(column => dialect.Quote(column.Name)));
+        var selected = dialect.Selected(configuration.Columns);
         var table = dialect.Quote(configuration.TableName);
 
         var loaded = new List<object>();
@@ -294,7 +295,7 @@ internal static class RelationalInclude
             string sql;
             if (!ranked)
             {
-                sql = $"SELECT {columns} FROM {table} WHERE {where} ORDER BY {order}";
+                sql = $"SELECT {selected} FROM {table} WHERE {where} ORDER BY {order}";
             }
             else
             {
@@ -308,7 +309,7 @@ internal static class RelationalInclude
                     bounds += $" AND {rank} <= @p{parameters.Count - 1}";
                 }
 
-                sql = $"SELECT {columns} FROM (SELECT {columns}, ROW_NUMBER() OVER (PARTITION BY {dialect.Quote(foreignKey.Name)} " +
+                sql = $"SELECT {selected} FROM (SELECT {columns}, ROW_NUMBER() OVER (PARTITION BY {dialect.Quote(foreignKey.Name)} " +
                       $"ORDER BY {order}) AS {rank} FROM {table} WHERE {where}) {dialect.Quote("eq_ranked")} " +
                       $"WHERE {bounds} ORDER BY {rank}";
             }
@@ -348,7 +349,7 @@ internal static class RelationalInclude
         VisibleRows visible, CancellationToken cancellationToken)
     {
         var dialect = unitOfWork.Dialect;
-        var select = $"SELECT {string.Join(", ", configuration.Columns.Select(column => dialect.Quote(column.Name)))}"
+        var select = $"SELECT {dialect.Selected(configuration.Columns)}"
                      + $" FROM {dialect.Quote(configuration.TableName)} WHERE {visible.Prefix}";
 
         var loaded = new List<object>();
