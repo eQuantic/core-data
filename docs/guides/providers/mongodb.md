@@ -161,8 +161,39 @@ the model or `[Entity("lines")]` names their collection. Anything else is part o
 ## Sessions and transactions
 
 `BeginTransactionAsync` opens a session (replica set required); staged writes flush inside it and
-reads through the repositories see the session's writes. Without a transaction, each `Commit` is
+reads through the repositories see the session's writes. They come from the primary, wherever the client
+[sends its other reads](#reading-from-secondaries). Without a transaction, each `Commit` is
 an ordered bulk write per collection — per-document atomicity, the store's own guarantee.
+
+## Reading from secondaries
+
+A client can send its reads to secondaries (`readPreference=secondary` in the connection string) or ask
+for another read concern (`readConcernLevel=majority`). The repositories' reads follow it. The reads that
+decide a write do not: a secondary that lags would decide it on what is no longer true. These always come
+from the primary, at read concern `local`:
+
+- the migration history, so a migration already recorded is not applied again;
+- what a set-based write reads before it writes: the related keys and ids of a
+  [filter across a relation](#filters-across-relations-in-or-lookup), and the documents `UpdateAndGetAsync`
+  updates;
+- the highest number a collection holds, where a new counter starts;
+- the unique indexes `InsertManyAsync(…, skipDuplicates: true)` looks its keys up by inside a transaction;
+- the collections and indexes the [drift check](../migrations/tooling.md) compares with the model.
+
+After a failover the new primary has every write that a majority of the replica set acknowledged. A client
+that writes with `w=1` gives that up: a failover can take back a migration's record, and the migration
+then runs again.
+
+An explicit transaction reads from the primary too, every read of it, since MongoDB takes a transaction's
+reads nowhere else. It begins at the client's read concern and commits at the client's write concern,
+except for the two read concerns MongoDB refuses in a transaction:
+
+- `available`: the transaction begins at `local`, which promises more;
+- `linearizable`: every level MongoDB takes there promises less, so its error stands.
+
+After the transaction, the same unit of work reads where the client sends it again. If the secondary does
+not have what the transaction wrote yet, the read waits until it does (at `available` it does not wait, and
+returns what the secondary has). Another unit of work's reads do not wait.
 
 ## Registration recap
 

@@ -122,7 +122,7 @@ public sealed class CassandraMigrationTimeoutTests : CassandraIntegrationTest
     public async Task A_step_waits_longer_than_the_session_waits_for_a_query(LateChange change)
     {
         using var db = await NewWaybillsAsync();
-        using var impatient = new ImpatientSession(db.Keyspace);
+        using var impatient = new ImpatientSession(db.Keyspace, Impatience);
         var executor = new CassandraMigrationExecutor(impatient.Session, db.Resolve<CassandraModel>());
 
         await using (await CassandraTestServer.StallAsync(Late))
@@ -137,7 +137,7 @@ public sealed class CassandraMigrationTimeoutTests : CassandraIntegrationTest
     public async Task A_step_waits_on_a_connection_that_is_not_in_the_keyspace_yet()
     {
         using var db = await NewWaybillsAsync();
-        using var impatient = new ImpatientSession(db.Keyspace);
+        using var impatient = new ImpatientSession(db.Keyspace, Impatience);
         var executor = new CassandraMigrationExecutor(impatient.Session, db.Resolve<CassandraModel>());
         var update = Changes.Single(change => change.Name == "Update");
 
@@ -155,7 +155,7 @@ public sealed class CassandraMigrationTimeoutTests : CassandraIntegrationTest
     public async Task A_step_whose_connection_closes_before_the_answer_is_not_sent_again()
     {
         using var db = await NewWaybillsAsync();
-        using var impatient = new ImpatientSession(db.Keyspace, heartbeat: TimeSpan.FromMilliseconds(500));
+        using var impatient = new ImpatientSession(db.Keyspace, Impatience, heartbeat: TimeSpan.FromMilliseconds(500));
         var executor = new CassandraMigrationExecutor(impatient.Session, db.Resolve<CassandraModel>());
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
             impatient.Session.ExecuteAsync(new SimpleStatement("SELECT id FROM waybills")))); // Every connection is in the keyspace.
@@ -172,7 +172,7 @@ public sealed class CassandraMigrationTimeoutTests : CassandraIntegrationTest
     public async Task The_history_waits_longer_than_the_session_waits_for_a_query()
     {
         using var db = await NewWaybillsAsync();
-        using var impatient = new ImpatientSession(db.Keyspace);
+        using var impatient = new ImpatientSession(db.Keyspace, Impatience);
         var history = new CassandraMigrationHistory(impatient.Session);
 
         await using (await CassandraTestServer.StallAsync(Late))
@@ -195,7 +195,7 @@ public sealed class CassandraMigrationTimeoutTests : CassandraIntegrationTest
     public async Task The_providers_own_tables_and_the_keyspace_wait_longer_than_the_session_waits_for_a_query()
     {
         using var db = await NewWaybillsAsync();
-        using var impatient = new ImpatientSession(db.Keyspace);
+        using var impatient = new ImpatientSession(db.Keyspace, Impatience);
         var keyspace = db.Keyspace + "_n";
 
         await using (await CassandraTestServer.StallAsync(Late))
@@ -329,20 +329,6 @@ public sealed class CassandraMigrationTimeoutTests : CassandraIntegrationTest
     {
         var evidence = change.Evidence.Contains('?') ? new SimpleStatement(change.Evidence, db.Keyspace) : new SimpleStatement(change.Evidence);
         return (await db.Session.ExecuteAsync(evidence)).Any() != change.Removes;
-    }
-
-    /// <summary>A session of its own cluster over a keyspace, which waits for an answer no longer than <see cref="Impatience" />.</summary>
-    private sealed class ImpatientSession(string keyspace, TimeSpan? heartbeat = null) : IDisposable
-    {
-        public ISession Session { get; } = Cluster.Builder()
-            .AddContactPoint(CassandraTestServer.Host).WithPort(CassandraTestServer.Port)
-            .WithSocketOptions(new SocketOptions().SetReadTimeoutMillis((int)Impatience.TotalMilliseconds))
-            .WithPoolingOptions(new PoolingOptions().SetHeartBeatInterval(
-                (int)(heartbeat?.TotalMilliseconds ?? PoolingOptions.DefaultHeartBeatInterval)))
-            .Build()
-            .Connect(keyspace);
-
-        public void Dispose() => Session.Cluster.Dispose();
     }
 }
 

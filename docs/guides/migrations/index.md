@@ -53,7 +53,8 @@ is the AOT-safe one.
 
 The runner discovers migrations in the given assemblies, orders them by timestamp, applies each
 **once** and records it in the history (a `_migrations` table/collection/container per store).
-Re-running is a no-op.
+Re-running is a no-op. On MongoDB the history is read from the primary, even when the application
+[reads from secondaries](../providers/mongodb.md#reading-from-secondaries).
 
 ### Several instances starting together
 
@@ -67,12 +68,29 @@ that dies mid-run keeps it until the lease runs out. There the lock comes from t
 needs the repositories registered (`Add…Repositories()`); without them the history write is the only
 guard.
 
+### A run that loses the lock
+
+A lease that is not renewed in time is lost, and the instance that waited for it starts its own run. It
+happens when the store answers nothing for about as long as the lease lasts (30 seconds by default). The
+run that lost it **stops**: the step under way sees its `CancellationToken` cancelled, no other step
+starts, and the migration is not recorded, even when its last step finished. `RunAsync` throws an
+`InvalidOperationException` that names the migration. Those recorded before it stay recorded.
+
+The next run applies that migration from its first step, as it does after any failure on these stores, so
+write a `Run` step so that it can run again, and pass its token on. When the store can go silent for longer than
+that during a migration, give the lease more time with
+[`NamedLockOptions.LeaseDuration`](../writing/locks.md#tuning). The relational engines hold their lock with
+the runner's session, and never report it lost.
+
 ### A migration commits as a whole
 
 PostgreSQL and SQL Server run DDL in a transaction, so there each migration runs in one: its steps
 and its record in the history commit together, and a migration that fails leaves none of its steps
 behind, to run again whole on the next start. MySQL and MariaDB commit DDL as it runs: a migration
 that fails there keeps the steps before the failure, and is not recorded.
+
+On MongoDB and Cosmos DB too, each step takes effect as it runs, and a migration that stops in between
+[runs again](#a-migration-that-was-not-recorded).
 
 A `Run` step's SQL takes part in the transaction through the context:
 
@@ -92,14 +110,68 @@ migration on these engines.
 
 ### A step that takes long
 
+The work of a migration grows with the table: an index over some millions of rows can take minutes. So on
+the relational engines a migration's commands do not take the command timeout the connection string gives
+a query, 30 seconds unless it says otherwise. Each one waits **10 minutes**, or as long as the connection
+string says when that is longer. Register the options to state another limit, which then stands whether
+it is shorter or longer:
+
+```csharp
+services.AddSingleton(new RelationalMigrationOptions { CommandTimeout = TimeSpan.FromHours(1) });   // Timeout.InfiniteTimeSpan for no limit
+```
+
+- **What it covers.** The steps, the catalogue they read, the history, each attempt at the runner's lock,
+  and the checks a PostgreSQL transaction defers to its commit. The wait for another instance to finish
+  its run has no limit, since it lasts as long as that run's migrations do.
+- **In a `Run` step**, make the command with `context.AsRelational().CreateCommand(sql)`. One made with
+  `Connection.CreateCommand()` waits only as long as the connection string says.
+- **When it runs out**, the run fails and the migration is not recorded. On PostgreSQL and SQL Server
+  nothing of it stays, and on MySQL and MariaDB [it goes on from what is there](#after-a-failure-on-mysql-and-mariadb).
+
+A step may also be slow because it waits for a table another session is using, and meanwhile every query
+that arrives after it waits behind it. To bound that wait apart from the work, make it the migration's
+first step:
+
+```csharp
+.Run(async (context, ct) =>
+{
+    // PostgreSQL. On SQL Server: SET LOCK_TIMEOUT 5000. On MySQL and MariaDB: SET SESSION lock_wait_timeout = 5
+    await using var command = context.AsRelational().CreateCommand("SET LOCAL lock_timeout = '5s'");
+    await command.ExecuteNonQueryAsync(ct);
+})
+```
+
 On Cassandra each statement of a migration waits 2 minutes for its answer, not the 12 seconds the driver
 gives a query, and `CassandraMigrationOptions.StatementTimeout` changes that. A migration that fails there
 keeps the steps before the failure, the step that timed out may still take effect, and running it again
 finds what is already done: see [Migrations on Cassandra](../providers/cassandra.md#migrations).
 
-On the relational engines a migration's commands take the command timeout of the connection string
-(`Command Timeout` on PostgreSQL and SQL Server, `Default Command Timeout` on MySQL and MariaDB), 30
-seconds unless it says otherwise.
+### After a failure on MySQL and MariaDB
+
+These two keep the steps before the failure, and the step the client gave up on may still take effect: a
+server at work does not notice that nobody waits for it. Run the migration again. Its steps find what is
+already done:
+
+- The evolution steps read the catalogue first, as [below](#steps-on-a-database-created-from-a-newer-model).
+- `Index` and `CompositeIndex` pass when the table has that very index: its name, its columns with their
+  order and directions, its uniqueness and its filter. The server refuses any other of that name, also
+  one made by hand that differs by a comment alone. Comparing them
+  [takes a privilege](../providers/mysql.md#migrations), `CREATE TEMPORARY TABLES`.
+- `EnsureCollection` creates a table and its foreign keys in one statement, so no table is left without
+  them. A migration that ends with a table it ensured referencing one that does not exist fails, naming
+  both, until something creates it.
+- `ConvertField`, `ResizeField` and `Update` say the same thing again.
+- A `Run` step runs whole again. Write it so that it can, or give it a migration of its own.
+
+Do not put in one migration a step that would act on what a later one leaves:
+
+- A `DropField` of `note` and then a `RenameField` to `note` **lose the renamed values** on a second run,
+  which drops the column the first one renamed. `DropCollection("b")` and then `RenameCollection("a", "b")`
+  lose the table the same way.
+- A migration that renames something and then gives the old name to something new cannot tell the two apart
+  when it runs again, and fails.
+
+Split into two migrations, the first step is recorded before the second runs.
 
 ## Adopting a schema that exists: baselines
 
@@ -157,22 +229,28 @@ index of their own, and [hold what one means](../providers/mysql.md#filtered-ind
 ### Steps on a database created from a newer model
 
 `EnsureCollection()` creates a table from the model as it is when the migration runs, so a database
-created today already has what later migrations add. On the relational engines each evolution step
-reads the catalogue first and skips what is already as it would leave it:
+created today already has what later migrations add, and one whose migration stopped before it was
+recorded has what that migration made. On the relational engines, MongoDB and Cosmos DB each evolution
+step passes over what is already as it would leave it:
 
-| Step | Skipped when |
-|---|---|
-| `AddField` | the column exists |
-| `DropField` | the column does not exist |
-| `RenameField` | the old name is gone and the new one exists |
-| `RenameCollection` | the old table is gone and the new one exists |
-| `DropCollection` | the table does not exist |
+| Step | Passed over on the relational engines when | On MongoDB when | On Cosmos DB when |
+|---|---|---|---|
+| `AddField` | the column exists | the document has the field | the item has the field |
+| `DropField` | the column does not exist | the document does not have the field | [refused](#store-honesty-in-migrations) |
+| `RenameField` | the old name is gone and the new one exists | the document does not have the old name | the item does not have the old name |
+| `RenameCollection` | the old table is gone and the new one exists | the old collection is gone and the new one exists | [refused](#store-honesty-in-migrations) |
+| `DropCollection` | the table does not exist | the collection does not exist | the container does not exist, and its database does |
+| `Index`, `CompositeIndex` | on MySQL and MariaDB, the table has the same index, under the same name | the collection has the same index, under the same name | the container has the same index |
 
-A step whose starting point is neither (both names exist, say) still fails. The same migrations
+On MongoDB and Cosmos DB a field's step goes document by document. One that holds both names of a
+`RenameField` keeps the old name's value, under the new name.
+
+Any other step whose starting point is neither (both names exist, say) still fails. The same migrations
 therefore take a new database and an old one to the same schema, on every engine.
 
-Cassandra holds its `AddField`, `DropField`, `RenameField` and `DropCollection` to the same table, with one
-more condition: a column `AddField` finds has to have the type the model declares, or the step fails.
+Cassandra holds its `AddField`, `DropField`, `RenameField` and `DropCollection` to what the table says of the
+relational engines, with one more condition: a column `AddField` finds has to have the type the model
+declares, or the step fails.
 
 On a relational store, `AddField` adds the column the way `EnsureCollection()` would have created it:
 the type the model declares for that member, facets included (`varchar(n)`, `numeric(p,s)`), so the
@@ -182,6 +260,21 @@ same type, its comparison included, and a required column stays `NOT NULL`.
 An `Update` binds its values the way the unit of work binds them: an enum stored as its labels goes as
 its label, and on PostgreSQL a JSON member or a string-keyed dictionary goes into its `jsonb` column as a
 document.
+
+### A migration that was not recorded
+
+On MongoDB and Cosmos DB, a migration that stopped before it was recorded (the process died, the answer
+was lost) runs again from its first step. A step whose change is already there passes: the steps of the
+table above as it says, and `EnsureCollection`, `ConvertField` and `Update` because the second time
+changes nothing. Two things are left to you:
+
+- A `Run` step runs whole again. Write it so that it can.
+- Do not put in one migration a step that would act on what a later one leaves.
+  `DropCollection("b")` and then `RenameCollection("a", "b")` lose the data on a second run, which drops
+  the collection the first one renamed. Fields are no different: a `DropField` of `note` and then a
+  `RenameField` to `note` lose the renamed values, and a `RenameField` from `a` to `b` and then one from
+  `c` to `a` leave in `b` what `c` held. An `Update` from state 2 to 3 and then one from 1 to 2 take a
+  document from 1 to 3. Split into two migrations, the first step is recorded before the second runs.
 
 ### Unique indexes and missing values
 
@@ -196,6 +289,8 @@ Operations that a store cannot express refuse with guidance rather than approxim
 
 - Cassandra cannot change a column's type → `ConvertField` points you to add-and-backfill via `Run`.
 - Cosmos has no set-based unset → `DropField` explains the per-document rewrite path.
+- A Cosmos DB container keeps the name it was created with → `RenameCollection` points you to create,
+  copy and delete.
 - Cosmos DB and Cassandra have no filtered indexes → `Filtered(...)` says so.
 - Cassandra secondary indexes are single-column → `CompositeIndex` points to the primary key or `Run`.
 

@@ -71,11 +71,14 @@ public static class MongoSequences
         }
     }
 
-    /// <summary>The highest number the collection holds in the element (0 when none): where a new counter starts.</summary>
+    /// <summary>
+    ///     The highest number the collection holds in the element (0 when none): where a new counter starts, so it is read
+    ///     from the primary (a secondary that lags would start the counter below numbers already taken).
+    /// </summary>
     private static async Task<long> HighestAsync(IMongoDatabase database, string collection, string element,
         CancellationToken cancellationToken)
     {
-        var numbers = database.GetCollection<BsonDocument>(collection);
+        var numbers = database.GetCollection<BsonDocument>(collection).OnPrimary();
         var highest = await numbers.Find(Builders<BsonDocument>.Filter.Type(element, BsonType.Int32)
                                          | Builders<BsonDocument>.Filter.Type(element, BsonType.Int64))
             .Sort(Builders<BsonDocument>.Sort.Descending(element))

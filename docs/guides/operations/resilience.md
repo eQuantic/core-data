@@ -45,7 +45,11 @@ explicit opt-in with stated preconditions, transactions refuse to pretend.
 
 Every async API takes a `CancellationToken` and flows it into the driver call. Configure
 store-level timeouts where they belong (connection strings, client options) — the engine does not
-override them silently. The one exception is a schema change on Cassandra, which waits
-`CassandraMigrationOptions.StatementTimeout` (2 minutes by default) rather than the session's read
-timeout, and is not sent to a second node when its answer is lost: see
-[Migrations on Cassandra](../providers/cassandra.md#migrations).
+override them silently. Migrations are the exception, since their work takes longer than a query's:
+
+- on the relational engines each command of a migration waits `RelationalMigrationOptions.CommandTimeout`
+  (10 minutes by default, or the connection string's command timeout when that is longer): see
+  [A step that takes long](../migrations/index.md#a-step-that-takes-long);
+- on Cassandra each schema change waits `CassandraMigrationOptions.StatementTimeout` (2 minutes by
+  default) rather than the session's read timeout, and is not sent to a second node when its answer is
+  lost: see [Migrations on Cassandra](../providers/cassandra.md#migrations).
