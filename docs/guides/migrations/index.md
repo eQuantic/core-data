@@ -242,7 +242,7 @@ step passes over what is already as it would leave it:
 | `RenameField` | the old name is gone and the new one exists | the document does not have the old name | the item does not have the old name |
 | `RenameCollection` | the old table is gone and the new one exists | the old collection is gone and the new one exists | [refused](#store-honesty-in-migrations) |
 | `DropCollection` | the table does not exist | the collection does not exist | the container does not exist, and its database does |
-| `Index`, `CompositeIndex` | on MySQL and MariaDB, the table has the same index, under the same name | the collection has the same index, under the same name | the container has the same composite index |
+| `Index`, `CompositeIndex` | on MySQL and MariaDB, the table has the same index, under the same name | the collection has the same index, under the same name | the container has the same index |
 
 On MongoDB and Cosmos DB a field's step goes document by document. One that holds both names of a
 `RenameField` keeps the old name's value, under the new name.
@@ -250,8 +250,9 @@ On MongoDB and Cosmos DB a field's step goes document by document. One that hold
 Any other step whose starting point is neither (both names exist, say) still fails. The same migrations
 therefore take a new database and an old one to the same schema, on every engine.
 
-Cassandra holds its `AddField`, `DropField`, `RenameField` and `DropCollection` to the same table, with one
-more condition: a column `AddField` finds has to have the type the model declares, or the step fails.
+Cassandra holds its `AddField`, `DropField`, `RenameField` and `DropCollection` to what the table says of the
+relational engines, with one more condition: a column `AddField` finds has to have the type the model
+declares, or the step fails.
 
 On a relational store, `AddField` adds the column the way `EnsureCollection()` would have created it:
 the type the model declares for that member, facets included (`varchar(n)`, `numeric(p,s)`), so the
@@ -265,9 +266,9 @@ document.
 ### A migration that was not recorded
 
 On MongoDB and Cosmos DB, a migration that stopped before it was recorded (the process died, the answer
-was lost) runs again from its first step. A step whose change is already there passes: the evolution
-steps as the table above says, and `EnsureCollection`, the indexes, `ConvertField` and `Update` because
-the second time changes nothing. Two things are left to you:
+was lost) runs again from its first step. A step whose change is already there passes: the steps of the
+table above as it says, and `EnsureCollection`, `ConvertField` and `Update` because the second time
+changes nothing. Two things are left to you:
 
 - A `Run` step runs whole again. Write it so that it can.
 - Do not put in one migration a step that would act on what a later one leaves.
