@@ -18,10 +18,15 @@ namespace eQuantic.Core.Data.CosmosDb;
 internal sealed class CosmosComputedFilters : ExpressionVisitor
 {
     private readonly CosmosStoredForms? _forms;
+    private readonly bool _refuses;
     private readonly List<ParameterExpression> _enclosing = [];
     private Expression? _source;
 
-    private CosmosComputedFilters(CosmosStoredForms? forms) => _forms = forms;
+    private CosmosComputedFilters(CosmosStoredForms? forms, bool refuses)
+    {
+        _forms = forms;
+        _refuses = refuses;
+    }
 
     /// <summary>Rewrites a predicate over a document, or the predicates of a query.</summary>
     /// <param name="expression">The predicate or the query, normalized, each relation in it resolved.</param>
@@ -29,7 +34,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     /// <exception cref="NotSupportedException">A test computes what Cosmos DB has no exact expression for.</exception>
     public static TExpression Rewrite<TExpression>(TExpression expression, CosmosStoredForms forms) where TExpression : Expression
     {
-        var filters = new CosmosComputedFilters(forms);
+        var filters = new CosmosComputedFilters(forms, refuses: false);
         return (TExpression)(expression is LambdaExpression { Parameters.Count: 1 } predicate && predicate.ReturnType == typeof(bool)
             ? filters.Predicate(predicate)
             : filters.Visit(expression));
@@ -41,8 +46,10 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
     /// </summary>
     /// <param name="shaped">The query.</param>
     /// <param name="source">What the application gave, which is its own.</param>
+    /// <param name="forms">What a document holds for each member; <c>null</c> where the serializer is not this provider's.</param>
     /// <exception cref="NotSupportedException">One of them computes what the SDK gets wrong without a word.</exception>
-    public static void Refuse(Expression shaped, Expression source) => new CosmosComputedFilters(null) { _source = source }.Visit(shaped);
+    public static void Refuse(Expression shaped, Expression source, CosmosStoredForms? forms) =>
+        new CosmosComputedFilters(forms, refuses: true) { _source = source }.Visit(shaped);
 
     public override Expression? Visit(Expression? node) => ReferenceEquals(node, _source) ? node : base.Visit(node);
 
@@ -105,7 +112,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
                 return not.Update(Clause(not.Operand, negated: true));
             default:
                 // A negated test goes whole, so that one a range answers is a range still.
-                return Computed(clause, negated) ?? Visit(new Mistaken(_forms).Visit(clause));
+                return Computed(clause, negated) ?? Visit(new Mistaken(_refuses ? null : _forms).Visit(clause));
         }
     }
 
@@ -132,6 +139,15 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         }
 
         var taken = Taken.In(test);
+        if (_refuses)
+        {
+            return !HasItsOwn(filter) ? null
+                : throw new NotSupportedException($"'{test}' has no exact translation to Cosmos DB in this filter: the SDK writes the value as its type is written, and a " +
+                                                  "converter writes the member otherwise. Read through the repository, which writes it out.");
+
+            bool HasItsOwn(QueryFilter part) => part is LogicalFilter { Operands: var operands } ? operands.Any(HasItsOwn) : IsItsOwn(part, row, taken);
+        }
+
         if (!Computes(filter, row, taken) || !IsKnown(filter))
         {
             return null;
@@ -156,6 +172,7 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         // x.Name.Equals(x.Alias, ignoring case): the SDK has STRINGEQUALS for it, and says what a null on either side answers.
         ValueFilter { Left: FunctionValue { Method: null, Arguments: [ColumnValue] }, Right: FunctionValue { Function: ValueFunction.Lower, Method: null, Arguments: [ColumnValue] } } => false,
         ValueFilter or ValueInFilter or ValueTextFilter or EmptyTextFilter => true,
+        _ when IsItsOwn(filter, row, taken) => true,
         // The SDK writes a float with the digits of a double (0.10000000149011612), where the serializer gave the document its own (0.1).
         ComparisonFilter { Value: float single } comparison => float.IsFinite(single) && IsNumber(comparison.Member, row, taken),
         InFilter among when among.Values.Any(value => value is float) =>
@@ -168,6 +185,25 @@ internal sealed class CosmosComputedFilters : ExpressionVisitor
         LogicalFilter logical => logical.Operands.Any(operand => Computes(operand, row, taken)),
         _ => false,
     };
+
+    /// <summary>Whether a test compares a member with a value that the SDK would not write as the member is written: it asks the value's type, and never the member's own converter.</summary>
+    private bool IsItsOwn(QueryFilter filter, ParameterExpression row, IReadOnlyDictionary<(ParameterExpression, string), MemberExpression> taken)
+    {
+        return filter switch
+        {
+            ComparisonFilter { Value: null } nothing => Read(row, nothing.Member) is { } member && _forms!.Json(member, null) != "null",
+            ComparisonFilter { Value: ParameterMember outer } comparison => Is(row, comparison.Member) || Is(_enclosing[outer.Parameter], outer.Path),
+            ComparisonFilter comparison => Is(row, comparison.Member),
+            InFilter among => Is(row, among.Member),
+            StringFilter text => Is(row, text.Member),
+            TextFilter text => Is(row, text.Member),
+            _ => false,
+        };
+
+        bool Is(ParameterExpression owner, string path) => Read(owner, path) is { } member && _forms!.IsItsOwn(member);
+
+        MemberInfo? Read(ParameterExpression owner, string path) => CosmosValueRenderer.Member(owner, path, taken)?.Member;
+    }
 
     /// <summary>
     ///     The members a test reads that the document's own type does not have, by the path each is known by: a document, or a part

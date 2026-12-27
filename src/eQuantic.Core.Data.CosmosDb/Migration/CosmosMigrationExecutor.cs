@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json.Nodes;
 using eQuantic.Core.Data.Evolution;
 using eQuantic.Core.Data.Migration;
+using eQuantic.Core.Data.Query;
 using eQuantic.Linq.Expressions;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Azure.Cosmos.Linq;
@@ -199,7 +200,7 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
         var container = _database.GetContainer(configuration.ContainerName);
         var field = FieldElement(operation.Field);
         var partitionField = FlatPartitionField(configuration);
-        var declared = JsonValue.Create(value);
+        var declared = Declared(member!, value, CosmosStoredForms.Of(_database.Client));
 
         var query = new QueryDefinition(
             $"SELECT c[\"id\"], c[\"{partitionField}\"] FROM c WHERE NOT IS_DEFINED(c[\"{field}\"])");
@@ -251,9 +252,11 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
     {
         var configuration = _model.For(typeof(TEntity));
         var container = _database.GetContainer(configuration.ContainerName);
-        var predicate = CosmosPredicates.Rendered((Expression<Func<TEntity, bool>>)operation.Predicate, _model, CosmosStoredForms.Of(_database.Client));
+        var forms = CosmosStoredForms.Of(_database.Client);
+        var predicate = CosmosPredicates.Rendered((Expression<Func<TEntity, bool>>)operation.Predicate, _model, forms);
         var patch = operation.Sets
-            .Select(assignment => PatchOperation.Set(FieldPath(assignment.Field), assignment.Value))
+            .Select(assignment => PatchOperation.Set(FieldPath(assignment.Field),
+                Unconverted(assignment.Field.Body) is MemberExpression { Member: var member } ? forms.Stored(member, assignment.Value) : assignment.Value))
             .ToList();
 
         var items = await CosmosQueries.ReadAsync(CosmosQueries.Open<TEntity>(container).Where(predicate), cancellationToken).ConfigureAwait(false);
@@ -288,6 +291,21 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
                 $"'{configuration.EntityType.Name}' declares a hierarchical partition key; this per-document migration " +
                 "cannot address items through a single field — rewrite the documents with a Run(...) step.")
             : configuration.PartitionKeyPaths[0].TrimStart('/');
+
+    /// <summary>A declared default as a document holds it for the member: an attribute may give <c>0</c> to a decimal, or its number to an enum.</summary>
+    private static object? Declared(MemberInfo member, object? value, CosmosStoredForms forms)
+    {
+        var type = CosmosStoredForms.TypeOf(member);
+        var typed = value is null || type.IsInstanceOfType(value) ? value
+            : !ValueInterpreter.IsNumber(value.GetType()) ? value
+            : type.IsEnum ? Enum.ToObject(type, value)
+            : ValueInterpreter.IsNumber(type) ? Convert.ChangeType(value, type, CultureInfo.InvariantCulture)
+            : value;
+        return typed is null || type.IsInstanceOfType(typed) ? forms.Stored(member, typed) : typed;
+    }
+
+    private static Expression Unconverted(Expression expression) =>
+        expression is UnaryExpression { NodeType: ExpressionType.Convert } conversion ? Unconverted(conversion.Operand) : expression;
 
     private static string FieldPath(LambdaExpression selector) =>
         "/" + string.Join("/", CosmosNaming.StoredPath(selector));

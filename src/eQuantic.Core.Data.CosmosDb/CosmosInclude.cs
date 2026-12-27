@@ -213,7 +213,7 @@ internal static class CosmosInclude
     private static async Task<IQueryable<TRelated>> RelatedAsync<TRelated>(CosmosUnitOfWork unitOfWork, Expression<Func<TRelated, bool>> keys,
         bool ignoreFilters, CancellationToken cancellationToken) where TRelated : class
     {
-        var query = CosmosQueries.Open<TRelated>(unitOfWork.GetContainer<TRelated>()).Where(keys);
+        var query = CosmosQueries.Open<TRelated>(unitOfWork.GetContainer<TRelated>()).Where(CosmosPredicates.Rendered(keys, unitOfWork));
         return ignoreFilters || unitOfWork.GlobalFilter<TRelated>() is not { } global
             ? query
             : query.Where(await CosmosPredicates.ReadyAsync(global, unitOfWork, cancellationToken).ConfigureAwait(false));
@@ -233,7 +233,7 @@ internal static class CosmosInclude
         }
 
         var container = unitOfWork.GetContainer<TElement>();
-        var query = CosmosQueries.Open<TElement>(container).Where(In<TElement>(foreignKey, keys));
+        var query = CosmosQueries.Open<TElement>(container).Where(CosmosPredicates.Rendered(In<TElement>(foreignKey, keys), unitOfWork));
         if (!ignoreFilters && unitOfWork.GlobalFilter<TElement>() is { } global)
         {
             // Those a read of the related documents would return.

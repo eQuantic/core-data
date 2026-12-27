@@ -55,7 +55,7 @@ renders as the list of texts whose member satisfies it. A sort follows the store
 |---|---|---|
 | Relational | `Converts(member, toStored, fromStored)` — per member | applies to DDL, binding, filters, set-based updates, materialization |
 | MongoDB | `Converts(member, toStored, fromStored)` — per member | flows into the class map; the driver serializes filter constants through it |
-| Cosmos DB | `Converts<TMember, TStored>(toStored, fromStored)` — **per type** | the SDK serializes filter constants by type; type-level keeps documents and filters converting identically |
+| Cosmos DB | `Converts<TMember, TStored>(toStored, fromStored)` — **per type** | for one member alone, `[JsonConverter]` on the property: [filters and updates follow it](../providers/cosmosdb.md#members-with-a-converter) |
 | Cassandra | not yet — map scalars directly or via `[StoredAs]`-renamed scalar members | on the roadmap |
 
 ## Rules of thumb

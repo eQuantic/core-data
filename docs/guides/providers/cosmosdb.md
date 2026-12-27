@@ -15,9 +15,9 @@ translation asks the same contract**:
   on the member translate to `display_name`. End to end, by construction.
 - `[Unmapped]` — the member never serializes, and a query touching it **throws** naming the member
   (a filter that can only match nothing is a bug, not an empty result).
-- `Converts<TMember, TStored>(…)` — declared on the model builder, **type-level by design**: the
-  SDK serializes filter constants by type, so only a type-level converter keeps
-  `x.Status == Status.Open` comparing the stored representation.
+- `Converts<TMember, TStored>(…)` — declared on the model builder, for **every member of a type**.
+- `[JsonConverter]` — on a property, for **that member alone**. The repositories compare the member with a
+  value, and write one into it, in the member's own form: see [Members with a converter](#members-with-a-converter).
 
 ## Enums as labels, JSON members, store-generated members
 
@@ -195,13 +195,44 @@ else, such as a date's year to a property no document has. `Explain` shows the q
 - **A member of a derived type** is read through its cast, `((Cruise)x).BoardsAt > date`. A document without the member meets
   neither the test nor its negation where the member can't be null, and reads as one where it is null where it can.
 - **`Length`** counts characters as Cosmos DB does: one for an emoji, where C# counts two.
-- **A value a converter writes its own way**, a `TimeSpan` or a `Guid` is compared for equality. Ordering it, or computing with it,
-  is refused, since the text the document holds does not sort as the value does. An enum kept as its labels does order, by its
-  members' values. Give a converter to the type (`Converts`, or the serializer's options): beside one that a member alone is given
-  with `[JsonConverter]`, a value has no known form, and a filter that computes with it is refused.
+- **A value a converter writes its own way**, a `TimeSpan` or a `Guid` is compared for equality. Computing with it is refused, and
+  so is ordering it where the text the document holds does not sort as the value does: see
+  [Members with a converter](#members-with-a-converter).
 
 A query you write over the container or the set yourself is the SDK's to translate. A filter put on one with `ApplyQueryOptions` is
-refused where the SDK would answer it wrongly.
+refused where the SDK would answer it wrongly, a test of [a member with a converter](#members-with-a-converter) included.
+
+## Members with a converter
+
+A property may have a converter of its own, which the other members of its type don't:
+
+```csharp
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public DayOfWeek Day { get; set; }          // "Monday"
+
+[JsonConverter(typeof(CentsConverter))]
+public decimal Price { get; set; }          // 1050 for 10.50
+
+[JsonNumberHandling(JsonNumberHandling.WriteAsString)]
+public decimal? Total { get; set; }         // "10.50"
+```
+
+The SDK writes a value by its type alone, so `x.Day == DayOfWeek.Monday` would look for `1` in documents that hold `"Monday"`.
+The provider writes these tests itself, with the member's converter: in filters, set-based and partial updates, upserts, includes
+and migrations. It asks the client's own serializer, so a client made with Newtonsoft follows Newtonsoft's `[JsonConverter]`.
+
+- **Equality, `Contains` and null tests** compare with what the converter writes. A decimal written as a text is found with any
+  number of zeros at its end.
+- **Order** is the values' own where the converter's form sorts as they do: a number, a date from the year down. An enum written
+  as text orders by its members' values. Any other form, such as a number as text (`"9"` is after `"10"`), is refused.
+- **A value the converter shortens** is compared with what the document holds. Where a date is kept in whole seconds,
+  `x.At >= since` with half a second in `since` leaves out the document of that second, as it does in C# over what was read.
+- **Members compared with each other** have to be written alike. `x.Fee == x.Price` is refused when only one is in cents.
+- **Refused, with the reason**: computing with such a member (`x.Price * 2`), incrementing it or appending to it in a set-based
+  update, and comparing a `DateTimeOffset` whose converter writes its offset, since one moment then has several texts.
+
+**A sort, a projection and an aggregate take what the document holds**: `"Friday"` sorts before `"Monday"`, and a price kept in
+cents is projected and summed in cents. An entity that is read whole has each member as its converter reads it.
 
 ## What is honestly rejected
 

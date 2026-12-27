@@ -173,7 +173,7 @@ public abstract partial class CosmosUnitOfWork : IQueryableUnitOfWork
             .Select(stamp => stamp.Member)
             .OfType<System.Reflection.PropertyInfo>();
         var operations = properties.Concat(stamps).DistinctBy(property => property.Name)
-            .Select(property => PatchOperation.Set("/" + CosmosNaming.StoredName(property), property.GetValue(item)))
+            .Select(property => CosmosPatch.Set(property, property.GetValue(item), StoredForms))
             .ToList();
 
         var id = configuration.GetId(item);

@@ -185,7 +185,7 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
     private async Task<IReadOnlyList<TEntity>> PatchMatchingAsync(Expression<Func<TEntity, bool>> filter,
         Expression<Func<TEntity, TEntity>> updateExpression, CancellationToken cancellationToken)
     {
-        var patch = WithUpdateStamps(CosmosPatch.Build(updateExpression), updateExpression);
+        var patch = WithUpdateStamps(CosmosPatch.Build(updateExpression, _unitOfWork.StoredForms), updateExpression);
         var scoped = await Ready(filter, cancellationToken).ConfigureAwait(false);
 
         // A text test that ignores case is never a patch's condition: the store's condition evaluator answers it with 412
@@ -292,7 +292,7 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
         {
             if (!assigned.Contains(stamp.Name))
             {
-                operations.Add(PatchOperation.Set("/" + CosmosNaming.StoredName(stamp.Member), stamp.Value));
+                operations.Add(CosmosPatch.Set(stamp.Member, stamp.Value, _unitOfWork.StoredForms));
             }
         }
 
@@ -320,7 +320,7 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
         EntityLifecycle.StampForInsert(entity, _unitOfWork.Conventions, _unitOfWork.Services);
         var partitionKey = _configuration.GetPartitionKey(entity);
         var targetQuery = on is null ? null : TargetQuery(entity, on, conflictFilter, partitionKey);
-        var patch = updateExpression is null ? null : WithUpdateStamps(CosmosPatch.Build(updateExpression), updateExpression);
+        var patch = updateExpression is null ? null : WithUpdateStamps(CosmosPatch.Build(updateExpression, _unitOfWork.StoredForms), updateExpression);
 
         var assigned = false;
         CosmosException? lostCreate = null;
@@ -431,7 +431,7 @@ public sealed class CosmosSet<TEntity> : Data.Repository.ISet<TEntity> where TEn
 
         var target = Expression.Lambda<Func<TEntity, bool>>(body!, parameter);
         return CosmosQueries.Open<TEntity>(_container, new QueryRequestOptions { PartitionKey = partitionKey })
-            .Where(conflictFilter is null ? target : CosmosPredicates.Rendered(target.AndAlso(conflictFilter), _unitOfWork));
+            .Where(CosmosPredicates.Rendered(conflictFilter is null ? target : target.AndAlso(conflictFilter), _unitOfWork));
     }
 
     private async Task<(TEntity Resource, string ETag)?> QueryTargetAsync(IQueryable<TEntity> query, PartitionKey partitionKey,
