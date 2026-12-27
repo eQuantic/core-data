@@ -100,6 +100,6 @@ public sealed class CassandraDatabaseSnapshotSource(CassandraModel model, ISessi
     ///     Reduces a CQL type to one spelling. The cluster writes collection types with a space after the comma
     ///     and the model does not, which is the only disagreement worth flattening here.
     /// </summary>
-    private static string Normalize(string cqlType) =>
+    internal static string Normalize(string cqlType) =>
         string.Concat(cqlType.Where(character => !char.IsWhiteSpace(character))).ToLowerInvariant();
 }

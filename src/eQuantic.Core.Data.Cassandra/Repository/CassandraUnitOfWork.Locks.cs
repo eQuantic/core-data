@@ -24,7 +24,7 @@ public abstract partial class CassandraUnitOfWork : ILockingUnitOfWork
         var locks = _namedLocks ??= new NamedLockSet("cassandra",
             ServiceProvider.GetService(typeof(NamedLockOptions)) as NamedLockOptions, CommandLogger);
         return locks.AcquireAsync(name, timeout, _inTransaction,
-            () => new LeaseLockAttempt(CassandraNamedLocks.Store(Session, CommandLogger, SensitiveLogging), name, locks.Options),
+            () => new LeaseLockAttempt(CassandraNamedLocks.Store(Session, CommandLogger, SensitiveLogging, SchemaOptions), name, locks.Options),
             cancellationToken);
     }
 

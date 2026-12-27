@@ -221,6 +221,10 @@ public sealed class CosmosTestServer
         return true;
     });
 
+    /// <summary>Stops the emulator answering for a while (see <see cref="ServerStall" />).</summary>
+    /// <param name="length">How long it answers nothing.</param>
+    public static Task<IAsyncDisposable> StallAsync(TimeSpan length) => ServerStall.BeginAsync(_container!, length);
+
     /// <summary>Skips the calling test when the emulator could not start.</summary>
     public static void EnsureAvailable()
     {

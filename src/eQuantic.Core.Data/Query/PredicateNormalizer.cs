@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Linq.Expressions;
@@ -13,7 +14,8 @@ namespace eQuantic.Core.Data.Query;
 ///     <c>Enumerable.Contains</c>, without the comparer it is given for a type that has no equality of its own (an enum), which
 ///     is none. A predicate's captured values are written in, and a clause they settle decides or goes
 ///     away: <c>name == null || x.Name == name</c> is no filter at all when <c>name</c> is null, and the comparison alone
-///     when it is not.
+///     when it is not. A float beside a value of a double (<c>x.Draft &gt; 0.1</c>) is compared with the float that answers the
+///     same, so that a store compares two of one type, over the column's own index.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class PredicateNormalizer
@@ -71,6 +73,28 @@ public static class PredicateNormalizer
 
     private static bool HasUnknownLabel(Type enumType) => Modeling.EnumLabels.Unknown(enumType) is not null;
 
+    /// <summary>The list and the value of a <c>Contains</c> with no comparer; <c>null</c> for anything else.</summary>
+    internal static (Expression Source, Expression Item)? Membership(Expression node)
+    {
+        if (node is not MethodCallExpression { Method.Name: nameof(Enumerable.Contains) } call)
+        {
+            return null;
+        }
+
+        Expression[] operands = call.Object is { } list ? [list, .. call.Arguments] : [.. call.Arguments];
+        return operands.Length == 2 || operands is [_, _, ConstantExpression { Value: null }] ? (operands[0], operands[1]) : null;
+    }
+
+    /// <summary>A comparison read from its other side.</summary>
+    internal static ExpressionType Turned(ExpressionType comparison) => comparison switch
+    {
+        ExpressionType.LessThan => ExpressionType.GreaterThan,
+        ExpressionType.LessThanOrEqual => ExpressionType.GreaterThanOrEqual,
+        ExpressionType.GreaterThan => ExpressionType.LessThan,
+        ExpressionType.GreaterThanOrEqual => ExpressionType.LessThanOrEqual,
+        _ => comparison,
+    };
+
     /// <summary><c>Enumerable.Contains(values, item, null)</c> as <c>Enumerable.Contains(values, item)</c>, which translators know.</summary>
     private sealed class NoComparer : ExpressionVisitor
     {
@@ -92,7 +116,79 @@ public static class PredicateNormalizer
     private sealed class Predicates(Func<Expression, bool>? keep) : ExpressionVisitor
     {
         protected override Expression VisitLambda<T>(Expression<T> node) =>
-            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(node.EvaluateValues(keep)) : base.VisitLambda(node);
+            node.ReturnType == typeof(bool) ? Settle.Instance.Visit(SingleCasts.OfSets.Visit(Singles.Instance.Visit(node.EvaluateValues(keep)))) : base.VisitLambda(node);
+    }
+
+    /// <summary>
+    ///     A float C# widens beside a value of a double, as the comparison of floats that answers the same. Between two floats next
+    ///     to each other there is no third, so <c>x &gt; 0.1</c>, whose nearest float is above it, is <c>x &gt;= 0.1f</c>, and nothing
+    ///     equals a double that is no float.
+    /// </summary>
+    private sealed class Singles : ExpressionVisitor
+    {
+        public static readonly Singles Instance = new();
+
+        private static readonly MethodInfo Contains = typeof(Enumerable).GetMethods()
+            .Single(method => method.Name == nameof(Enumerable.Contains) && method.GetParameters().Length == 2).MakeGenericMethod(typeof(float));
+
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            var visited = base.VisitBinary(node);
+            return visited is BinaryExpression { Method: null } binary
+                ? Beside(binary.Left, binary.NodeType, binary.Right) ?? Beside(binary.Right, Turned(binary.NodeType), binary.Left) ?? binary
+                : visited;
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            var visited = base.VisitMethodCall(node);
+            return Membership(visited) is { } test && Doubles(test.Source) is { } values && Widened(test.Item) is { } single && single.Type == typeof(float)
+                ? Expression.Call(Contains, Expression.Constant(values.Where(value => (float)value == value || double.IsNaN(value)).Select(value => (float)value).ToArray()), single)
+                : visited;
+        }
+
+        /// <summary>The values of a list the application gave, or wrote in the filter.</summary>
+        private static IEnumerable<double>? Doubles(Expression source) => source switch
+        {
+            ConstantExpression { Value: IEnumerable<double> values } => values,
+            NewArrayExpression { NodeType: ExpressionType.NewArrayInit } written when written.Type == typeof(double[]) && written.Expressions.All(each => each is ConstantExpression) =>
+                written.Expressions.Select(each => (double)((ConstantExpression)each).Value!),
+            _ => null,
+        };
+
+        private static Expression? Beside(Expression side, ExpressionType comparison, Expression other)
+        {
+            if (Widened(side) is not { } single || other is not ConstantExpression { Value: double value } || double.IsNaN(value))
+            {
+                return null;
+            }
+
+            var nearest = double.IsInfinity(value) ? (float)value : (float)Math.Clamp(value, float.MinValue, float.MaxValue);
+            ExpressionType? same = comparison switch
+            {
+                ExpressionType.Equal or ExpressionType.NotEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+                    or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual when nearest == value => comparison,
+                ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual => nearest > value ? ExpressionType.GreaterThanOrEqual : ExpressionType.GreaterThan,
+                ExpressionType.LessThan or ExpressionType.LessThanOrEqual => nearest > value ? ExpressionType.LessThan : ExpressionType.LessThanOrEqual,
+                _ => null,
+            };
+            return same is { } type ? Expression.MakeBinary(type, single, Expression.Constant(nearest, single.Type))
+                : comparison is ExpressionType.Equal or ExpressionType.NotEqual ? Expression.Constant(comparison == ExpressionType.NotEqual)
+                : null;
+        }
+
+        private static Expression? Widened(Expression side) =>
+            WithoutNullable(side) is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: var single }
+            && (Nullable.GetUnderlyingType(side.Type) ?? side.Type) == typeof(double) && (Nullable.GetUnderlyingType(single.Type) ?? single.Type) == typeof(float)
+                ? single
+                : null;
+
+        /// <summary>A number under the cast to its own nullable, which C# writes around one it compares with a nullable.</summary>
+        private static Expression WithoutNullable(Expression number) =>
+            number is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: var bare }
+            && Nullable.GetUnderlyingType(number.Type) == bare.Type
+                ? bare
+                : number;
     }
 
     /// <summary>
