@@ -29,6 +29,10 @@ public sealed class Shipment : IEntity<string>
 
     public double? Volume { get; set; }
 
+    public float Draft { get; set; }
+
+    public float? Keel { get; set; }
+
     public int Quantity { get; set; }
 
     public int? Packs { get; set; }
@@ -83,6 +87,9 @@ public sealed class Carrier : IEntity<string>
     [Modeling.Facet(Length = 40, Comparison = Modeling.TextComparison.Ordinal)]
     public string? Name { get; set; }
 
+    /// <summary>Of more digits than a server may send.</summary>
+    public float Toll { get; set; } = 1f / 3;
+
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
@@ -107,6 +114,9 @@ public sealed class Leg : IEntity<string>
     public string? CarrierId { get; set; }
 
     public Carrier? Carrier { get; set; }
+
+    /// <summary>Of more digits than a server may send.</summary>
+    public float Toll { get; set; } = 16_777_215f;
 
     public string GetKey() => Id;
 
@@ -216,6 +226,8 @@ public static class ComputedFilterShapes
             Discount = (index % 5) switch { 0 => null, 1 => 10m, 2 => 3m, 3 => 0m, _ => 2.5m },
             Weight = (index % 9) switch { 0 => -2.5, 1 => -0.4, 2 => 0.5, 3 => 1.5, 4 => 2.5, 5 => 2.9, 6 => 16, 7 => 100.25, _ => 0 },
             Volume = (index % 6) switch { 0 => null, 1 => 2, 2 => 2.9, 3 => -2.9, 4 => 0.5, _ => 4 },
+            Draft = (index % 11) switch { 0 => 0.1f, 1 => -0.1f, 2 => 0.2f, 3 => 0.3f, 4 => 1f / 3, 5 => 16_777_216f, 6 => 2.5f, 7 => 0.7f, 8 => 1e-3f, 9 => 1.1f, _ => 0 },
+            Keel = (index % 7) switch { 0 => null, 1 => 0.2f, 2 => 0.1f, 3 => 3f, 4 => -0.7f, 5 => 0.7f, _ => 10f },
             Quantity = index % 10 - 3,
             Packs = (index % 7) switch { 0 => null, var rest => rest - 3 },
             PlacedAt = Dates[index % Dates.Length],
@@ -226,6 +238,39 @@ public static class ComputedFilterShapes
             CarrierId = index % 4 == 3 ? null : carriers[index % 4].Id,
             Note = Notes[index % Notes.Length],
         }).ToList();
+    }
+
+    /// <summary>Rows with the doubles that no float has: past the largest one, halfway to it, and too small for the smallest.</summary>
+    public static List<Shipment> Extremes(string category = "") =>
+        Rows(category).Take(9).Zip(new[] { 1e300, -1e300, 3.4028235E38, 3.4028235677973366E38, 1e-50, 2.9, 2.9000000953674316, -0.4, 3e38 }, (row, weight) =>
+        {
+            (row.Id, row.Code, row.Weight, row.Volume) = ($"{category}extreme{weight}", "extreme", weight, weight > 1 ? weight : null);
+            row.Draft = weight == 3e38 ? 3e38f : 2.9f;
+            return row;
+        }).ToList();
+
+    /// <summary>What is asked of them: each answers as C# does, and none fails the statement for a row it cannot cast.</summary>
+    public static IEnumerable<Expression<Func<Shipment, bool>>> AskedOfExtremes()
+    {
+        var many = Enumerable.Range(0, 200).Select(index => index + 0.5f).Append(2.9f).Append(float.MaxValue).ToArray();
+        float? wanted = 2.9f;
+        double? limit = 2.9;
+        return
+        [
+            x => (float)x.Weight == 2.9f, x => (float)x.Weight != 2.9f, x => (float)x.Weight > 2.9f, x => (float)x.Weight <= 2.9f, x => 2.9f <= (float)x.Weight, x => !((float)x.Weight < 2.9f),
+            x => (float)x.Weight == float.MaxValue, x => (float)x.Weight > float.MaxValue, x => (float)x.Weight == float.PositiveInfinity, x => (float)x.Weight < float.PositiveInfinity,
+            x => (float)x.Weight <= float.NegativeInfinity, x => (float)x.Weight > float.NegativeInfinity, x => (float)x.Weight == 0f, x => (float)x.Weight > 2.9,
+            x => (float?)x.Volume == 2.9f, x => (float?)x.Volume != 2.9f, x => !((float?)x.Volume > 2.9f), x => (float?)x.Volume <= float.PositiveInfinity, x => (float?)x.Volume == null,
+            x => new[] { 2.9f, float.MaxValue }.Contains((float)x.Weight), x => !new[] { 2.9f, float.PositiveInfinity }.Contains((float)x.Weight), x => many.Contains((float)x.Weight),
+            x => (float)x.Weight == wanted, x => (float)x.Weight != wanted, x => (float)x.Weight > limit, x => x.Draft > limit,
+            x => new float?[] { 2.9f, null }.Contains((float)x.Weight), x => new float?[] { 2.9f, null }.Contains((float?)x.Volume), x => (float)x.Weight >= x.Draft, x => (float)x.Weight == x.Draft, x => (float)x.Weight < x.Draft,
+            x => (float)x.Weight == 2.9, x => (float)x.Weight != 2.9, x => (float)x.Weight <= limit, x => 2.9 < (float)x.Weight, x => (float?)x.Volume != limit, x => !((float?)x.Volume <= limit),
+            x => new[] { 2.9, 2.9000000953674316 }.Contains((float)x.Weight), x => !((float?)x.Volume <= float.PositiveInfinity), x => !((float?)x.Volume >= float.NegativeInfinity),
+            x => (float?)x.Volume > float.PositiveInfinity, x => !((float?)x.Volume > float.PositiveInfinity), x => (float)x.Weight >= double.NegativeInfinity,
+            x => (float)x.Weight * 3f > 1f, x => (float)x.Weight * 3f == 2.9f * 3f, x => (float)x.Weight * 3f == float.PositiveInfinity, x => (float)x.Weight - x.Draft < 1f,
+            x => new float?[] { 2.9f, null }.Contains((float?)x.Volume) && x.Weight != 0, x => !new float?[] { 2.9f, null }.Contains((float?)x.Volume), x => new double?[] { 2.9000000953674316, null }.Contains((float?)x.Volume),
+            x => (float)x.Weight * 2f == 0f, x => ((float)x.Weight * 0.7f + 1f) * 1.3f == (2.9f * 0.7f + 1f) * 1.3f,
+        ];
     }
 
     /// <summary>What a filter's rows differ by from LINQ to Objects', or null.</summary>
@@ -278,6 +323,50 @@ public static class ComputedFilterShapes
         Case("a remainder of decimals by a tenth", x => x.Total % 0.1m == 0),
         Case("a remainder of decimals by more than a tenth", x => x.Total % 0.3m == 0.1m),
         Case("a remainder of doubles", x => x.Weight % 2 == 0.5),
+        Case("a comparison of floating numbers", x => x.Draft == 0.1f),
+        Case("a comparison of floating numbers, above", x => x.Draft > 0.1f),
+        Case("a comparison of floating numbers, or the same", x => x.Keel >= 0.7f),
+        Case("a comparison of floating numbers in a list", x => new[] { 0.1f, 0.7f }.Contains(x.Draft)),
+        Case("a comparison of floating numbers with a double", x => x.Draft == 0.1 || x.Draft == 0.3f),
+        Case("a comparison of floating numbers with a double, above", x => x.Draft > 0.1),
+        Case("a comparison of floating numbers with a double, or the same", x => x.Keel >= 0.7),
+        Case("a comparison of floating numbers with a double, below", x => x.Draft < 0.7),
+        Case("a comparison of floating numbers with a double that is one", x => x.Draft <= 2.5),
+        Case("a comparison of floating numbers with a double past any of them", x => x.Draft < 1e300 && x.Keel > -1e300),
+        Case("a comparison of floating numbers in a list of doubles", x => new[] { 0.1, 2.5, 3 }.Contains(x.Draft)),
+        Case("a cast of a double among floating numbers", x => (float)x.Weight == -0.4f || (float)x.Weight == 2.9f),
+        Case("a cast of a decimal among floating numbers", x => (float)x.Total == 9.9f || (float)x.Total == -0.5f),
+        Case("a cast to a float among floating numbers in a list", x => new[] { 2.9f, 16f, 0.1f }.Contains((float)x.Weight)),
+        Case("a cast of a nullable double among floating numbers", x => (float?)x.Volume != 2.9f && (float?)x.Volume != null),
+        Case("a cast of a double computed with among floating numbers", x => (float)x.Weight * 3f == -0.4f * 3f || (float)x.Weight + 1f == 3.9f),
+        Case("a decimal among doubles and decimals, inside a choice", x => ((double)x.Total == 2.345 || x.Total == 9.9m ? 1 : 0) == 1),
+        Case("a cast of a decimal among doubles, inside a choice", x => ((double)x.Total == 9.9 ? 1 : 0) == 1),
+        Case("a default among floating numbers", x => (x.Keel ?? x.Draft) == 0.1f),
+        Case("a cast of a decimal among doubles", x => (double)x.Total == 9.9 || (double)x.Total == 2.345),
+        Case("a cast to a float among floating numbers of two members", x => (float)x.Weight >= x.Draft && x.Draft > 0.1f),
+        Case("a comparison of floating numbers, two members", x => x.Draft == x.Keel),
+        Case("a sum of floating numbers", x => x.Draft + 0.2f == 0.3f),
+        Case("a sum of floating numbers, two members", x => x.Draft + x.Keel == 0.3f),
+        Case("a sum of floating numbers that reaches past their digits", x => x.Draft + 1 == 16_777_216f),
+        Case("a difference of floating numbers", x => x.Draft - 0.1f == 0.7f - 0.1f),
+        Case("a product of floating numbers", x => x.Draft * 3 == 0.3f),
+        Case("a product of floating numbers above", x => x.Draft * 1.1f > 0.11f),
+        Case("a product of floating numbers and a whole number", x => x.Draft * x.Quantity == 0.3f),
+        Case("a quotient of floating numbers", x => x.Draft / 3 == 0.1f / 3),
+        Case("a quotient of floating numbers that leaves digits", x => 1 / (x.Draft + 3) < 0.3f),
+        Case("a negation of floating numbers", x => -x.Draft == 0.1f),
+        Case("a remainder of floating numbers", x => x.Draft % 2 == 0.5f),
+        Case("a default of floating numbers", x => (x.Keel ?? x.Draft) == 0.1f),
+        Case("a default of floating numbers computed with", x => (x.Keel ?? 0.1f) * 3 == 0.3f),
+        Case("a condition of floating numbers", x => (x.Quantity > 2 ? x.Draft : 0.7f) == 0.7f),
+        Case("a widening of floating numbers", x => (double)x.Draft + 0.2 > 0.3),
+        Case("a widening of floating numbers, summed first", x => (double)(x.Draft + 0.2f) == 0.3f),
+        Case("a product of floating numbers and a double", x => x.Draft * x.Weight > 0.25),
+        Case("a cast of floating numbers", x => (int)(x.Draft * 10) == 7),
+        Case("a cast of floating numbers alone", x => (int)x.Draft == 2),
+        Case("Math.Abs of floating numbers", x => Math.Abs(x.Draft) == 0.1f),
+        Case("Math.Round of floating numbers", x => Math.Round(x.Draft) == 2),
+        Case("Math.Max of floating numbers", x => Math.Max(x.Draft, 0.2f) == 0.2f),
         Case("a default above", x => (x.Discount ?? 0) > 2),
         Case("a default below", x => (x.Discount ?? 0) < 3),
         Case("a member as the default", x => (x.ShippedAt ?? x.PlacedAt) >= Since),

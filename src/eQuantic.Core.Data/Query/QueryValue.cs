@@ -19,6 +19,9 @@ internal sealed class ColumnValue(string path, Type type) : QueryValue(type)
 {
     /// <summary>The member path.</summary>
     public string Path { get; } = path;
+
+    /// <summary>Whether a row may have none, which <see cref="QueryValue.Type" /> does not say: the member takes a null, or is of a part that may not be there.</summary>
+    public bool TakesNull { get; } = !type.IsValueType || Nullable.GetUnderlyingType(type) is not null || path.Contains('.', StringComparison.Ordinal);
 }
 
 /// <summary>A constant.</summary>
@@ -87,6 +90,19 @@ internal sealed class WidenedValue(QueryValue operand, Type type) : QueryValue(t
 {
     /// <summary>The value.</summary>
     public QueryValue Operand { get; } = operand;
+
+    /// <summary>Whether the type may not have all the digits of the number: a value of its own, which no store has the member as.</summary>
+    public bool Rounds => Drops(Operand.Type, Type);
+
+    /// <summary>
+    ///     Whether a cast drops digits a store compares with: <c>(float)x.Weight</c> of a double or a decimal. A decimal is taken
+    ///     for a double by the stores as it is by C#.
+    /// </summary>
+    /// <param name="from">The number's type.</param>
+    /// <param name="to">The type it is cast to.</param>
+    public static bool Drops(Type from, Type to) => Bare(to) == typeof(float) && (Bare(from) == typeof(double) || Bare(from) == typeof(decimal));
+
+    private static Type Bare(Type type) => Nullable.GetUnderlyingType(type) ?? type;
 }
 
 /// <summary>A member of an enclosing row, inside a predicate over a set.</summary>

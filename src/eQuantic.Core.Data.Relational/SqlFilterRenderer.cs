@@ -41,6 +41,9 @@ internal sealed class SqlRenderContext
 /// </summary>
 internal static class SqlFilterRenderer
 {
+    /// <summary>Each float of a list is two bounds, and an engine takes only so many parameters: a longer one is cast for each row.</summary>
+    private const int LongestOfRanges = 64;
+
     /// <summary>
     ///     A condition of a related row beside those it is related from: the row its subquery is inside of, then the ones around
     ///     that one.
@@ -92,11 +95,12 @@ internal static class SqlFilterRenderer
     ///     Whether a negated test, and a function compared with <c>!=</c>, says what it answers for a null. <c>false</c>
     ///     renders the form these had before they did, which the predicate of an index created then is written in.
     /// </param>
+    /// <param name="alone">Whether the statement takes no subquery in a value the filter computes (<see cref="SqlDialect.InItsDigits" />).</param>
     public static string Render(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
         List<object?> parameters, RelationalRelations? relations = null, string? qualifier = null,
-        SqlRenderContext? context = null, bool answersNulls = true)
+        SqlRenderContext? context = null, bool answersNulls = true, bool alone = false)
     {
-        var computed = new SqlValueRenderer(dialect, configuration, parameters, qualifier, relations, context);
+        var computed = new SqlValueRenderer(dialect, configuration, parameters, qualifier, relations, context, alone);
         return Visit(filter, NullAnswer.Unknown);
 
         // What a null answers matters under a NOT alone, however deep: anywhere else unknown reads as false already.
@@ -183,10 +187,12 @@ internal static class SqlFilterRenderer
                 return In(new InFilter(comparison.Member, EnumOrder.Satisfying(labelEnum, comparison.Operator, comparison.Value)), nulls);
             }
 
+            var (asked, value) = dialect.Reached(comparison.Operator, Stored(comparison.Member, comparison.Value));
+
             // C# != matches NULL rows too; SQL <> filters them out — keep the C# semantics explicit.
-            return comparison.Operator == ComparisonOperator.NotEqual
-                ? $"({column} <> {Bind(Stored(comparison.Member, comparison.Value))} OR {column} IS NULL)"
-                : Answered($"{column} {Operator(comparison.Operator)} {Bind(Stored(comparison.Member, comparison.Value))}", comparison.Member, nulls);
+            return asked == ComparisonOperator.NotEqual
+                ? value is double.PositiveInfinity or double.NegativeInfinity && !dialect.MayHold(value) ? "1 = 1" : $"({column} <> {Bind(value)} OR {column} IS NULL)"
+                : Answered($"{column} {Operator(asked)} {Bind(value)}", comparison.Member, nulls);
         }
 
         string Like(StringFilter text, NullAnswer nulls)
@@ -360,7 +366,8 @@ internal static class SqlFilterRenderer
         // A date computed from a column, as a range of the column itself. A column rounded to fewer digits than the range's
         // end has would be compared with another moment, and one the application computes its own way means something else.
         QueryFilter? OverColumn(ValueFilter values) =>
-            !computed.UsesMapping(values.Left) && !computed.UsesMapping(values.Right)
+            SingleRange.Over(values, computed.IsHeldOtherwise, dialect.MayHold(double.PositiveInfinity)) is { } reads ? reads
+            : !computed.UsesMapping(values.Left) && !computed.UsesMapping(values.Right)
             && DateRanges.Over(values, dialect.KeepsOffsets, (member, date) => Taken(ColumnOf(member), date),
                 dialect.ComparesMoments ? DateTimeKind.Utc : DateTimeKind.Unspecified) is { } range && Bounds(range).All(Fits) ? range : null;
 
@@ -417,19 +424,19 @@ internal static class SqlFilterRenderer
                 return Visit(apart, nulls);
             }
 
-            var values = among.Values.Where(value => value is not null).ToList();
-            var hasNull = values.Count != among.Values.Count;
+            var values = among.Values.Where(value => value is not null && dialect.MayHold(value)).ToList();
+            var hasNull = among.Values.Any(value => value is null);
             if (values.Count == 0)
             {
                 return hasNull ? Values(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(null, typeof(object))), nulls) : dialect.FalseLiteral;
             }
 
-            // Each year of a list is a range of its own, which an index serves.
-            var ranges = values.Select(value => OverColumn(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList();
-            if (ranges.All(range => range is not null))
+            // Each year of a list is a range of its own, which an index serves, and so is each float of a short one.
+            var ranges = values.Take(among.Value is WidenedValue && values.Count > LongestOfRanges ? 0 : values.Count).Select(value => OverColumn(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList();
+            if (ranges.Count > 0 && ranges.TrueForAll(range => range is not null))
             {
                 var any = "(" + string.Join(" OR ", ranges.Select(range => Visit(range!, nulls))) + ")";
-                return hasNull ? $"({any} OR {computed.Render(among.Value)} IS NULL)" : any;
+                return hasNull ? $"({any} OR {computed.Render(among.Value is WidenedValue cast ? cast.Operand : among.Value)} IS NULL)" : any;
             }
 
             var sql = computed.Render(among.Value);
@@ -557,8 +564,9 @@ internal static class SqlFilterRenderer
 
         string In(InFilter inFilter, NullAnswer nulls)
         {
-            var values = inFilter.Values.Where(value => value is not null).ToList();
-            var hasNull = inFilter.Values.Count != values.Count;
+            // No row holds what its server has not, so nothing equals it.
+            var values = inFilter.Values.Where(value => value is not null).Select(value => Stored(inFilter.Member, value)).Where(dialect.MayHold).ToList();
+            var hasNull = inFilter.Values.Any(value => value is null);
             var column = Column(inFilter.Member);
 
             if (values.Count == 0)
@@ -566,7 +574,7 @@ internal static class SqlFilterRenderer
                 return hasNull ? $"{column} IS NULL" : dialect.FalseLiteral;
             }
 
-            var list = $"{column} IN ({string.Join(", ", values.Select(value => Bind(Stored(inFilter.Member, value))))})";
+            var list = $"{column} IN ({string.Join(", ", values.Select(Bind))})";
             return hasNull ? $"({list} OR {column} IS NULL)" : Answered(list, inFilter.Member, nulls);
         }
 
@@ -592,7 +600,7 @@ internal static class SqlFilterRenderer
                 throw new NotSupportedException("Only a constant can be bound here; a reference to another row cannot.");
             }
 
-            parameters.Add(dialect.BindValue(value));
+            parameters.Add(dialect.Compared(value));
             return "@p" + (parameters.Count - 1);
         }
     }
@@ -645,14 +653,17 @@ internal static class SqlFilterRenderer
     /// <param name="filter">The filter.</param>
     /// <param name="answersNulls">Whether a negated test says what it answers for a null (see <see cref="Render" />).</param>
     public static string RenderInlined(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
-        bool answersNulls = true)
+        bool answersNulls = true) => RenderInlined(dialect, configuration, filter, answersNulls, dialect.Literal);
+
+    internal static string RenderInlined(SqlDialect dialect, RelationalEntityConfiguration configuration, QueryFilter filter,
+        bool answersNulls, Func<object?, string> literal)
     {
         var values = new List<object?>();
-        var fragment = Render(dialect, configuration, filter, values, answersNulls: answersNulls);
+        var fragment = Render(dialect, configuration, filter, values, answersNulls: answersNulls, alone: true);
 
         // One pass over the markers: a literal whose text holds a marker is never read as one.
         return System.Text.RegularExpressions.Regex.Replace(fragment, @"@p(\d+)\b", marker =>
-            dialect.Literal(values[int.Parse(marker.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)]));
+            literal(values[int.Parse(marker.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)]));
     }
 
     /// <summary>Attempts to render, reporting failure instead of throwing — the engine turns refusals into residual work.</summary>

@@ -76,7 +76,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     private string Test(QueryFilter filter, bool definite, bool holdsForNull)
     {
         var singles = _singles;
-        _singles = filter is ValueFilter values ? ComputesSingles(values.Left) || ComputesSingles(values.Right) : filter is ValueInFilter among && ComputesSingles(among.Value);
+        _singles = filter is ValueFilter values ? ComputesSingles(values.Left) || ComputesSingles(values.Right) || (IsRead(values.Left) && IsRead(values.Right)) : filter is ValueInFilter among && ComputesSingles(among.Value);
         try
         {
             var test = Rendered(filter, definite, holdsForNull);
@@ -145,9 +145,10 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private static string Definite(string test, bool definite) => definite ? $"({test} ?? false)" : test;
 
-    /// <summary>A date computed from a member and compared with a value, asked of the member itself.</summary>
+    /// <summary>A date computed from a member, or a double cast to a float, and compared with a value, asked of the member itself.</summary>
     private QueryFilter? Ranged(ValueFilter values) =>
-        (Kept(values.Left) ?? Kept(values.Right))?.Term.Form == CosmosStoredForm.UtcDate
+        SingleRange.Over(values, column => Of(column).Term.Form != CosmosStoredForm.Value, hasInfinities: false) is { } reads ? reads
+        : (Kept(values.Left) ?? Kept(values.Right))?.Term.Form == CosmosStoredForm.UtcDate
             // A member declared with a date storage holds moments; any other is compared by the clock its text starts with.
             ? DateRanges.Over(values, keepsOffsets: false, (_, date) => OwnDates.Moment(date))
             : DateRanges.Over(values, keepsOffsets: true, (_, date) => date);
@@ -169,28 +170,49 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     /// <summary>A date that is not stored as one is refused.</summary>
     private static bool NotHeldOtherwise(ColumnValue column) => false;
 
+    private const int LongestOfRanges = 256;
+
     private string Among(ValueInFilter among, bool definite)
     {
+        // JSON has no NaN, so no document holds one as a number, and nothing equals it.
+        if (Kept(among.Value) is null && among.Values.Any(each => each is float or double))
+        {
+            among = new ValueInFilter(among.Value, among.Values.Where(each => each is not (float.NaN or double.NaN)).Distinct().ToList());
+        }
         if (among.Values.Count == 0)
         {
             return "false";
         }
 
         // Each year of a list is a range of its own, and so is each day.
-        if (among.Values.All(value => value is not null)
-            && among.Values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList() is var ranges
+        if (!(among.Value is WidenedValue && among.Values.Count > LongestOfRanges)
+            && among.Values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value?.GetType() ?? typeof(object))))).ToList() is var ranges
             && ranges.TrueForAll(range => range is not null))
         {
             return Test(new LogicalFilter(LogicalOperator.Or, ranges!), definite);
         }
 
-        // So is each of a list of dates that a member of the document is, or is not, one of.
-        if (among.Value is ColumnValue column && Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate)
+        // Two bounds each make a long list of floats a longer query than Cosmos DB takes: there each document's is rounded instead, off no index.
+        _singles |= IsSingle(among.Value.Type) && among.Values.Count > LongestOfRanges;
+
+        // So is each of a list of dates, or of a few floats, that a member of the document is, or is not, one of.
+        if (among.Value is ColumnValue column
+            && (Of(column).Term.Form is CosmosStoredForm.Date or CosmosStoredForm.UtcDate || (!_singles && Of(column).Term.Form == CosmosStoredForm.Value && IsSingle(column.Type))))
         {
-            return Test(new LogicalFilter(LogicalOperator.Or, among.Values.Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList()), definite);
+            // JSON has no infinity either.
+            var tests = among.Values.Where(each => each is not float single || float.IsFinite(single))
+                .Select(each => (QueryFilter)new ComparisonFilter(column.Path, ComparisonOperator.Equal, each)).ToList();
+            return tests.Count == 0 ? "false" : Test(new LogicalFilter(LogicalOperator.Or, tests), definite);
         }
 
         var stored = Kept(among.Value);
+        if (stored is null && among.Values.Any(each => each is double.PositiveInfinity or double.NegativeInfinity || (!_singles && each is float.PositiveInfinity or float.NegativeInfinity)))
+        {
+            // Only a float the store computed can be past every other.
+            return Among(new ValueInFilter(among.Value, among.Values.Where(each => each is not (double.PositiveInfinity or double.NegativeInfinity
+                or float.PositiveInfinity or float.NegativeInfinity)).ToList()), definite);
+        }
+
         var value = Comparable(among.Value, stored, IsMoment(among.Value.Type));
         var values = string.Join(", ", among.Values
             .Select(each => Constant(each, stored, IsMoment(among.Value.Type)).Sql).Distinct());
@@ -215,6 +237,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return Bounded(stored, comparison.Operator, comparison.Value, definite, holdsForNull);
             case CosmosStoredForm.Date when stored.Type == typeof(DateTimeOffset) && comparison is { Value: DateTimeOffset moment, Operator: not ComparisonOperator.NotEqual }:
                 return Near(comparison, moment, stored.Term, definite, holdsForNull);
+            case CosmosStoredForm.Value when IsSingle(stored.Type) && comparison.Value is float single && float.IsFinite(single):
+                return Rounded(stored.Term, comparison.Operator, single, definite, holdsForNull);
             default:
                 return Compare(new ValueFilter(Column(comparison.Member), comparison.Operator, new ConstantValue(comparison.Value, comparison.Value?.GetType() ?? typeof(object))),
                     definite, holdsForNull);
@@ -248,6 +272,35 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             ComparisonOperator.LessThan or ComparisonOperator.LessThanOrEqual => $"({member.Sql} < {Json(Clock(second - Farthest))} OR ({until} AND {exact}))",
             _ => $"({from} AND {until} AND {exact})",
         }, definite && member.Nullable);
+    }
+
+    /// <summary>
+    ///     A float of the document compared with a value. The document may hold it with its own digits (<c>0.1</c>, as the serializer
+    ///     writes it) or with a double's (<c>0.10000000149011612</c>, as an increment leaves it): it is every number up to halfway to
+    ///     the next float on either side, which an index serves.
+    /// </summary>
+    private static string Rounded(Term member, ComparisonOperator op, float value, bool definite, bool holdsForNull)
+    {
+        if (holdsForNull && member.Nullable)
+        {
+            return $"(NOT {Rounded(member, Reversed(op), value, definite: true, holdsForNull: false)})";
+        }
+
+        var (least, most, even) = SingleRange.Of(value);
+        var (from, to) = (Number(least), Number(most));
+        var (atLeast, atMost) = (even ? ">=" : ">", even ? "<=" : "<");
+        var test = op switch
+        {
+            ComparisonOperator.Equal => Is(),
+            ComparisonOperator.NotEqual => $"(NOT {Is()})",
+            ComparisonOperator.GreaterThan => $"({member.Sql} {(even ? ">" : ">=")} {to})",
+            ComparisonOperator.GreaterThanOrEqual => $"({member.Sql} {atLeast} {from})",
+            ComparisonOperator.LessThan => $"({member.Sql} {(even ? "<" : "<=")} {from})",
+            _ => $"({member.Sql} {atMost} {to})",
+        };
+        return !member.Nullable ? test : op == ComparisonOperator.NotEqual ? $"({test} ?? true)" : Definite(test, definite);
+
+        string Is() => $"({member.Sql} {atLeast} {from} AND {member.Sql} {atMost} {to})";
     }
 
     /// <summary>Two values compared.</summary>
@@ -533,10 +586,15 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     /// <summary>
     ///     The number a float is: the nearest one of 24 binary digits, and of two as near, the even one. A document holds the
-    ///     fewest decimal digits that tell a float from any other, and as a double 0.1 is not the number 0.1f is.
+    ///     fewest decimal digits that tell a float from any other, and as a double 0.1 is not the number 0.1f is. The smallest have
+    ///     fewer digits, and from halfway past the largest it is infinity, which <see cref="Infinite" /> stands for.
     /// </summary>
     private Term Single(Term number) => new(Bind(number with { Simple = false }, value =>
-        $"({value} = 0 ? 0 : {Bind(new Term($"POWER(2, 23 - FLOOR(LOG(ABS({value}), 2)))"), scale => $"({Bind(new Term($"({value} * {scale})"), ToEven)} / {scale})")})"), number.Nullable);
+        $"({value} = 0 ? 0 : ABS({value}) >= 3.4028235677973366E+38 ? ({value} < 0 ? {Number(-Infinite)} : {Number(Infinite)}) : " +
+        $"{Bind(new Term($"(ABS({value}) < 1.1754943508222875E-38 ? POWER(2, 149) : POWER(2, 23 - FLOOR(LOG(ABS({value}), 2))))"), scale => $"({Bind(new Term($"({value} * {scale})"), ToEven)} / {scale})")})"), number.Nullable);
+
+    /// <summary>Past any float, multiplied by one or divided by one, and still a double when squared.</summary>
+    private const double Infinite = 1E150;
 
     private static string ToEven(string value) => $"(ABS({value} - TRUNC({value})) = 0.5 ? 2 * ROUND({value} / 2) : ROUND({value}))";
 
@@ -550,12 +608,15 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         WidenedValue widened => IsSingle(widened.Type) || Reads(widened.Operand),
         TruncatedValue truncated => Reads(truncated.Operand),
         NegatedValue negated => ComputesSingles(negated.Operand),
-        DefaultedValue defaulted => ComputesSingles(defaulted.Value) || ComputesSingles(defaulted.Other),
-        ConditionalValue conditional => ComputesSingles(conditional.WhenTrue) || ComputesSingles(conditional.Otherwise),
+        DefaultedValue defaulted => Reads(defaulted.Value) || Reads(defaulted.Other),
+        ConditionalValue conditional => Reads(conditional.WhenTrue) || Reads(conditional.Otherwise),
         _ => false,
     };
 
     private static bool Reads(QueryValue value) => IsSingle(value.Type) || ComputesSingles(value);
+
+    /// <summary>Whether a value is a float a document holds, with whatever digits.</summary>
+    private static bool IsRead(QueryValue value) => IsSingle(value.Type) && value is not ConstantValue;
 
     private static bool IsWhole(QueryValue value) => value switch
     {
@@ -992,7 +1053,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             case bool flag:
                 return new Term(flag ? "true" : "false", Simple: true);
             case float single when _singles:
-                return new Term(Number((double)single), Simple: true);
+                return new Term(Number(float.IsInfinity(single) ? Math.CopySign(Infinite, single) : (double)single), Simple: true);
             case var _ when value.GetType().IsEnum || ValueInterpreter.IsNumber(value.GetType()):
                 return new Term(Number(value), Simple: true);
             default:

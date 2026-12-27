@@ -9,10 +9,11 @@ namespace eQuantic.Core.Data.Relational.Translation;
 /// <param name="qualifier">What the statement calls the row, or null to leave its columns unqualified.</param>
 /// <param name="relations">The model's relations, for a test inside a value that crosses one.</param>
 /// <param name="context">What a value that reads an enclosing row needs of the query around it.</param>
+/// <param name="alone">Whether the statement takes no subquery in the value (<see cref="SqlDialect.InItsDigits" />).</param>
 internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfiguration configuration, List<object?> parameters,
-    string? qualifier = null, RelationalRelations? relations = null, SqlRenderContext? context = null)
+    string? qualifier = null, RelationalRelations? relations = null, SqlRenderContext? context = null, bool alone = false)
 {
-    /// <summary>Renders a value.</summary>
+    /// <summary>Renders a value to be aggregated.</summary>
     /// <param name="dialect">The dialect.</param>
     /// <param name="configuration">The mapping of the row.</param>
     /// <param name="value">The value.</param>
@@ -39,11 +40,11 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
             case DefaultedValue defaulted:
                 return $"COALESCE({string.Join(", ", InOneCollation([defaulted.Value, defaulted.Other], Render))})";
             case ConditionalValue conditional:
-                var test = SqlFilterRenderer.Render(dialect, configuration, conditional.Test, parameters, relations, qualifier, context);
+                var test = SqlFilterRenderer.Render(dialect, configuration, conditional.Test, parameters, relations, qualifier, context, alone: alone);
                 var sides = InOneCollation([conditional.WhenTrue, conditional.Otherwise], Render);
                 return $"CASE WHEN {test} THEN {sides[0]} ELSE {sides[1]} END";
             case ArithmeticValue arithmetic:
-                return Computed(arithmetic);
+                return dialect.InItsDigits(Computed(arithmetic), arithmetic.Type, Casts(arithmetic), alone);
             case FunctionValue function:
                 return Computed(function);
             default:
@@ -60,7 +61,8 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
     public string Beside(QueryValue value, QueryValue other) => Render(Native(value, other));
 
     /// <summary>The value under a widening the store makes by itself beside the other one.</summary>
-    public static QueryValue Native(QueryValue value, QueryValue other) => value is WidenedValue widened && other is not WidenedValue ? widened.Operand : value;
+    public static QueryValue Native(QueryValue value, QueryValue other) =>
+        value is WidenedValue widened && other is not WidenedValue && !widened.Rounds ? widened.Operand : value;
 
     /// <summary>The column a value is read from as it is, and how the statement names it; <c>null</c> for one the store computes.</summary>
     public (RelationalColumn Column, string Sql)? Column(QueryValue value) => value switch
@@ -125,10 +127,25 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
     private bool IsHeldOtherwise(RelationalColumn column) =>
         column.Converter is not null || column.IsJsonList || dialect.NativeEnumOf(column.StoredType) is not null;
 
+    private static bool Casts(QueryValue value) => value switch
+    {
+        WidenedValue widened => (widened.Rounds && Unwrapped(widened.Operand.Type) == typeof(double)) || Casts(widened.Operand),
+        ArithmeticValue arithmetic => Casts(arithmetic.Left) || Casts(arithmetic.Right),
+        NegatedValue negated => Casts(negated.Operand),
+        DefaultedValue defaulted => Casts(defaulted.Value) || Casts(defaulted.Other),
+        ConditionalValue conditional => Casts(conditional.WhenTrue) || Casts(conditional.Otherwise),
+        FunctionValue function => function.Arguments.Any(Casts),
+        _ => false,
+    };
+
     private string Computed(ArithmeticValue arithmetic)
     {
+        // A whole number beside a float is one of a float's digits in C#. A store may widen the two to a double.
+        var single = arithmetic.Type == typeof(float);
         switch (arithmetic.Operator)
         {
+            case ArithmeticOperator.Divide when single:
+                return $"({Render(arithmetic.Left)} / {Render(arithmetic.Right)})";
             case ArithmeticOperator.Divide:
                 // The dividend has the quotient's type before it is divided, so the divisor needs a cast only beside one
                 // the store may still hold as something narrower: a constant, or what was computed from one.
@@ -151,7 +168,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
 
         // Beside a value that already has the wider type the store widens the other by itself; two that both have
         // to be widened it would compute with as they are.
-        return arithmetic is { Left: WidenedValue, Right: WidenedValue }
+        return single || arithmetic is { Left: WidenedValue, Right: WidenedValue }
             ? $"({Render(arithmetic.Left)} {sign} {Render(arithmetic.Right)})"
             : $"({Stored(arithmetic.Left)} {sign} {Stored(arithmetic.Right)})";
     }

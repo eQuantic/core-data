@@ -3,14 +3,14 @@ using DotNet.Testcontainers.Containers;
 namespace eQuantic.Core.Data.TestInfrastructure;
 
 /// <summary>
-///     Stops a suite's server answering for a while, as a node too loaded to answer in time does: its processes are frozen
-///     where they are, the connections stay open, and what is sent meanwhile is received and run once they resume.
+///     A server that answers nothing for a while, as one too loaded to answer in time does: its container's processes are
+///     frozen where they are, the connections stay open, and what is sent meanwhile is received and run once they resume.
 /// </summary>
 internal static class ServerStall
 {
     /// <summary>
-    ///     Pauses the server's container and lets it go on after <paramref name="length" />. The server has stopped when this
-    ///     returns; disposing the stall waits for it to resume.
+    ///     Freezes the server, and lets it go on after <paramref name="length" />. It has stopped when this returns;
+    ///     disposing the stall waits for it to resume.
     /// </summary>
     /// <param name="container">The server's container.</param>
     /// <param name="length">How long it answers nothing.</param>
