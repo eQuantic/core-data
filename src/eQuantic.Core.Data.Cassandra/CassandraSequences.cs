@@ -1,3 +1,4 @@
+using eQuantic.Core.Data.Cassandra.Migration;
 using global::Cassandra;
 
 namespace eQuantic.Core.Data.Cassandra;
@@ -33,9 +34,9 @@ public static class CassandraSequences
     ///     <c>value - count + 1</c> through <c>value</c> are the caller's, and nobody else's.
     /// </summary>
     internal static async Task<long> AdvanceAsync(ISession session, string sequence, long count,
-        Microsoft.Extensions.Logging.ILogger? logger, bool sensitive)
+        Microsoft.Extensions.Logging.ILogger? logger, bool sensitive, CassandraMigrationOptions? schema)
     {
-        await CassandraSystemTables.EnsureAsync(session, TableName, "name text PRIMARY KEY, value bigint").ConfigureAwait(false);
+        await CassandraSystemTables.EnsureAsync(session, TableName, "name text PRIMARY KEY, value bigint", schema).ConfigureAwait(false);
 
         var current = await ReadAsync(session, sequence, logger, sensitive).ConfigureAwait(false);
         for (var attempt = 1; attempt <= Attempts; attempt++)

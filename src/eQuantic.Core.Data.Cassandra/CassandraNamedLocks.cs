@@ -1,3 +1,4 @@
+using eQuantic.Core.Data.Cassandra.Migration;
 using eQuantic.Core.Data.Repository.Locking;
 using global::Cassandra;
 
@@ -35,8 +36,9 @@ public static class CassandraNamedLocks
     public const string TableName = "equantic_locks";
 
     /// <summary>The leases of a session's keyspace.</summary>
-    internal static LeaseStore Store(ISession session, Microsoft.Extensions.Logging.ILogger? logger, bool sensitive) =>
-        new CassandraLeaseStore(session, logger, sensitive);
+    internal static LeaseStore Store(ISession session, Microsoft.Extensions.Logging.ILogger? logger, bool sensitive,
+        CassandraMigrationOptions? schema = null) =>
+        new CassandraLeaseStore(session, logger, sensitive, schema);
 
     /// <summary>
     ///     A lease's duration as a TTL: rounded up to whole seconds (at least one), plus the second Cassandra may cut
@@ -49,17 +51,17 @@ public static class CassandraNamedLocks
     internal static bool OutcomeUnknown(Exception exception) => exception is WriteTimeoutException or OperationTimedOutException;
 
     /// <summary>Creates the leases table once per session (a failed creation is tried again next time).</summary>
-    internal static Task EnsureTableAsync(ISession session) =>
-        CassandraSystemTables.EnsureAsync(session, TableName, "name text PRIMARY KEY, owner text");
+    internal static Task EnsureTableAsync(ISession session, CassandraMigrationOptions? schema) =>
+        CassandraSystemTables.EnsureAsync(session, TableName, "name text PRIMARY KEY, owner text", schema);
 }
 
 /// <summary>The leases in a keyspace's <see cref="CassandraNamedLocks.TableName" /> table.</summary>
-internal sealed class CassandraLeaseStore(ISession session, Microsoft.Extensions.Logging.ILogger? logger, bool sensitive)
-    : LeaseStore
+internal sealed class CassandraLeaseStore(ISession session, Microsoft.Extensions.Logging.ILogger? logger, bool sensitive,
+    CassandraMigrationOptions? schema) : LeaseStore
 {
     public override async Task<Lease?> TryTakeAsync(string name, string owner, TimeSpan duration, CancellationToken cancellationToken)
     {
-        await CassandraNamedLocks.EnsureTableAsync(session).WaitAsync(cancellationToken).ConfigureAwait(false);
+        await CassandraNamedLocks.EnsureTableAsync(session, schema).WaitAsync(cancellationToken).ConfigureAwait(false);
         var lease = new CassandraLease(session, name, owner, logger, sensitive);
         string? holder;
         try

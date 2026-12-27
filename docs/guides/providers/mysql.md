@@ -37,6 +37,11 @@ truth lives.
   compares JSON numbers as doubles, so an integer too long for one is looked for in the column's text as
   well. A required list (or any JSON member) added to a table with rows takes its default as an
   expression, which MySQL accepts from 8.0.13.
+- A `float` is a `FLOAT` column, which both servers send as a text of six digits. Every read takes it as a `DOUBLE` instead
+  (`col * 1E0`), so `1f / 3` comes back as it was saved. A `SELECT` of your own that lists such a column needs the same. A
+  filter that computes with one (`x.Reading * 3f`), or casts a member to one beside another member, needs MySQL 8.0.17 or later,
+  the first that casts to a `FLOAT`. Neither server has infinity: a `float` computed past the largest one is held as `1E150`, which is
+  past any other, and what is computed from that one again is not C#'s.
 - Read shapes on both dialects: shaped includes ranked with `ROW_NUMBER()` (MySQL 8.0, MariaDB
   10.2 or later), relation counts as correlated subqueries, nulls placed by ordering on
   `CASE WHEN col IS NULL` (neither engine has `NULLS FIRST`), `LIMIT`/`OFFSET` pages without a count
@@ -98,6 +103,19 @@ Neither engine has them, and the same migration still means the same:
   Drop it with the index: `ALTER TABLE … DROP INDEX …, DROP COLUMN …`.
 - **`Filtered(x => …)` on an index that is not unique** only says which rows are worth indexing. The index
   covers them all: it answers the same queries and takes more room.
+
+## Migrations
+
+Both engines commit DDL as it runs, so a migration that fails keeps the steps before the failure, and
+[runs again from there](../migrations/index.md#after-a-failure-on-mysql-and-mariadb). Two things follow:
+
+- **An index that is already there** is compared by the server itself: the migration creates the declared
+  one on an empty temporary table with the same columns, and reads both definitions back. The account
+  that migrates needs the `CREATE TEMPORARY TABLES` privilege for it, and only when an index of that name
+  exists. Without it the migration fails with `Access denied for user ... to database`. Grant it and start
+  the application again: a session that is already open does not see the grant.
+- **A table is created with its foreign keys**, in one statement. When it references a table that a later
+  step creates, `foreign_key_checks` is off for that statement and goes back to what it was right after.
 
 ## Honest refusals you may meet
 

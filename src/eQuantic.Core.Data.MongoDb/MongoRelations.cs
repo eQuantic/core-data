@@ -37,7 +37,14 @@ namespace eQuantic.Core.Data.MongoDb;
 ///         driver's synchronous API (every task then completes before it is returned).
 ///     </para>
 /// </summary>
-internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronous, CancellationToken cancellationToken)
+/// <param name="unitOfWork">The unit of work whose collections, filters and session the reads use.</param>
+/// <param name="synchronous">Whether the reads go through the driver's synchronous API.</param>
+/// <param name="cancellationToken">Cancels the reads.</param>
+/// <param name="forWrite">
+///     Whether the predicate is a write's. The reads then go to the primary (<see cref="MongoDecidingReads" />), where the
+///     write itself will look for its documents; a read's follow the client's read preference, as the read does.
+/// </param>
+internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronous, CancellationToken cancellationToken, bool forWrite = false)
 {
     /// <summary>The most related keys a test carries as an <c>$in</c>; past it, the test is a <c>$lookup</c>.</summary>
     public const int MaxInKeys = 10_000;
@@ -228,6 +235,11 @@ internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronou
     private IQueryable<TTarget> Related<TTarget>(LambdaExpression? condition) where TTarget : class
     {
         var collection = unitOfWork.GetCollection<TTarget>();
+        if (forWrite)
+        {
+            collection = collection.OnPrimary();
+        }
+
         var session = unitOfWork.Session;
         var query = session is null ? collection.AsQueryable() : collection.AsQueryable(session);
         if (unitOfWork.GlobalFilter<TTarget>() is { } global)
@@ -313,11 +325,12 @@ internal sealed class MongoRelations(MongoUnitOfWork unitOfWork, bool synchronou
             .Append(new BsonDocument("$project", projection))
             .ToList();
         var pipeline = PipelineDefinition<T, BsonDocument>.Create(stages);
+        var stored = collection.OnPrimary();
         var session = unitOfWork.Session;
         var groups = new Dictionary<string, (bool[] Answers, List<BsonValue> Ids)>(StringComparer.Ordinal);
         using (var cursor = session is null
-                   ? await collection.AggregateAsync(pipeline, cancellationToken: cancellationToken).ConfigureAwait(false)
-                   : await collection.AggregateAsync(session, pipeline, cancellationToken: cancellationToken).ConfigureAwait(false))
+                   ? await stored.AggregateAsync(pipeline, cancellationToken: cancellationToken).ConfigureAwait(false)
+                   : await stored.AggregateAsync(session, pipeline, cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             while (await cursor.MoveNextAsync(cancellationToken).ConfigureAwait(false))
             {

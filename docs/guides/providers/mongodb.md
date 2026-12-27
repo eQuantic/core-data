@@ -164,6 +164,24 @@ the model or `[Entity("lines")]` names their collection. Anything else is part o
 reads through the repositories see the session's writes. Without a transaction, each `Commit` is
 an ordered bulk write per collection — per-document atomicity, the store's own guarantee.
 
+## Reading from secondaries
+
+A client can send its reads to secondaries (`readPreference=secondary` in the connection string) or ask
+for another read concern (`readConcernLevel=majority`). The repositories' reads follow it. The reads that
+decide a write do not: a secondary that lags would decide it on what is no longer true. These always come
+from the primary, at read concern `local`:
+
+- the migration history, so a migration already recorded is not applied again;
+- what a set-based write reads before it writes: the related keys and ids of a
+  [filter across a relation](#filters-across-relations-in-or-lookup), and the documents `UpdateAndGetAsync`
+  updates;
+- the highest number a collection holds, where a new counter starts;
+- the collections and indexes the [drift check](../migrations/tooling.md) compares with the model.
+
+After a failover the new primary has every write that a majority of the replica set acknowledged. A client
+that writes with `w=1` gives that up: a failover can take back a migration's record, and the migration
+then runs again.
+
 ## Registration recap
 
 ```csharp

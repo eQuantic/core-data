@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Collections.Concurrent;
 using eQuantic.Core.Data.MongoDb.Repository;
 using eQuantic.Core.Data.Repository;
@@ -161,6 +162,50 @@ public sealed class MongoReadShapesTests : MongoIntegrationTest
 
         var filtered = await Repo<ShapeInvoice>().GetAllAsync(new QueryOptions<ShapeInvoice>().Where(x => x.Lines.Any(line => line.Quantity > 5)));
         Assert.That(filtered.Select(x => x.Name), Is.EqualTo(new[] { "full" }), "a filter reads the embedded array too");
+    }
+
+    /// <summary>The driver drops the cast, and the double is not the float.</summary>
+    [Test]
+    public async Task A_double_of_an_embedded_line_cast_to_a_float_is_compared_as_CSharp_casts_it()
+    {
+        var invoices = new[] { 2.9, 2.5, double.NaN }.Select(weight =>
+        {
+            var invoice = new ShapeInvoice { Name = $"w{weight}" };
+            invoice.Lines.Add(new ShapeInvoiceLine { ShapeInvoiceId = invoice.Id, Weight = weight, Volume = weight == 2.5 ? null : weight, Written = weight, Exact = double.IsNaN(weight) ? 0 : weight, Whole = weight == 2.9 ? 3 : 2 });
+            return invoice;
+        }).ToArray();
+        invoices[0].Last = invoices[0].Lines[0];
+        await Add(invoices);
+        await Commit();
+        double?[] some = [2.9000000953674316, null];
+
+        foreach (var filter in new Expression<Func<ShapeInvoice, bool>>[]
+                 {
+                     x => x.Lines.Any(line => (float)line.Weight == 2.9f), x => x.Lines.Any(line => (float)line.Weight != 2.9f), x => x.Lines.Any(line => (float)line.Weight > 2.9),
+                     x => x.Lines.Any(line => 2.9 >= (float)line.Weight), x => x.Lines.Any(line => new[] { 2.9f, 7f }.Contains((float)line.Weight)), x => x.Lines.Any(line => some.Contains((float?)line.Volume)),
+                     x => x.Lines.Any(line => (float?)line.Volume == null), x => x.Lines.All(line => (float)line.Weight < 2.9f),
+                 })
+        {
+            var found = await Repo<ShapeInvoice>().GetFilteredAsync(filter);
+            var expected = invoices.Where(filter.Compile()).Select(x => x.Name).ToList();
+
+            Assert.That(expected, Is.Not.Empty.And.Count.LessThan(invoices.Length));
+            Assert.That(found.Select(x => x.Name), Is.EquivalentTo(expected), filter.ToString());
+        }
+
+        // A part that is not there has no number.
+        float?[] none = [null, 7f];
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => (float?)x.Last!.Weight == null)).Count(), Is.EqualTo(2));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => none.Contains((float?)x.Last!.Weight))).Count(), Is.EqualTo(2));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => (float?)x.Last!.Weight != null)).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => (float)x.Last!.Weight == 2.9f)).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+
+        // As many as an application has, and a number held as its text, which is not ordered as it is.
+        var many = Enumerable.Range(0, 5000).Select(each => each + 0.9f).ToArray();
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => many.Contains((float)line.Weight)))).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => (float)line.Exact == 2.9f))).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => (float)line.Whole == 3f))).Select(x => x.Name), Is.EqualTo(new[] { invoices[0].Name }));
+        Assert.That((await Repo<ShapeInvoice>().GetFilteredAsync(x => x.Lines.Any(line => (float)line.Written == 2.5f))).Select(x => x.Name), Is.EqualTo(new[] { invoices[1].Name }));
     }
 
     [Test]

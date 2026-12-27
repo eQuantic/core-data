@@ -15,27 +15,37 @@ public sealed class CassandraMigrationHistory : IMigrationHistory
 
     private readonly ISession _session;
     private readonly string _tableName;
+    private readonly CassandraMigrationOptions? _options;
 
-    /// <summary>Initializes the history over a session.</summary>
+    /// <summary>Initializes the history over a session, with the default <see cref="CassandraMigrationOptions" />.</summary>
     /// <param name="session">The session.</param>
     /// <param name="tableName">The history table name; defaults to <see cref="DefaultTableName" />.</param>
     public CassandraMigrationHistory(ISession session, string? tableName = null)
+        : this(session, tableName, null)
+    {
+    }
+
+    /// <summary>Initializes the history over a session.</summary>
+    /// <param name="session">The session.</param>
+    /// <param name="tableName">The history table name, or <c>null</c> for <see cref="DefaultTableName" />.</param>
+    /// <param name="options">How its statements run, or <c>null</c> for the defaults.</param>
+    public CassandraMigrationHistory(ISession session, string? tableName, CassandraMigrationOptions? options)
     {
         _session = session;
         _tableName = tableName ?? DefaultTableName;
+        _options = options;
     }
 
     /// <inheritdoc />
     public Task EnsureCreatedAsync(CancellationToken cancellationToken = default) =>
-        _session.ExecuteAsync(new SimpleStatement(
-            $"CREATE TABLE IF NOT EXISTS {_tableName} (id text PRIMARY KEY, title text, date timestamp, appliedat timestamp)"));
+        ExecuteAsync($"CREATE TABLE IF NOT EXISTS {_tableName} (id text PRIMARY KEY, title text, date timestamp, appliedat timestamp)");
 
     /// <inheritdoc />
     public async Task<IReadOnlyCollection<string>> GetAppliedIdsAsync(CancellationToken cancellationToken = default)
     {
         try
         {
-            var rows = await _session.ExecuteAsync(new SimpleStatement($"SELECT id FROM {_tableName}")).ConfigureAwait(false);
+            var rows = await ExecuteAsync($"SELECT id FROM {_tableName}").ConfigureAwait(false);
             return rows.Select(row => row.GetValue<string>("id")).ToList();
         }
         catch (InvalidQueryException missing) when (IsMissingTable(missing))
@@ -54,7 +64,9 @@ public sealed class CassandraMigrationHistory : IMigrationHistory
 
     /// <inheritdoc />
     public Task RecordAsync(AppliedMigration migration, CancellationToken cancellationToken = default) =>
-        _session.ExecuteAsync(new SimpleStatement(
-            $"INSERT INTO {_tableName} (id, title, date, appliedat) VALUES (?, ?, ?, ?)",
-            migration.Id, migration.Title, migration.Date, migration.AppliedAt));
+        ExecuteAsync($"INSERT INTO {_tableName} (id, title, date, appliedat) VALUES (?, ?, ?, ?)",
+            migration.Id, migration.Title, migration.Date, migration.AppliedAt);
+
+    private Task<RowSet> ExecuteAsync(string cql, params object?[] values) =>
+        CassandraMigrationStatements.ExecuteAsync(_session, _options, cql, values);
 }

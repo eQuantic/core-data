@@ -33,10 +33,13 @@ internal sealed class MongoValueRenderer(Type document)
 
     private BsonDocument? Ranged(QueryFilter filter) => filter switch
     {
-        ValueFilter values => DateRanges.Over(values, keepsOffsets: false, Beside) is { } range ? Range(range) : null,
+        // What is no number is unequal to any, and in no range.
+        ValueFilter { Operator: ComparisonOperator.NotEqual } values when SingleRange.Over(values, NotHeldOtherwise, hasInfinities: true) is not null =>
+            Ranged(new ValueFilter(values.Left, ComparisonOperator.Equal, values.Right)) is { } equal ? new BsonDocument("$nor", new BsonArray { equal }) : null,
+        ValueFilter values => (SingleRange.Over(values, NotHeldOtherwise, hasInfinities: true) ?? DateRanges.Over(values, keepsOffsets: false, Beside)) is { } range ? Range(range) : null,
         // Each year of a list is a range of its own.
-        ValueInFilter { Values: { Count: > 0 } values } among when values.All(value => value is not null) =>
-            values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value!.GetType())))).ToList() is var ranges
+        ValueInFilter { Values: { Count: > 0 } values } among =>
+            values.Select(value => Ranged(new ValueFilter(among.Value, ComparisonOperator.Equal, new ConstantValue(value, value?.GetType() ?? typeof(object))))).ToList() is var ranges
             && ranges.All(range => range is not null)
                 ? new BsonDocument("$or", new BsonArray(ranges))
                 : null,
@@ -66,6 +69,13 @@ internal sealed class MongoValueRenderer(Type document)
     {
         switch (range)
         {
+            case ConstantFilter known:
+                return new BsonDocument(known.Value ? "$nor" : "$or", new BsonArray { new BsonDocument("_id", new BsonDocument("$in", new BsonArray())) });
+            case ComparisonFilter { Value: null } absent:
+                return new BsonDocument(Field(absent.Member).Name, absent.Operator == ComparisonOperator.Equal ? BsonNull.Value : new BsonDocument("$ne", BsonNull.Value));
+            case ComparisonFilter { Value: double } single:
+                var (number, held) = Field(single.Member);
+                return Representation(held) == BsonType.Double ? new BsonDocument(number, new BsonDocument(Operator(single.Operator), Constant(single.Value))) : null;
             case ComparisonFilter bound:
                 var (field, serializer) = Field(bound.Member);
                 // The server keeps milliseconds: a bound between two of them would be another moment.
@@ -95,9 +105,37 @@ internal sealed class MongoValueRenderer(Type document)
 
     // ---------------------------------------------------------------- tests
 
+    /// <summary>
+    ///     A test of a decimal cast to a double, with the cast in it; <c>null</c> for any other. The other stores take one for the
+    ///     other as C# does, and MongoDB compares the two exactly: the double <c>9.9</c> is a little more than <c>9.9m</c>.
+    /// </summary>
+    public static QueryFilter? Doubled(QueryFilter filter, Type document)
+    {
+        return filter switch
+        {
+            ComparisonFilter { Value: double value } comparison when Cast(comparison.Member) is { } cast =>
+                new ValueFilter(cast, comparison.Operator, new ConstantValue(value, typeof(double))),
+            InFilter among when among.Values.Any(value => value is double) && among.Values.All(value => value is null or double) && Cast(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
+            _ => null,
+        };
+
+        WidenedValue? Cast(string path)
+        {
+            Type? type = document;
+            foreach (var name in path.Split('.'))
+            {
+                type = type?.GetProperty(name)?.PropertyType;
+            }
+
+            return type == typeof(decimal) ? new WidenedValue(new ColumnValue(path, type), typeof(double))
+                : type == typeof(decimal?) ? new WidenedValue(new ColumnValue(path, type), typeof(double?))
+                : null;
+        }
+    }
+
     private BsonValue Test(QueryFilter filter, bool holdsForNull = false)
     {
-        switch (filter)
+        switch (Doubled(filter, document) ?? filter)
         {
             case ConstantFilter known:
                 return known.Value;
@@ -219,6 +257,8 @@ internal sealed class MongoValueRenderer(Type document)
                 return Unwrapped(widened.Type) switch
                 {
                     var type when type == typeof(decimal) => Call("$toDecimal", Value(widened.Operand)),
+                    // Any other number may have more digits than a float.
+                    var type when type == typeof(float) && Unwrapped(widened.Operand.Type) != typeof(float) => Single(Call("$toDouble", Value(widened.Operand))),
                     var type when type == typeof(double) || type == typeof(float) => Call("$toDouble", Value(widened.Operand)),
                     _ => Value(widened.Operand),
                 };
@@ -229,7 +269,7 @@ internal sealed class MongoValueRenderer(Type document)
             case ConditionalValue conditional:
                 return Call("$cond", Test(conditional.Test), Value(conditional.WhenTrue), Value(conditional.Otherwise));
             case ArithmeticValue arithmetic:
-                return Computed(arithmetic);
+                return Unwrapped(arithmetic.Type) == typeof(float) ? Single(Computed(arithmetic)) : Computed(arithmetic);
             case FunctionValue function:
                 // The year of a date, and its day, are read off its own clock.
                 return Computed(OwnDates.OnItsClock(function, OwnDates.Clock));
@@ -237,6 +277,15 @@ internal sealed class MongoValueRenderer(Type document)
                 throw Unsupported(value.GetType().Name);
         }
     }
+
+    /// <summary>
+    ///     The float nearest to a number, as C# rounds what it computes from two: the server computes them as the doubles it holds.
+    ///     A float has 24 binary digits, and none below the 149th after the point. From halfway past the largest it is infinity.
+    /// </summary>
+    private BsonValue Single(BsonValue number) => Bind(number, value => Call("$cond", Call("$eq", value, 0), 0.0,
+        Call("$cond", Call("$gte", Call("$abs", value), 3.4028235677973366E+38), Call("$multiply", value, double.PositiveInfinity),
+            Bind(Call("$pow", 2, Call("$min", 149, Call("$subtract", 23, Call("$floor", Call("$log", Call("$abs", value), 2))))),
+                scale => Call("$divide", Call("$round", Call("$multiply", value, scale), 0), scale)))));
 
     private BsonValue Computed(ArithmeticValue arithmetic)
     {
@@ -426,7 +475,7 @@ internal sealed class MongoValueRenderer(Type document)
     }
 
     /// <summary>How the driver writes a member of the document; <see cref="BsonType.Undefined" /> when it does not say.</summary>
-    private static BsonType Representation(IBsonSerializer serializer) => serializer switch
+    internal static BsonType Representation(IBsonSerializer serializer) => serializer switch
     {
         IRepresentationConfigurable configurable => configurable.Representation,
         IMongoDateStorageSerializer => BsonType.DateTime,

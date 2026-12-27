@@ -148,9 +148,10 @@ public static class RelationalServiceCollectionExtensions
         var scanned = assemblies.Length > 0 ? assemblies : [Assembly.GetCallingAssembly()];
 
         services.TryAddScoped<IMigrationExecutor>(sp => new RelationalMigrationExecutor(
-            sp.GetRequiredService<DbDataSource>(), sp.GetRequiredService<SqlDialect>(), sp.GetRequiredService<RelationalModel>()));
+            sp.GetRequiredService<DbDataSource>(), sp.GetRequiredService<SqlDialect>(), sp.GetRequiredService<RelationalModel>(),
+            sp.GetService<RelationalMigrationOptions>()));
         services.TryAddScoped<IMigrationHistory>(sp => new RelationalMigrationHistory(
-            sp.GetRequiredService<DbDataSource>(), sp.GetRequiredService<SqlDialect>()));
+            sp.GetRequiredService<DbDataSource>(), sp.GetRequiredService<SqlDialect>(), sp.GetService<RelationalMigrationOptions>()));
         services.TryAddScoped<IMigrationRunner>(sp => new RelationalMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(), scanned,
             sp.GetService(typeof(MigrationSource)) as MigrationSource));
@@ -177,9 +178,10 @@ public static class RelationalServiceCollectionExtensions
         services.TryAddSingleton(source);
 
         services.TryAddScoped<IMigrationExecutor>(sp => new RelationalMigrationExecutor(
-            sp.GetRequiredService<DbDataSource>(), sp.GetRequiredService<SqlDialect>(), sp.GetRequiredService<RelationalModel>()));
+            sp.GetRequiredService<DbDataSource>(), sp.GetRequiredService<SqlDialect>(), sp.GetRequiredService<RelationalModel>(),
+            sp.GetService<RelationalMigrationOptions>()));
         services.TryAddScoped<IMigrationHistory>(sp => new RelationalMigrationHistory(
-            sp.GetRequiredService<DbDataSource>(), sp.GetRequiredService<SqlDialect>()));
+            sp.GetRequiredService<DbDataSource>(), sp.GetRequiredService<SqlDialect>(), sp.GetService<RelationalMigrationOptions>()));
         services.TryAddScoped<IMigrationRunner>(sp => new RelationalMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(),
             [], sp.GetRequiredService<MigrationSource>()));

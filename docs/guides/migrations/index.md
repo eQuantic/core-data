@@ -53,7 +53,8 @@ is the AOT-safe one.
 
 The runner discovers migrations in the given assemblies, orders them by timestamp, applies each
 **once** and records it in the history (a `_migrations` table/collection/container per store).
-Re-running is a no-op.
+Re-running is a no-op. On MongoDB the history is read from the primary, even when the application
+[reads from secondaries](../providers/mongodb.md#reading-from-secondaries).
 
 ### Several instances starting together
 
@@ -92,6 +93,71 @@ A `Run` step's SQL takes part in the transaction through the context:
 command made with `Connection.CreateCommand()` and no `Transaction` is refused there. A statement
 that cannot run inside a transaction (PostgreSQL's `CREATE INDEX CONCURRENTLY`) does not belong in a
 migration on these engines.
+
+### A step that takes long
+
+The work of a migration grows with the table: an index over some millions of rows can take minutes. So on
+the relational engines a migration's commands do not take the command timeout the connection string gives
+a query, 30 seconds unless it says otherwise. Each one waits **10 minutes**, or as long as the connection
+string says when that is longer. Register the options to state another limit, which then stands whether
+it is shorter or longer:
+
+```csharp
+services.AddSingleton(new RelationalMigrationOptions { CommandTimeout = TimeSpan.FromHours(1) });   // Timeout.InfiniteTimeSpan for no limit
+```
+
+- **What it covers.** The steps, the catalogue they read, the history, each attempt at the runner's lock,
+  and the checks a PostgreSQL transaction defers to its commit. The wait for another instance to finish
+  its run has no limit, since it lasts as long as that run's migrations do.
+- **In a `Run` step**, make the command with `context.AsRelational().CreateCommand(sql)`. One made with
+  `Connection.CreateCommand()` waits only as long as the connection string says.
+- **When it runs out**, the run fails and the migration is not recorded. On PostgreSQL and SQL Server
+  nothing of it stays, and on MySQL and MariaDB [it goes on from what is there](#after-a-failure-on-mysql-and-mariadb).
+
+A step may also be slow because it waits for a table another session is using, and meanwhile every query
+that arrives after it waits behind it. To bound that wait apart from the work, make it the migration's
+first step:
+
+```csharp
+.Run(async (context, ct) =>
+{
+    // PostgreSQL. On SQL Server: SET LOCK_TIMEOUT 5000. On MySQL and MariaDB: SET SESSION lock_wait_timeout = 5
+    await using var command = context.AsRelational().CreateCommand("SET LOCAL lock_timeout = '5s'");
+    await command.ExecuteNonQueryAsync(ct);
+})
+```
+
+On Cassandra each statement of a migration waits 2 minutes for its answer, not the 12 seconds the driver
+gives a query, and `CassandraMigrationOptions.StatementTimeout` changes that. A migration that fails there
+keeps the steps before the failure, the step that timed out may still take effect, and running it again
+finds what is already done: see [Migrations on Cassandra](../providers/cassandra.md#migrations).
+
+### After a failure on MySQL and MariaDB
+
+These two keep the steps before the failure, and the step the client gave up on may still take effect: a
+server at work does not notice that nobody waits for it. Run the migration again. Its steps find what is
+already done:
+
+- The evolution steps read the catalogue first, as [below](#steps-on-a-database-created-from-a-newer-model).
+- `Index` and `CompositeIndex` pass when the table has that very index: its name, its columns with their
+  order and directions, its uniqueness and its filter. The server refuses any other of that name, also
+  one made by hand that differs by a comment alone. Comparing them
+  [takes a privilege](../providers/mysql.md#migrations), `CREATE TEMPORARY TABLES`.
+- `EnsureCollection` creates a table and its foreign keys in one statement, so no table is left without
+  them. A migration that ends with a table it ensured referencing one that does not exist fails, naming
+  both, until something creates it.
+- `ConvertField`, `ResizeField` and `Update` say the same thing again.
+- A `Run` step runs whole again. Write it so that it can, or give it a migration of its own.
+
+Do not put in one migration a step that would act on what a later one leaves:
+
+- A `DropField` of `note` and then a `RenameField` to `note` **lose the renamed values** on a second run,
+  which drops the column the first one renamed. `DropCollection("b")` and then `RenameCollection("a", "b")`
+  lose the table the same way.
+- A migration that renames something and then gives the old name to something new cannot tell the two apart
+  when it runs again, and fails.
+
+Split into two migrations, the first step is recorded before the second runs.
 
 ## Adopting a schema that exists: baselines
 
@@ -160,12 +226,16 @@ step passes over what is already as it would leave it:
 | `RenameField` | the old name is gone and the new one exists | the document does not have the old name | the item does not have the old name |
 | `RenameCollection` | the old table is gone and the new one exists | the old collection is gone and the new one exists | [refused](#store-honesty-in-migrations) |
 | `DropCollection` | the table does not exist | the collection does not exist | the container does not exist, and its database does |
+| `Index`, `CompositeIndex` | on MySQL and MariaDB, the table has the same index, under the same name | the collection has the same index, under the same name | the container has the same composite index |
 
 On MongoDB and Cosmos DB a field's step goes document by document. One that holds both names of a
 `RenameField` keeps the old name's value, under the new name.
 
 Any other step whose starting point is neither (both names exist, say) still fails. The same migrations
 therefore take a new database and an old one to the same schema, on every engine.
+
+Cassandra holds its `AddField`, `DropField`, `RenameField` and `DropCollection` to the same table, with one
+more condition: a column `AddField` finds has to have the type the model declares, or the step fails.
 
 On a relational store, `AddField` adds the column the way `EnsureCollection()` would have created it:
 the type the model declares for that member, facets included (`varchar(n)`, `numeric(p,s)`), so the

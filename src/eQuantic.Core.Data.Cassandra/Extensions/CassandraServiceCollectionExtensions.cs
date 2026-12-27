@@ -28,18 +28,26 @@ public static class CassandraServiceCollectionExtensions
     public static IServiceCollection AddCassandraSession(this IServiceCollection services, string keyspace,
         string[] contactPoints, int port = 9042, int replicationFactor = 1)
     {
-        services.TryAddSingleton<ISession>(_ =>
+        services.TryAddSingleton<ISession>(sp =>
         {
             var cluster = Cluster.Builder().AddContactPoints(contactPoints).WithPort(port).Build();
             var session = cluster.Connect();
-            session.Execute(
-                $"CREATE KEYSPACE IF NOT EXISTS {keyspace} WITH replication = {{'class':'SimpleStrategy','replication_factor':{replicationFactor}}}");
+            CreateKeyspaceAsync(session, keyspace, replicationFactor, sp.GetService<CassandraMigrationOptions>()).GetAwaiter().GetResult();
             session.ChangeKeyspace(keyspace);
             return session;
         });
 
         return services;
     }
+
+    /// <summary>
+    ///     Creates the keyspace when it does not exist, waiting as long as any schema change
+    ///     (<see cref="CassandraMigrationOptions.StatementTimeout" />). The session's synchronous <c>Execute</c> gives up
+    ///     after a minute whatever the statement says.
+    /// </summary>
+    internal static Task CreateKeyspaceAsync(ISession session, string keyspace, int replicationFactor, CassandraMigrationOptions? options) =>
+        CassandraMigrationStatements.ExecuteAsync(session, options,
+            $"CREATE KEYSPACE IF NOT EXISTS {keyspace} WITH replication = {{'class':'SimpleStrategy','replication_factor':{replicationFactor}}}");
 
     /// <summary>Registers the entity model and the generic repositories over the <see cref="CassandraDefaultUnitOfWork" />.</summary>
     /// <param name="services">The service collection.</param>
@@ -102,8 +110,9 @@ public static class CassandraServiceCollectionExtensions
         var scanned = assemblies.Length > 0 ? assemblies : [Assembly.GetCallingAssembly()];
 
         services.TryAddScoped<IMigrationExecutor>(sp => new CassandraMigrationExecutor(
-            sp.GetRequiredService<ISession>(), sp.GetRequiredService<CassandraModel>()));
-        services.TryAddScoped<IMigrationHistory>(sp => new CassandraMigrationHistory(sp.GetRequiredService<ISession>()));
+            sp.GetRequiredService<ISession>(), sp.GetRequiredService<CassandraModel>(), sp.GetService<CassandraMigrationOptions>()));
+        services.TryAddScoped<IMigrationHistory>(sp => new CassandraMigrationHistory(
+            sp.GetRequiredService<ISession>(), null, sp.GetService<CassandraMigrationOptions>()));
         services.TryAddScoped<IMigrationRunner>(sp => new CassandraMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(), scanned,
             sp.GetService(typeof(MigrationSource)) as MigrationSource,
@@ -129,8 +138,9 @@ public static class CassandraServiceCollectionExtensions
         services.TryAddSingleton(source);
 
         services.TryAddScoped<IMigrationExecutor>(sp => new CassandraMigrationExecutor(
-            sp.GetRequiredService<ISession>(), sp.GetRequiredService<CassandraModel>()));
-        services.TryAddScoped<IMigrationHistory>(sp => new CassandraMigrationHistory(sp.GetRequiredService<ISession>()));
+            sp.GetRequiredService<ISession>(), sp.GetRequiredService<CassandraModel>(), sp.GetService<CassandraMigrationOptions>()));
+        services.TryAddScoped<IMigrationHistory>(sp => new CassandraMigrationHistory(
+            sp.GetRequiredService<ISession>(), null, sp.GetService<CassandraMigrationOptions>()));
         services.TryAddScoped<IMigrationRunner>(sp => new CassandraMigrationRunner(
             sp.GetRequiredService<IMigrationExecutor>(), sp.GetRequiredService<IMigrationHistory>(),
             [], sp.GetRequiredService<MigrationSource>(), sp.GetService<ILockingUnitOfWork>()));
