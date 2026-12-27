@@ -5,6 +5,7 @@ using DotNet.Testcontainers.Containers;
 using eQuantic.Core.Data.TestInfrastructure;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using MongoDB.Driver.Core.Events;
 
 namespace eQuantic.Core.Data.MongoDb.Tests;
 
@@ -86,10 +87,29 @@ internal sealed class MongoLaggingReplicaSet(bool voting, int secondaries = 1) :
     public void EnsureAvailable() => TestDatabase.EnsureStarted("The MongoDB replica set", _startupError);
 
     /// <summary>A client that knows every node, as an application's does.</summary>
-    /// <param name="options">The connection string's options, such as <c>readPreference=secondary</c>.</param>
-    public MongoClient Client(string options) =>
-        Keep(new MongoClient($"mongodb://{string.Join(',', _secondaries.Prepend(_primary).Select(port => $"127.0.0.1:{port}"))}" +
-                             $"/?replicaSet=rs0&serverSelectionTimeoutMS=10000&{options}"));
+    /// <param name="options">The connection string's options, such as <c>readPreference=secondary</c>, or none.</param>
+    /// <param name="sent">
+    ///     Told of every command the client sends, and whether the primary got it; or <c>null</c>. The <c>isMaster</c> the
+    ///     driver opens a connection with is not one of them.
+    /// </param>
+    public MongoClient Client(string options, Action<BsonDocument, bool>? sent = null)
+    {
+        var settings = MongoClientSettings.FromConnectionString(
+            $"mongodb://{string.Join(',', _secondaries.Prepend(_primary).Select(port => $"127.0.0.1:{port}"))}" +
+            $"/?replicaSet=rs0&serverSelectionTimeoutMS=10000{(options.Length == 0 ? "" : "&" + options)}");
+        if (sent is not null)
+        {
+            settings.ClusterConfigurator = cluster => cluster.Subscribe<CommandStartedEvent>(started =>
+            {
+                if (started.CommandName != "isMaster")
+                {
+                    sent(started.Command.DeepClone().AsBsonDocument, started.ConnectionId.ServerId.EndPoint is IPEndPoint endpoint && endpoint.Port == _primary);
+                }
+            });
+        }
+
+        return Keep(new MongoClient(settings));
+    }
 
     /// <summary>The database as the primary has it, asked directly: after a failover, the one that was elected.</summary>
     public IMongoDatabase OnPrimaryNode(string database) => Direct(_primary).GetDatabase(database);

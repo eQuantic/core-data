@@ -256,12 +256,32 @@ public class SqlServerDialect : SqlDialect
     }
 
     /// <inheritdoc />
+    internal override bool MayHold(object? value) => value switch
+    {
+        double number => double.IsFinite(number),
+        float number => !float.IsNaN(number),
+        _ => true,
+    };
+
+    /// <summary>What stands for a float's infinity: past any float, multiplied by one or divided by one, and still a double when squared.</summary>
+    private const double Infinite = 1E150;
+
+    /// <inheritdoc />
+    internal override object? Compared(object? value) =>
+        value is float number && float.IsInfinity(number) ? Math.CopySign(Infinite, number) : base.Compared(value);
+
+    /// <inheritdoc />
+    internal override object? Computed(object value) => Compared(value);
+
+    /// <inheritdoc />
     /// <remarks>
     ///     SQL Server booleans are <c>bit</c>: literals inline as <c>1</c>/<c>0</c>. Text inlines as Unicode
-    ///     (<c>N'…'</c>), as a bound value travels: a plain literal would pass through the database's code page.
+    ///     (<c>N'…'</c>), as a bound value travels: a plain literal would pass through the database's code page. A float is
+    ///     cast: <c>1E-05</c> alone is a double.
     /// </remarks>
     public override string Literal(object? value) => value switch
     {
+        float single => $"CAST({((double)single).ToString("E16", global::System.Globalization.CultureInfo.InvariantCulture)} AS real)",
         bool flag => flag ? "1" : "0",
         string text => TextLiteral(text),
         _ => base.Literal(value),
@@ -337,11 +357,36 @@ public class SqlServerDialect : SqlDialect
 
     /// <inheritdoc />
     /// <remarks>
+    ///     Two floats are computed as floats, and one that was cast from a double as the double it is held as: a float past the
+    ///     largest fails the statement, and the server has no infinity. <see cref="Infinite" /> stands for it.
+    /// </remarks>
+    internal override string InItsDigits(string value, Type type, bool casts, bool alone) =>
+        !casts || (Nullable.GetUnderlyingType(type) ?? type) != typeof(float) ? value
+        : value.Length <= (alone ? LongestWrittenAlone : LongestWrittenAgain) ? Single(value)
+        // Written once, by its half: one past the largest float is past it still, and one past twice as much fails the statement.
+        : alone ? $"(CAST(CAST({value} * 5E-1 AS real) AS float) * 2E0)"
+        // The optimizer writes a subquery's value wherever its name is, but for one it aggregates.
+        : $"(SELECT {Single("r.n")} FROM (SELECT MAX(q.m) AS n FROM (VALUES ({value})) AS q(m)) AS r)";
+
+    /// <summary>How long a number is written again in a check, which takes no subquery.</summary>
+    private const int LongestWrittenAlone = 8000;
+
+    /// <inheritdoc />
+    internal override bool AggregatesSubqueries => false;
+
+    /// <summary>The float a double is. The server has the largest one end where its digits do, and C# halfway to the next.</summary>
+    private static string Single(string number) =>
+        $"ISNULL(CAST(TRY_CAST({number} AS real) AS float), SIGN({number}) * CASE WHEN ABS({number}) < 3.4028235677973366E38 THEN 3.4028234663852886E38 ELSE 1E150 END)";
+
+    /// <inheritdoc />
+    /// <remarks>
     ///     Decimal arithmetic has 38 digits to share, and what the operands claim before the point the quotient loses after
     ///     it: a whole number becomes a decimal with room for its twenty digits and no more.
     /// </remarks>
     internal override string Widened(string value, Type from, Type to) =>
-        to == typeof(decimal) ? $"CAST({value} AS decimal(20, 0))" : base.Widened(value, from, to);
+        WidenedValue.Drops(from, to) && from != typeof(decimal) && from != typeof(decimal?)
+            ? Single(value)
+            : to == typeof(decimal) ? $"CAST({value} AS decimal(20, 0))" : base.Widened(value, from, to);
 
     /// <inheritdoc />
     public override string SqlType(Type type)

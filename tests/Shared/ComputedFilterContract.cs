@@ -6,6 +6,7 @@ using eQuantic.Core.Data.Relational.Extensions;
 using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Core.Data.Repository.Read;
+using eQuantic.Core.Data.Repository.Write;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace eQuantic.Core.Data.ComputedFilters.Contract;
@@ -62,6 +63,9 @@ public abstract class ComputedFilterContract
     /// <summary>What the engine under test is known not to compute as C# does, by the shape's name; each is refused.</summary>
     protected virtual IReadOnlySet<string> Refused => new HashSet<string>();
 
+    /// <summary>Whether what is computed again from a float past the largest one is infinite still, as C#'s is.</summary>
+    protected virtual bool KeepsInfinity => true;
+
     // ---------------------------------------------------------------- reads
 
     /// <summary>Every shape.</summary>
@@ -89,6 +93,227 @@ public abstract class ComputedFilterContract
             var found = await Shipments(scope).GetFilteredAsync(filter.Filter);
             Assert.That(ComputedFilterShapes.Difference(filter.Text, found.Select(row => row.Id), rows.Where(filter.InMemory)), Is.Null);
         }
+    }
+
+    [Test]
+    public async Task A_double_no_float_has_is_compared_as_the_float_C_sharp_casts_it_to()
+    {
+        using var scope = (await SeededAsync())();
+        await Shipments(scope).AddRangeAsync(ComputedFilterShapes.Extremes());
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.Multiple(async () =>
+        {
+            foreach (var filter in ComputedFilterShapes.AskedOfExtremes())
+            {
+                var found = (await Shipments(scope).GetFilteredAsync(filter)).Where(row => row.Code == "extreme").Select(row => row.Id);
+                Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found, ComputedFilterShapes.Extremes().Where(filter.Compile())), Is.Null);
+            }
+        });
+    }
+
+    /// <summary>Each step of a chain is rounded, which writes it more than once: a statement that grew by as much each time would not run.</summary>
+    [Test]
+    public async Task A_long_chain_of_floats_is_rounded_at_each_step_as_CSharp_does()
+    {
+        using var scope = (await SeededAsync())();
+        await Shipments(scope).AddRangeAsync(ComputedFilterShapes.Extremes());
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => ((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 0.1f) * 0.9f) == ((((((((2.9f * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 0.1f) * 0.9f)),
+                     x => ((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 0.1f) * 0.9f) > 3f,
+                 })
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var found = (await Shipments(scope).GetFilteredAsync(filter)).Where(row => row.Code == "extreme").Select(row => row.Id);
+            var expected = ComputedFilterShapes.Extremes().Where(filter.Compile()).ToList();
+
+            Assert.That(expected, Is.Not.Empty);
+            Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found, expected), Is.Null);
+            Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
+        }
+
+        // An aggregate takes no subquery on every engine.
+        Expression<Func<Shipment, float>> chain = x => (((((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 1f) * 0.9f) - 0.25f) * 1.2f) + 3f) * 0.3f;
+        var seeded = new QueryOptions<Shipment>().Where(x => x.Code != "extreme");
+        Assert.That(await Shipments(scope).SumAsync(chain, seeded), Is.EqualTo(InMemory().Sum(chain.Compile())).Within(0.01f));
+        Assert.That(await ((IAggregateReadRepository<Shipment>)Shipments(scope)).MaxAsync(chain, seeded), Is.EqualTo(InMemory().Max(chain.Compile())));
+        // A row past the largest float fails no other.
+        var greatest = await ((IAggregateReadRepository<Shipment>)Shipments(scope)).MaxAsync(chain);
+        Assert.That(KeepsInfinity ? float.IsPositiveInfinity(greatest) : greatest > 1e38f, $"{greatest}");
+        var most = InMemory().Max(chain.Compile());
+        Assert.That((await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(rows => rows.Where(row =>
+            row.Code != "extreme" && rows.Where(other => other.Code != "extreme").Max(x => (((((((((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f) + 1f) * 0.9f) - 0.25f) * 1.2f) + 3f) * 0.3f) == most)))).Count(), Is.EqualTo(InMemory().Count));
+    }
+
+    /// <summary>The largest double is a limit an application writes for none, and no infinity.</summary>
+    [Test]
+    public async Task A_double_is_compared_with_an_infinity_the_store_may_not_have()
+    {
+        using var scope = (await SeededAsync())();
+        var (most, least, few) = (ComputedFilterShapes.Rows()[0], ComputedFilterShapes.Rows()[0], ComputedFilterShapes.Rows()[0]);
+        (most.Id, most.Weight, most.Volume) = ("most", double.MaxValue, double.MaxValue);
+        (least.Id, least.Weight, least.Volume) = ("least", double.MinValue, double.MinValue);
+        (few.Id, few.Volume) = ("few", null);
+        await Shipments(scope).AddRangeAsync([most, least, few]);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        var rows = InMemory().Concat([most, least, few]).ToList();
+        foreach (var bound in new[] { double.PositiveInfinity, double.NegativeInfinity })
+        {
+            foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                     {
+                         x => x.Weight < bound, x => x.Weight <= bound, x => x.Weight > bound, x => x.Weight >= bound, x => x.Weight == bound, x => x.Weight != bound,
+                         x => x.Volume < bound, x => x.Volume <= bound, x => x.Volume > bound, x => x.Volume >= bound, x => x.Volume == bound, x => x.Volume != bound,
+                         x => !(x.Volume < bound), x => !(x.Volume >= bound), x => !(x.Weight == bound),
+                     })
+            {
+                var found = (await Shipments(scope).GetFilteredAsync(filter)).Select(row => row.Id);
+
+                Assert.That(found, Is.EquivalentTo(rows.Where(filter.Compile()).Select(row => row.Id)), $"{filter}, {bound}");
+            }
+        }
+
+        var all = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(set => set.Where(row => set.Max(other => other.Weight) < double.PositiveInfinity)));
+        Assert.That(all.Count(), Is.EqualTo(rows.Count));
+        Assert.That(await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(set => set.Where(row => set.Max(other => other.Weight) == double.PositiveInfinity))), Is.Empty);
+    }
+
+    /// <summary>Nor does a check, whose values are written in it.</summary>
+    [Test]
+    public async Task A_rule_over_a_double_cast_to_a_float_is_created_and_held()
+    {
+        double? most = 2.9;
+        using var scope = (await SeededAsync(declare: shipment => shipment
+            .Check("ck_shipments_number", x => (float)x.Weight >= float.NegativeInfinity && (float)x.Weight <= float.PositiveInfinity)
+            .Check("ck_shipments_chain", x => (((((float)x.Weight * 0.7f) + 1f) * 1.3f) - 0.5f) * 1.1f < 1000f)
+            .Check("ck_shipments_most", x => x.Quantity != 77 || !((float)x.Weight > most))))();
+
+        foreach (var (quantity, weight, rule) in new[] { (1, 5000, "ck_shipments_chain"), (77, 2.9, "ck_shipments_most") })
+        {
+            var refused = ComputedFilterShapes.Rows()[0];
+            (refused.Id, refused.Quantity, refused.Weight) = ("refused", quantity, weight);
+            using var other = scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            await Shipments(other).AddAsync(refused);
+            var refusal = Assert.CatchAsync(() => other.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync(), rule);
+
+            Assert.That(refusal!.ToString(), Does.Contain(rule));
+        }
+    }
+
+    /// <summary>What the queried set answers is cast as a member is.</summary>
+    [Test]
+    public async Task A_double_of_the_queried_set_cast_to_a_float_is_compared_as_CSharp_casts_it()
+    {
+        using var scope = await ReadingAsync();
+        foreach (var customization in new Func<IQueryable<Shipment>, IQueryable<Shipment>>[]
+                 {
+                     rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) == 2.9f),
+                     rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) > 2.9),
+                     rows => rows.Where(row => !((float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) != 2.9f)),
+                     rows => rows.Where(row => (float?)rows.Max(other => other.Weight) != null && (float?)rows.Where(other => other.Code == "none").Max(other => other.Volume) == null),
+                     rows => rows.Where(row => (float)rows.Max(other => other.Weight) <= float.PositiveInfinity && (float)rows.Max(other => other.Weight) > float.NegativeInfinity),
+                     rows => rows.Where(row => (float)rows.Max(other => other.Weight) != float.PositiveInfinity && (float?)rows.Max(other => other.Volume) < float.PositiveInfinity),
+                 })
+        {
+            var found = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(customization));
+            Assert.That(found.Count(), Is.EqualTo(InMemory().Count));
+        }
+
+        Assert.That(await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithBeforeCustomization(
+            rows => rows.Where(row => (float)rows.Where(other => other.Weight < 10).Max(other => other.Weight) != 2.9f))), Is.Empty);
+    }
+
+    /// <summary>What a converter writes orders in its own way: a cast of it is no range of the column, and is refused rather than answered wrong.</summary>
+    [Test]
+    public async Task A_double_a_converter_writes_is_not_cast_as_if_the_column_held_it()
+    {
+        using var scope = (await SeededAsync(declare: shipment => shipment.Converts(x => x.Weight, weight => -weight, held => -held)))();
+        Expression<Func<Shipment, bool>> filter = x => (float)x.Weight > 2f;
+
+        Assert.ThrowsAsync<NotSupportedException>(() => Shipments(scope).GetFilteredAsync(filter));
+        var found = await Shipments(scope).GetFilteredAsync(filter, new QueryOptions<Shipment>().AllowClientEvaluation());
+
+        var expected = InMemory().Where(filter.Compile()).ToList();
+        Assert.That(expected, Is.Not.Empty.And.Count.LessThan(InMemory().Count));
+        Assert.That(ComputedFilterShapes.Difference("a cast of a converted double", found.Select(row => row.Id), expected), Is.Null);
+    }
+
+    /// <summary>A server that writes a float as a text of six digits has it read as another one.</summary>
+    [Test]
+    public async Task A_float_is_read_as_it_was_written()
+    {
+        using var scope = await ReadingAsync();
+        var (rows, written) = (InMemory(), InMemory().ToDictionary(row => row.Id));
+
+        foreach (var row in await Shipments(scope).GetAllAsync())
+        {
+            Assert.That((row.Draft, row.Keel), Is.EqualTo((written[row.Id].Draft, written[row.Id].Keel)), $"{row.Id}, whole");
+        }
+
+        foreach (var row in await Shipments(scope).GetMappedAsync(x => new { x.Id, x.Draft, Deep = x.Keel }))
+        {
+            Assert.That((row.Draft, row.Deep), Is.EqualTo((written[row.Id].Draft, written[row.Id].Keel)), $"{row.Id}, mapped");
+        }
+
+        var one = await Shipments(scope).GetAsync(rows[4].Id);
+        Assert.That(one!.Draft, Is.EqualTo(1f / 3), "by its key");
+        Assert.That((await Shipments(scope).GetMappedAsync(x => x.Draft)).Distinct().Order(), Is.EqualTo(rows.Select(row => row.Draft).Distinct().Order()), "alone");
+        Assert.That((await Shipments(scope).GetPagedAsync(new PageRequest(1, 200), new QueryOptions<Shipment>().OrderBy(x => x.Id))).Items.Select(row => row.Draft), Is.EqualTo(rows.OrderBy(row => row.Id, StringComparer.Ordinal).Select(row => row.Draft)), "in a page");
+
+        // Not a digit less for what the store works out of them.
+        var (repository, third) = (Shipments(scope), 1f / 3);
+        var thirds = new QueryOptions<Shipment>().Where(x => x.Draft == third);
+        var aggregates = (IAggregateReadRepository<Shipment>)repository;
+        Assert.That(await aggregates.MaxAsync(x => x.Draft, thirds), Is.EqualTo(third), "the largest");
+        Assert.That(await aggregates.MinAsync(x => x.Draft * 1f, thirds), Is.EqualTo(third), "the smallest of what is computed");
+        Assert.That(await repository.SumAsync(x => x.Draft, new QueryOptions<Shipment>().Where(x => x.Id == rows[4].Id)), Is.EqualTo(third), "a sum");
+        Assert.That(await repository.SumAsync(x => x.Draft * 1f, new QueryOptions<Shipment>().Where(x => x.Id == rows[4].Id)), Is.EqualTo(third), "a sum of what is computed");
+        Assert.That(await ((IDistinctReadRepository<Shipment>)repository).GetDistinctAsync(x => x.Draft, options: thirds), Is.EqualTo(new[] { third }), "distinct");
+        var grouped = await ((IGroupedReadRepository<Shipment>)repository).GroupByAsync(x => x.Draft, g => new { g.Key, Most = g.Max(x => x.Draft), Count = g.Count() }, g => g.Max(x => x.Draft) == third);
+        Assert.That(grouped.Select(group => (group.Key, group.Most, group.Count)), Is.EqualTo(new[] { (third, third, rows.Count(row => row.Draft == third)) }), "in a group");
+
+        var unions = (IUnionQueryRunner)scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        var joined = await unions.UnionAsync(UnionQuery.All(
+            Union.Of<Shipment>().Where(x => x.Draft == third).Select(x => new Tolled { Toll = x.Draft }), Union.Of<Carrier>().Select(x => new Tolled { Toll = x.Toll })).OrderBy(row => row.Toll));
+        Assert.That(joined.Select(row => row.Toll).Distinct(), Is.EqualTo(new[] { third }), "in a union");
+    }
+
+    private sealed class Tolled
+    {
+        public float Toll { get; set; }
+    }
+
+    [Test]
+    public async Task A_float_of_a_related_row_is_read_as_it_was_written()
+    {
+        using var scope = await ReadingAsync();
+        var (third, large) = (1f / 3, 16_777_215f);
+
+        var included = (await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(nameof(Shipment.Carrier), nameof(Shipment.Legs)))).ToList();
+        Assert.That(included.Where(row => row.Carrier is not null).Select(row => row.Carrier!.Toll).Distinct(), Is.EqualTo(new[] { third }), "a reference");
+        Assert.That(included.SelectMany(row => row.Legs ?? []).Select(leg => leg.Toll).Distinct(), Is.EqualTo(new[] { large }), "a list");
+        var shaped = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(x => x.Legs, legs => legs.OrderBy(leg => leg.Id).Take(1)));
+        Assert.That(shaped.SelectMany(row => row.Legs ?? []).Select(leg => leg.Toll).Distinct(), Is.EqualTo(new[] { large }), "the first of a list");
+        Assert.That((await Shipments(scope).GetMappedAsync(x => new { x.CarrierId, x.Carrier!.Toll })).Where(row => row.CarrierId != null).Select(row => row.Toll).Distinct(), Is.EqualTo(new[] { third }), "mapped");
+    }
+
+    [Test]
+    public async Task A_float_a_write_answers_with_is_the_one_written()
+    {
+        using var scope = (await SeededAsync())();
+        var (repository, third) = (Shipments(scope), 1f / 3);
+        var row = InMemory()[0];
+
+        var kept = await ((IUpsertRepository<Shipment, string>)repository).UpsertAsync(new Shipment { Id = "new", Code = "n", Draft = third, Keel = 16_777_215f });
+        Assert.That((kept.Draft, kept.Keel), Is.EqualTo((third, 16_777_215f)), "an upsert");
+        var updated = await ((IReturningUpdateRepository<Shipment, string>)repository).UpdateAndGetAsync(x => x.Id == row.Id, x => new Shipment { Draft = x.Draft * 3f, Keel = third });
+        Assert.That(updated.Select(each => (each.Draft, each.Keel)), Is.EqualTo(new[] { (row.Draft * 3f, (float?)third) }), "an update");
+
+        // What is read is saved again as it was.
+        var read = await repository.GetAsync("new");
+        await repository.ModifyAsync(read!);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.That(await repository.CountAsync(new QueryOptions<Shipment>().Where(x => x.Id == "new" && x.Draft == third && x.Keel == 16_777_215f)), Is.EqualTo(1), "saved again");
     }
 
     /// <summary>With the machine in UTC, where CI once ran, a date of its own zone is any other one.</summary>
@@ -181,6 +406,58 @@ public abstract class ComputedFilterContract
             var refusal = Assert.CatchAsync(() => other.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync(), rule);
 
             Assert.That(refusal!.ToString(), Does.Contain(rule));
+        }
+    }
+
+    /// <summary>MySQL and SQL Server have no NaN, and refuse it as a parameter: no row of theirs is one.</summary>
+    [Test]
+    public async Task A_list_with_a_float_that_is_no_number_is_asked_for_the_others()
+    {
+        using var scope = await ReadingAsync();
+        var rows = InMemory();
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => new[] { 2.5, double.NaN }.Contains(x.Draft), x => !new[] { 0.1f, float.NaN }.Contains(x.Draft), x => new float?[] { 0.7f, float.PositiveInfinity, null }.Contains(x.Keel),
+                     x => new[] { 2.5f, float.NaN }.Contains(x.Draft * 1f), x => new[] { double.NaN, rows[0].Weight }.Contains(x.Weight),
+                 })
+        {
+            var expected = rows.Where(filter.Compile()).Select(row => row.Id).ToList();
+            Assert.That(expected, Has.Count.InRange(1, rows.Count - 1), $"{filter}: what no row, or every row, passes proves nothing");
+            Assert.That((await Shipments(scope).GetFilteredAsync(filter)).Select(row => row.Id), Is.EquivalentTo(expected), filter.ToString());
+        }
+
+        Assert.That(await Shipments(scope).CountAsync(new QueryOptions<Shipment>().Where(x => new[] { float.NaN }.Contains(x.Draft))), Is.Zero);
+    }
+
+    /// <summary>A rule has its number written in it, where a server may read <c>0.1</c> as a decimal, and <c>1E-05</c> as a double.</summary>
+    [Test]
+    public async Task A_rule_over_a_float_holds_a_row_as_it_is_written()
+    {
+        using var scope = (await SeededAsync(declare: shipment => shipment
+            .Check("ck_shipments_light", x => x.Code != "light" || x.Keel <= 0.1f)
+            .Check("ck_shipments_small", x => x.Code != "light" || x.Draft == 0.00001f)
+            .Check("ck_shipments_folded", x => x.Code != "light" || x.Keel * 0.7f == 0.1f * 0.7f || x.Keel == 0.2f)))();
+
+        Assert.That(await RefusalAsync(0.00001f, 0.1f), Is.Null, "a row that keeps them all");
+        Assert.That(await RefusalAsync(0.00001f, 0.2f), Does.Contain("ck_shipments_light"));
+        Assert.That(await RefusalAsync(0.00002f, 0.1f), Does.Contain("ck_shipments_small"));
+        Assert.That(await RefusalAsync(0.00001f, 0.05f), Does.Contain("ck_shipments_folded"));
+
+        async Task<string?> RefusalAsync(float draft, float keel)
+        {
+            var light = ComputedFilterShapes.Rows()[0];
+            (light.Id, light.Code, light.Draft, light.Keel) = ($"light{draft}{keel}", "light", draft, keel);
+            using var other = scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            await Shipments(other).AddAsync(light);
+            try
+            {
+                await other.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+                return null;
+            }
+            catch (Exception refusal)
+            {
+                return refusal.ToString();
+            }
         }
     }
 

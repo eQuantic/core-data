@@ -1,3 +1,4 @@
+using eQuantic.Core.Data.Repository.Read;
 using System.Linq.Expressions;
 using eQuantic.Core.Data.ComputedFilters.Contract;
 using eQuantic.Core.Data.Query;
@@ -66,6 +67,65 @@ public sealed class MongoComputedFilterTests : MongoIntegrationTest
         .. ComputedFilterShapes.Numbers(), .. ComputedFilterShapes.Mathematics(), .. ComputedFilterShapes.Texts(), .. ComputedFilterShapes.Dated(),
         .. ComputedFilterShapes.AcrossAReference().Where(AgainstValues),
     ];
+
+    [Test]
+    public async Task A_double_no_float_has_is_compared_as_the_float_C_sharp_casts_it_to()
+    {
+        using var scope = (await SeededAsync(absent: false)).NewScope();
+        await Shipments(scope).AddRangeAsync(ComputedFilterShapes.Extremes());
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        Assert.Multiple(async () =>
+        {
+            foreach (var filter in ComputedFilterShapes.AskedOfExtremes())
+            {
+                var found = (await Shipments(scope).GetFilteredAsync(filter)).Where(row => row.Code == "extreme").Select(row => row.Id);
+                Assert.That(ComputedFilterShapes.Difference(filter.ToString(), found, ComputedFilterShapes.Extremes().Where(filter.Compile())), Is.Null);
+            }
+        });
+    }
+
+    /// <summary>What is no number is unequal to any, and a list of nothing reads no document.</summary>
+    [Test]
+    public async Task A_double_that_is_no_number_is_unequal_to_any_float()
+    {
+        using var scope = (await SeededAsync(absent: false)).NewScope();
+        var row = ComputedFilterShapes.Rows()[0];
+        (row.Id, row.Code, row.Weight, row.Volume) = ("none", "none", double.NaN, double.NaN);
+        await Shipments(scope).AddAsync(row);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        Assert.That((await Shipments(scope).GetFilteredAsync(x => x.Code == "none" && (float)x.Weight != 2.9f && (float?)x.Volume != 2.9)).Count(), Is.EqualTo(1));
+        Assert.That(await Shipments(scope).GetFilteredAsync(x => x.Code == "none" && ((float)x.Weight == 2.9f || (float)x.Weight > 2.9f || (float)x.Weight <= 2.9f)), Is.Empty);
+
+        decimal[] none = [];
+        var plan = ((IExplainableRepository<Shipment>)Shipments(scope)).Explain(new QueryOptions<Shipment>().Where(x => none.Contains(x.Total)));
+        Assert.That(plan.Statement, Does.Contain("$in").And.Not.Contain("$expr"));
+    }
+
+    [Test]
+    public async Task A_float_at_either_end_of_what_one_holds_is_computed_as_CSharp_does()
+    {
+        using var scope = (await SeededAsync(absent: false)).NewScope();
+        var ends = new[] { float.PositiveInfinity, float.NegativeInfinity, 3e38f, -3e38f, float.MaxValue, float.Epsilon, 3 * float.Epsilon, 1e-40f, 0f, 2f }.Select(draft =>
+        {
+            var row = ComputedFilterShapes.Rows()[0];
+            (row.Id, row.Code, row.Draft) = ($"end{draft:R}", "end", draft);
+            return row;
+        }).ToList();
+        await Shipments(scope).AddRangeAsync(ends);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+
+        foreach (var filter in new Expression<Func<Shipment, bool>>[]
+                 {
+                     x => x.Code == "end" && x.Draft * 2f > 5f, x => x.Code == "end" && x.Draft * 2f == float.PositiveInfinity, x => x.Code == "end" && x.Draft * 2f == float.NegativeInfinity,
+                     x => x.Code == "end" && x.Draft / 2f == float.Epsilon * 2, x => x.Code == "end" && x.Draft * 0.7f == 1e-40f * 0.7f, x => x.Code == "end" && x.Draft / 3f == 0f,
+                 })
+        {
+            var expected = ends.Where(filter.Compile()).Select(row => row.Id).ToList();
+            Assert.That(expected, Has.Count.InRange(1, ends.Count - 1), $"{filter}: what no row, or every row, passes proves nothing");
+            Assert.That((await Shipments(scope).GetFilteredAsync(filter)).Select(row => row.Id), Is.EquivalentTo(expected), filter.ToString());
+        }
+    }
 
     [Test]
     public async Task A_computed_filter_answers_as_LINQ_to_Objects_does([ValueSource(nameof(Shapes))] ComputedCase computed, [Values] bool absent)
