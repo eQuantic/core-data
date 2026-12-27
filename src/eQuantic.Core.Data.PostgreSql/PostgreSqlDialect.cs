@@ -30,6 +30,9 @@ public sealed class PostgreSqlDialect : SqlDialect
     public override bool TransactionalDdl => true;
 
     /// <inheritdoc />
+    internal override string DeferredChecksSql => "SET CONSTRAINTS ALL IMMEDIATE";
+
+    /// <inheritdoc />
     public override SqlNamedLocks NamedLocks => PostgreSqlNamedLocks.Instance;
 
     /// <inheritdoc />

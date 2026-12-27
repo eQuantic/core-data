@@ -32,6 +32,10 @@ internal static class MariaDbSuiteServer
     /// <summary>The server, or what stopped it from starting.</summary>
     public static Task<(MariaDbContainer? Container, Exception? Error)> ServerAsync() => Server.Value;
 
+    /// <summary>Has the server answer nothing for a while (<see cref="ServerStall" />).</summary>
+    /// <param name="length">How long.</param>
+    public static async Task<IAsyncDisposable> StallAsync(TimeSpan length) => await ServerStall.BeginAsync((await Server.Value).Container!, length);
+
     /// <summary>A fresh database with the given services, no migration run.</summary>
     public static async Task<ServiceProvider> NewDatabaseAsync(Action<IServiceCollection> register) => Open(await NewConnectionStringAsync(), register);
 
