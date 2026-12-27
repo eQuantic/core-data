@@ -25,6 +25,9 @@ internal sealed class CosmosMemberValue(object converter, Type type, object? val
     /// <summary>Whether what is written is read again, into <see cref="Read" />.</summary>
     public bool Reads { get; init; }
 
+    /// <summary>Whether the value is what a document holds, which the member's converter reads and does not write.</summary>
+    public bool IsHeld { get; init; }
+
     /// <summary>What the member reads of what was written.</summary>
     public object? Read { get; private set; }
 
@@ -44,7 +47,14 @@ internal sealed class CosmosMemberValue(object converter, Type type, object? val
         var written = new ArrayBufferWriter<byte>();
         using (var inner = new Utf8JsonWriter(written, new JsonWriterOptions { Encoder = options.Encoder }))
         {
-            Call(WrittenAs, own, inner, value, options);
+            if (IsHeld)
+            {
+                JsonSerializer.Serialize(inner, value, options);
+            }
+            else
+            {
+                Call(WrittenAs, own, inner, value, options);
+            }
         }
 
         writer.WriteRawValue(written.WrittenSpan);
@@ -91,7 +101,15 @@ internal sealed class CosmosMemberValue(object converter, Type type, object? val
         else
         {
             var written = new JTokenWriter();
-            own.WriteJson(written, value, serializer);
+            if (IsHeld)
+            {
+                serializer.Serialize(written, value);
+            }
+            else
+            {
+                own.WriteJson(written, value, serializer);
+            }
+
             written.Token!.WriteTo(writer);
             using var reader = written.Token.CreateReader();
             reader.Read();

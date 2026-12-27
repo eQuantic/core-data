@@ -107,6 +107,10 @@ public sealed class Visit : IEntity<string>
     [JsonConverter(typeof(EndConverter))]
     public DateTime? StartsAt { get; set; }
 
+    /// <summary>JSON has no infinity as a number, and has one as a text.</summary>
+    [JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
+    public double Score { get; set; }
+
     /// <summary>Written as <see cref="Total" /> is, with the zeros it was given.</summary>
     [JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
     public decimal? Deposit { get; set; }
@@ -259,6 +263,21 @@ public sealed class OldVisit : IEntity<string>
     /// <summary>What the document holds.</summary>
     [DefaultValue("C"), JsonConverter(typeof(VisitStateConverter))]
     public VisitState State { get; set; }
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
+}
+
+/// <summary>A visit whose default is a mistake.</summary>
+public sealed class MistypedVisit : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    public string Category { get; set; } = "";
+
+    [DefaultValue("Fridey"), JsonConverter(typeof(JsonStringEnumConverter))]
+    public DayOfWeek Weekday { get; set; }
 
     public string GetKey() => Id;
 
@@ -441,6 +460,7 @@ public sealed class CosmosMemberConverterTests
             Ratio = index % 4 == 0 ? null : index % 4 * 0.1f,
             Grade = index % 2 == 0 ? VisitGrade.Low : VisitGrade.High,
             StartsAt = index % 4 == 0 ? null : Noon.AddHours(5 - index),
+            Score = index % 3 == 0 ? double.PositiveInfinity : index,
             Deposit = index % 2 == 0 ? 10.5m : 9.0m,
             Stops = [new VisitStop { Day = (DayOfWeek)(index % 3), Plain = (DayOfWeek)(index % 2) }],
         }).ToList();
@@ -649,8 +669,10 @@ public sealed class CosmosMemberConverterTests
         await using var _ = scope;
         var (limit, none, large, five) = (300, double.NaN, 9007199254740992d, 5d);
         double[] some = [1, double.NaN, 2.5, double.PositiveInfinity];
+        double[] scores = [4, double.PositiveInfinity];
 
         await AnswersAsync(visits, partition, rows, x => (int)x.Grade < limit && x.Fee > 10m, x => (int)x.Grade != limit && x.Fee > 10m, x => (int)x.Grade < 100, x => x.Rank != none && x.Fee > 10m, x => some.Contains(x.Rank),
+            x => x.Score == double.PositiveInfinity, x => x.Score != double.PositiveInfinity, x => scores.Contains(x.Score), x => x.Score == 4,
             x => x.Ticket == five, x => x.Rank < double.PositiveInfinity && x.Fee > 10m, x => x.Rank > double.NegativeInfinity && x.Fee > 10m);
         foreach (var filter in new Expression<Func<Visit, bool>>[] { x => (int)x.Grade > limit, x => (int)x.Grade == limit, x => x.Rank == none, x => x.Rank > double.PositiveInfinity })
         {
@@ -696,6 +718,7 @@ public sealed class CosmosMemberConverterTests
                     Assert.That(Kept(nameof(Kinds.Clock), date), Is.EqualTo(date.Ticks % TimeSpan.TicksPerSecond == 0 ? 0 : -1), $"the local clock of {date:O}");
                     Assert.That(Kept(nameof(Kinds.Day), date), Is.EqualTo(moment.TimeOfDay == TimeSpan.Zero ? 0 : -1), $"the day in UTC of {date:O}");
                     Assert.That(Kept(nameof(Kinds.Minute), date), Is.EqualTo(Math.Sign(NearestMinuteConverter.Of(moment).Ticks - moment.Ticks)), $"the nearest minute of {date:O}");
+                    Assert.That(Kept(nameof(Kinds.Nearest), date), Is.EqualTo(Math.Sign(NearestDayConverter.Of(moment).Ticks - moment.Ticks)), $"the nearest day in UTC of {date:O}");
                     Assert.That(Kept(nameof(Kinds.Hour), date), Is.EqualTo(moment.Ticks % TimeSpan.TicksPerHour == 0 ? 0 : 1), $"the hour that ends after {date:O}");
                 });
             }
@@ -720,6 +743,9 @@ public sealed class CosmosMemberConverterTests
         [JsonConverter(typeof(NearestMinuteConverter))]
         public DateTime Minute { get; set; }
 
+        [JsonConverter(typeof(NearestDayConverter))]
+        public DateTime Nearest { get; set; }
+
         [JsonConverter(typeof(NextHourConverter))]
         public DateTime Hour { get; set; }
     }
@@ -741,6 +767,11 @@ public sealed class CosmosMemberConverterTests
     private sealed class NearestMinuteConverter() : TextOfDateConverter("yyyy-MM-dd HH:mm", date => Of(date.ToUniversalTime()))
     {
         public static DateTime Of(DateTime date) => new((date.Ticks + TimeSpan.TicksPerMinute / 2) / TimeSpan.TicksPerMinute * TimeSpan.TicksPerMinute, date.Kind);
+    }
+
+    private sealed class NearestDayConverter() : TextOfDateConverter("yyyy-MM-dd", date => Of(date.ToUniversalTime()))
+    {
+        public static DateTime Of(DateTime date) => date.AddHours(12).Date;
     }
 
     private sealed class NextHourConverter() : TextOfDateConverter("yyyy-MM-dd HH", date => new DateTime((date.ToUniversalTime().Ticks + TimeSpan.TicksPerHour - 1) / TimeSpan.TicksPerHour * TimeSpan.TicksPerHour));
@@ -900,6 +931,19 @@ public sealed class CosmosMemberConverterTests
         await container.DeleteContainerAsync();
         Assert.That((read.Day, read.Price, read.Grade, read.Named, read.State), Is.EqualTo((DayOfWeek.Friday, 3m, GadgetGrade.Premium, DayOfWeek.Sunday, VisitState.Closed)));
         Assert.That((document["day"]!.GetValue<string>(), document["price"]!.GetValue<long>(), document["grade"]!.GetValue<string>()), Is.EqualTo(("Friday", 300L, "Premium")));
+    }
+
+    /// <summary>A default no member would read is not written to every document there is.</summary>
+    [Test]
+    public void A_default_the_converter_does_not_read_is_refused()
+    {
+        CosmosTestServer.EnsureAvailable();
+        var model = new CosmosModelBuilder().Entity<MistypedVisit>(entity => entity.Container(CosmosTestServer.ContainerName).PartitionKey(x => x.Category)).Build();
+        var builder = new MigrationBuilder();
+        builder.For<MistypedVisit>(visit => visit.AddField(x => x.Weekday));
+
+        Assert.That(() => new CosmosMigrationExecutor(CosmosTestServer.Provider.GetRequiredService<Database>(), model).ApplyAsync(builder.Operations),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contains("gives 'Weekday' 'Fridey', which the converter of the member does not read"));
     }
 
     [Test]

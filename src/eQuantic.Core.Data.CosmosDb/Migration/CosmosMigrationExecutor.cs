@@ -319,7 +319,8 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
                     : forms.Stored(member, isWhole ? CosmosNumber.As(type, value).Value : Convert.ChangeType(value, type, CultureInfo.InvariantCulture));
             default:
                 // A default may be declared in the form a document holds: the label of an enum, or a date's text.
-                return value;
+                return forms.Reads(member, value) ? value
+                    : throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"The migration gives '{member.Name}' '{value}', which the converter of the member does not read."));
         }
     }
 

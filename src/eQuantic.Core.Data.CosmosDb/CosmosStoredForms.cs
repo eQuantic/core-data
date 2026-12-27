@@ -313,6 +313,24 @@ internal sealed class CosmosStoredForms
         }
     }
 
+    /// <summary>Whether a member reads what is given in the form a document holds, which its converter alone knows.</summary>
+    public bool Reads(MemberInfo member, object held)
+    {
+        try
+        {
+            if (OwnOf(member) is { } own)
+            {
+                Json(new CosmosMemberValue(own.Converter, Declared(member), held) { Reads = true, IsHeld = true });
+            }
+
+            return true;
+        }
+        catch (Exception failure) when (IsRefusal(failure))
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     ///     Every text a document may hold for a value of a member: a decimal keeps the zeros it was given, so where one is written as
     ///     a text, <c>10.5</c> is <c>"10.5"</c>, <c>"10.50"</c> and each longer one.
@@ -377,21 +395,28 @@ internal sealed class CosmosStoredForms
             return 0;
         }
 
-        // The date the text stands for, of the kind that is written as the text again: a converter may write a date in UTC and read it as one of no kind.
-        DateTime[] held = [.. new[] { read.Kind, DateTimeKind.Utc, DateTimeKind.Local, DateTimeKind.Unspecified }.Distinct().Select(kind => DateTime.SpecifyKind(read, kind)).Where(date => IsAlike(date))];
+        // The date the text stands for, of the kind that is written as the text again: a converter may write a date in UTC and read it as one
+        // of no kind. A kind that is so by chance alone, half a day from UTC, is told in the other half of the year. More than one may be
+        // left, and the one meant is where a converter leaves a date: at the start of those it writes alike, at their end, or halfway.
+        DateTime[] held = [.. new[] { read.Kind, DateTimeKind.Utc, DateTimeKind.Local, DateTimeKind.Unspecified }.Distinct().Where(kind => IsReadAs(kind, -182) && IsReadAs(kind, 182))
+            .Select(kind => DateTime.SpecifyKind(read, kind)).Where(date => IsAlike(date))];
         return held.Length == 0 ? 0
             : Array.Exists(held, date => !IsAlike(date, -1)) ? first ? 0 : -1
             : Array.Exists(held, date => !IsAlike(date, 1)) ? last ? 0 : 1
-            : Math.Sign(Before(held[0]) - Before(given));
+            : Math.Sign(Alike(held.FirstOrDefault(date => Math.Abs(Alike(date, -1) - Alike(date, 1)) <= 1, held[0]), -1) - Alike(given, -1));
+
+        bool IsReadAs(DateTimeKind kind, int days) =>
+            (days < 0 ? given - DateTime.MinValue : DateTime.MaxValue - given).TotalDays <= Math.Abs(days) + 1
+            || (given.AddDays(days) is var other && ReadBack(member, other) is DateTime held && Holds(member, DateTime.SpecifyKind(held, kind)) == Holds(member, other));
 
         bool IsAlike(DateTime date, long ticks = 0) =>
             (ticks >= 0 ? date.Ticks <= DateTime.MaxValue.Ticks - ticks : date.Ticks >= -ticks) && Holds(member, date.AddTicks(ticks)) == text;
 
-        // How many ticks before a date are written as it is.
-        long Before(DateTime date)
+        // How many ticks before a date, or after it, are written as it is.
+        long Alike(DateTime date, int way)
         {
             var (inside, outside) = (0L, 1L);
-            while (IsAlike(date, -outside))
+            while (IsAlike(date, way * outside))
             {
                 (inside, outside) = (outside, outside * 2);
             }
@@ -399,7 +424,7 @@ internal sealed class CosmosStoredForms
             while (outside - inside > 1)
             {
                 var middle = inside + (outside - inside) / 2;
-                (inside, outside) = IsAlike(date, -middle) ? (middle, outside) : (inside, middle);
+                (inside, outside) = IsAlike(date, way * middle) ? (middle, outside) : (inside, middle);
             }
 
             return inside;

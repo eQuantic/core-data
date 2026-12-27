@@ -1165,14 +1165,22 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     }
 
     /// <summary>A value as one of the member's own type, which alone its converter writes: C# compares an enum as its number.</summary>
-    private static object Typed(object value, Stored member) => Fitted(value, member) is (var typed, 0) ? typed
+    private object Typed(object value, Stored member) => Fitted(value, member) is (var typed, 0) ? typed
         : throw Unsupported(string.Create(CultureInfo.InvariantCulture, $"'{member.Member.Name}' beside {value}, which a '{member.Type.Name}' cannot be"));
 
     /// <summary>A value as one of the member's own type, or the nearest one and on which side of the value it is (<see cref="CosmosNumber.As" />).</summary>
-    private static (object Value, int Beside) Fitted(object value, Stored member)
+    private (object Value, int Beside) Fitted(object value, Stored member)
     {
         var type = member.Type;
-        if (type.IsInstanceOfType(value) && value is not (double.PositiveInfinity or double.NegativeInfinity or float.PositiveInfinity or float.NegativeInfinity))
+        var isInfinite = value is double.PositiveInfinity or double.NegativeInfinity or float.PositiveInfinity or float.NegativeInfinity;
+        if (isInfinite && (type == typeof(double) || type == typeof(float)))
+        {
+            // JSON has no infinity, and a converter may write one all the same, as a text.
+            var infinity = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+            return forms.Holds(member.Member, infinity) is null ? CosmosNumber.As(type, value) : (infinity, 0);
+        }
+
+        if (type.IsInstanceOfType(value))
         {
             return (value, 0);
         }
