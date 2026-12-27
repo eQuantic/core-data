@@ -139,7 +139,9 @@ public sealed class MongoSet<TEntity> : Data.Repository.ISet<TEntity> where TEnt
     ///     Applies the update as <see cref="UpdateManyAsync" /> does and returns the documents it wrote, as stored after
     ///     it: the matching ids, then one <c>findOneAndUpdate</c> per document, filtered on the id <b>and</b> the
     ///     filter (a document that stopped matching is left alone) and returning the document after the update. Each
-    ///     document's update and read is one atomic step; the set is one only inside an explicit transaction.
+    ///     document's update and read is one atomic step; the set is one only inside an explicit transaction. The ids come
+    ///     from the primary, whatever the client's read preference: a document a lagging secondary does not have yet would
+    ///     be left out without a word.
     /// </summary>
     internal async Task<IReadOnlyList<TEntity>> UpdateAndGetAsync(Expression<Func<TEntity, bool>> filter,
         Expression<Func<TEntity, TEntity>> updateExpression, CancellationToken cancellationToken)
@@ -148,9 +150,10 @@ public sealed class MongoSet<TEntity> : Data.Repository.ISet<TEntity> where TEnt
         var session = _unitOfWork.Session;
         var options = new FindOneAndUpdateOptions<TEntity> { ReturnDocument = ReturnDocument.After };
         var updated = new List<TEntity>();
+        var stored = _collection.OnPrimary();
         foreach (var scoped in await Ready(filter, cancellationToken).ConfigureAwait(false))
         {
-            var ids = await (session is null ? _collection.Find(scoped) : _collection.Find(session, scoped))
+            var ids = await (session is null ? stored.Find(scoped) : stored.Find(session, scoped))
                 .Project(Builders<TEntity>.Projection.Include("_id"))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
 

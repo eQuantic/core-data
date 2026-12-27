@@ -42,9 +42,13 @@ public sealed class MongoMigrationHistory : IMigrationHistory
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     Read from the primary at read concern <c>local</c>, whatever the client's read preference and read concern: a
+    ///     secondary that lags does not have the last records yet, and a migration it does not list would run again.
+    /// </remarks>
     public async Task<IReadOnlyCollection<string>> GetAppliedIdsAsync(CancellationToken cancellationToken = default)
     {
-        return await Collection
+        return await Collection.OnPrimary()
             .Find(FilterDefinition<AppliedMigrationDocument>.Empty)
             .Project(document => document.Id)
             .ToListAsync(cancellationToken)

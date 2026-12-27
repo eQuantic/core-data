@@ -45,7 +45,9 @@ public sealed class MongoDatabaseSnapshotSource(MongoModel model, IMongoDatabase
             }
 
             var indexes = new List<DatabaseIndex>();
-            using var cursor = await database.GetCollection<BsonDocument>(name).Indexes
+            // From the primary, as the names above: a secondary that lags misses the indexes a migration just made, and
+            // the check would report them missing.
+            using var cursor = await database.GetCollection<BsonDocument>(name).OnPrimary().Indexes
                 .ListAsync(cancellationToken).ConfigureAwait(false);
 
             foreach (var document in await cursor.ToListAsync(cancellationToken).ConfigureAwait(false))
