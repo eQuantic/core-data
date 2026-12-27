@@ -35,6 +35,8 @@
         <Compile Include="../Shared/NegatedFilterShapes.cs" Link="Shared/NegatedFilterShapes.cs" />
         <Compile Include="../Shared/ComputedFilterShapes.cs" Link="Shared/ComputedFilterShapes.cs" />
         <Compile Include="../Shared/GroupConditionShapes.cs" Link="Shared/GroupConditionShapes.cs" />
+        <Compile Include="../Shared/ServerStall.cs" Link="Shared/ServerStall.cs" />
+        <Compile Include="../Shared/LostMigrationLockScenarios.cs" Link="Shared/LostMigrationLockScenarios.cs" />
     </ItemGroup>
 
 </Project>
