@@ -5,6 +5,7 @@ using DotNet.Testcontainers.Containers;
 using eQuantic.Core.Data.TestInfrastructure;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using MongoDB.Driver.Core.Events;
 
 namespace eQuantic.Core.Data.MongoDb.Tests;
 
@@ -74,9 +75,28 @@ internal sealed class MongoLaggingReplicaSet(bool voting) : IAsyncDisposable
     public void EnsureAvailable() => TestDatabase.EnsureStarted("The MongoDB replica set", _startupError);
 
     /// <summary>A client that knows both nodes, as an application's does.</summary>
-    /// <param name="options">The connection string's options, such as <c>readPreference=secondary</c>.</param>
-    public MongoClient Client(string options) =>
-        Keep(new MongoClient($"mongodb://127.0.0.1:{_primary},127.0.0.1:{_secondary}/?replicaSet=rs0&serverSelectionTimeoutMS=10000&{options}"));
+    /// <param name="options">The connection string's options, such as <c>readPreference=secondary</c>, or none.</param>
+    /// <param name="sent">
+    ///     Told of every command the client sends, and whether the primary got it; or <c>null</c>. The <c>isMaster</c> the
+    ///     driver opens a connection with is not one of them.
+    /// </param>
+    public MongoClient Client(string options, Action<BsonDocument, bool>? sent = null)
+    {
+        var settings = MongoClientSettings.FromConnectionString(
+            $"mongodb://127.0.0.1:{_primary},127.0.0.1:{_secondary}/?replicaSet=rs0&serverSelectionTimeoutMS=10000{(options.Length == 0 ? "" : "&" + options)}");
+        if (sent is not null)
+        {
+            settings.ClusterConfigurator = cluster => cluster.Subscribe<CommandStartedEvent>(started =>
+            {
+                if (started.CommandName != "isMaster")
+                {
+                    sent(started.Command.DeepClone().AsBsonDocument, started.ConnectionId.ServerId.EndPoint is IPEndPoint endpoint && endpoint.Port == _primary);
+                }
+            });
+        }
+
+        return Keep(new MongoClient(settings));
+    }
 
     /// <summary>The database as the primary has it, asked directly.</summary>
     public IMongoDatabase OnPrimaryNode(string database) => Direct(_primary).GetDatabase(database);
