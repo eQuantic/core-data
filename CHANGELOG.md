@@ -1,5 +1,18 @@
 # Changelog
 
+## [7.10.2](https://github.com/eQuantic/core-data/compare/v7.10.1...v7.10.2) (2026-12-30)
+
+### Bug Fixes
+
+* a float is found, computed and read with the digits C# has of it ([#69](https://github.com/eQuantic/core-data/issues/69)) ([4036ebc](https://github.com/eQuantic/core-data/commit/4036ebc9f77ef599ecd19838c179b9f1d9d5f6ae))
+* a lost answer does not lose a lease, and a migration run that loses its lock stops ([#68](https://github.com/eQuantic/core-data/issues/68)) ([99e6a59](https://github.com/eQuantic/core-data/commit/99e6a59bc63a68ba68267b945a1c0b99221e3547))
+* a MongoDB or Cosmos DB migration that was not recorded runs again ([#65](https://github.com/eQuantic/core-data/issues/65)) ([0190f7b](https://github.com/eQuantic/core-data/commit/0190f7b85db26dbd66dd2495c6449d42659cffae))
+* **cosmos:** a member with a converter of its own is compared and updated as the document holds it ([#72](https://github.com/eQuantic/core-data/issues/72)) ([6d4d31c](https://github.com/eQuantic/core-data/commit/6d4d31cdfe1cd42e864daf4b7de97424891c911c))
+* **mongodb:** a migration's steps and its record survive a failover together ([#71](https://github.com/eQuantic/core-data/issues/71)) ([3461695](https://github.com/eQuantic/core-data/commit/3461695ad6cfa08697e4b0c4c6e1f92cfa936873))
+* **mongodb:** a transaction reads from the primary, wherever its client reads ([#70](https://github.com/eQuantic/core-data/issues/70)) ([74f3ea6](https://github.com/eQuantic/core-data/commit/74f3ea6214d46efb8fab4213dae3965a72cd24b9))
+* **mongodb:** the reads that decide a write go to the primary ([#66](https://github.com/eQuantic/core-data/issues/66)) ([b6bacb3](https://github.com/eQuantic/core-data/commit/b6bacb37dd93e856bd09b6fd59d0f9d4563102fb))
+* **relational:** a migration has a command timeout of its own, and runs again after it was cut ([#67](https://github.com/eQuantic/core-data/issues/67)) ([4dd82f5](https://github.com/eQuantic/core-data/commit/4dd82f530aad1757bded8853f452ead37df14b41))
+
 ## [7.10.1](https://github.com/eQuantic/core-data/compare/v7.10.0...v7.10.1) (2026-12-26)
 
 ### Bug Fixes
