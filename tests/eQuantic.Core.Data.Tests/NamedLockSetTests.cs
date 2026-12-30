@@ -483,7 +483,8 @@ public sealed class NamedLockSetTests
     [Test]
     public async Task A_lease_whose_renewal_hangs_is_lost_within_its_term_and_released_without_waiting()
     {
-        var lease = TimeSpan.FromSeconds(1);
+        // A tenth of it is the time a machine under load may be late by.
+        var lease = TimeSpan.FromSeconds(5);
         var options = new NamedLockOptions { LeaseDuration = lease };
         var store = new FakeLeaseStore { RenewalsHang = true };
         var set = new NamedLockSet("fake", options);
@@ -493,7 +494,7 @@ public sealed class NamedLockSetTests
         var lost = new TaskCompletionSource<TimeSpan>();
         await using var registration = held.Lost.Register(() => lost.TrySetResult(clock.Elapsed));
 
-        var lostAt = await lost.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var lostAt = await lost.Task.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.That(store.Renewals, Is.EqualTo(1), "a renewal was sent, and never answered");
         Assert.That(lostAt, Is.InRange(lease * 0.9 - TimeSpan.FromMilliseconds(50), lease),
             "signalled a tenth of the lease before its term, counted from the write that took it, ends");

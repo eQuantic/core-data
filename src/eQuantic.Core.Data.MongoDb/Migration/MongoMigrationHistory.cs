@@ -10,6 +10,10 @@ namespace eQuantic.Core.Data.MongoDb.Migration;
 ///     migration's stable <see cref="MigrationAttribute.Id" />. The collection makes migration state visible and
 ///     queryable like any other data.
 /// </summary>
+/// <remarks>
+///     A record is acknowledged by a majority of the replica set, whatever the client's write concern, and so are the steps
+///     before it (<see cref="MongoMigrationExecutor" />): hardened alone, it would outlive the steps a failover took back.
+/// </remarks>
 public sealed class MongoMigrationHistory : IMigrationHistory
 {
     /// <summary>The default history collection name.</summary>
@@ -23,7 +27,7 @@ public sealed class MongoMigrationHistory : IMigrationHistory
     /// <param name="collectionName">The history collection name; defaults to <see cref="DefaultCollectionName" />.</param>
     public MongoMigrationHistory(IMongoDatabase database, string? collectionName = null)
     {
-        _database = database;
+        _database = database.OnMajority();
         _collectionName = collectionName ?? DefaultCollectionName;
     }
 

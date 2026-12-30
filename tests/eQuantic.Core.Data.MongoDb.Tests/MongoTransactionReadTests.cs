@@ -182,7 +182,7 @@ public sealed class MongoTransactionReadTests
         await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(1)));
         Assert.That(read.IsCompleted, Is.False, "the secondary does not have it yet");
 
-        await _set.CatchUpAsync(_primary.DatabaseNamespace.DatabaseName, nameof(Product), "inside");
+        await _set.LagAsync();
         Assert.That((await read.WaitAsync(TimeSpan.FromSeconds(30))).Select(product => product.Id), Is.EqualTo(new[] { "inside" }));
         Assert.That(_sent.Select(sent => (sent.Name, sent.OnPrimary)), Is.EqualTo(new[] { ("aggregate", false) }), "the secondary answered");
     }
@@ -281,7 +281,7 @@ public sealed class MongoTransactionReadTests
     private async Task AssertTheTakenNameIsLeftOut(MongoTestDatabase db)
     {
         await PrimaryHas("taken");
-        await _set.CatchUpAsync(_primary.DatabaseNamespace.DatabaseName, nameof(Product), "taken");
+        await _set.LagAsync();
         await _primary.GetCollection<Product>(nameof(Product)).Indexes.CreateOneAsync(new CreateIndexModel<Product>(
             Builders<Product>.IndexKeys.Ascending(product => product.Name), new CreateIndexOptions { Unique = true, Name = "ux_product_name" }));
         var behind = await db.Database.WithReadPreference(ReadPreference.Secondary).GetCollection<Product>(nameof(Product)).Indexes.ListAsync();

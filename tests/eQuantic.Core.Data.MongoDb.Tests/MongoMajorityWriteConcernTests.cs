@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using eQuantic.Core.Data.Migration;
+using eQuantic.Core.Data.MongoDb.Migration;
 using eQuantic.Core.Data.MongoDb.Repository;
 using eQuantic.Core.Data.Repository;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,11 +11,12 @@ using MongoDB.Driver.Core.Events;
 namespace eQuantic.Core.Data.MongoDb.Tests;
 
 /// <summary>
-///     The writes whose acknowledgement hands out something unique — a sequence's next number, a named lock's lease —
-///     ask a majority of the replica set to acknowledge them, read off the commands the driver sends to a real MongoDB.
-///     A <c>w:1</c> acknowledgement can be rolled back with the primary that gave it, after which a new primary hands the
-///     number out again, or grants the lease to a second holder; a failover is not something a single-node test can
-///     stage, so the test asserts what each command asks for.
+///     The writes whose acknowledgement hands out something unique — a sequence's next number, a named lock's lease — and a
+///     migration's steps and record ask a majority of the replica set to acknowledge them, read off the commands the driver
+///     sends to a real MongoDB. A <c>w:1</c> acknowledgement can be rolled back with the primary that gave it, after which a
+///     new primary hands the number out again, or grants the lease to a second holder; a failover is not something a
+///     single-node test can stage, so the test asserts what each command asks for
+///     (<see cref="MongoMigrationFailoverTests" /> stages one).
 /// </summary>
 [TestFixture]
 public sealed class MongoMajorityWriteConcernTests : MongoIntegrationTest
@@ -97,5 +100,34 @@ public sealed class MongoMajorityWriteConcernTests : MongoIntegrationTest
         Assert.That(renewed, Is.Not.Empty, "the lease was renewed while held");
         Assert.That(released, Is.Not.Empty, "the lease was released");
         Assert.That(taken.Concat(renewed).Concat(released).Select(WriteConcern), Is.All.EqualTo(new BsonString("majority")));
+    }
+
+    [TestCase("retryWrites=true", "{ w: 'majority' }")]
+    [TestCase("w=0", "{ w: 'majority' }")]
+    [TestCase("w=1&wtimeoutMS=5000", "{ w: 'majority', wtimeout: 5000 }")]
+    [TestCase("w=1&journal=true", "{ w: 'majority', j: true }")]
+    [TestCase("w=1&journal=false", "{ w: 'majority' }")] // Which would leave the majority with the write in memory alone.
+    public async Task A_migration_and_its_record_ask_for_a_majority_whatever_the_client_asks_for(string options, string asked)
+    {
+        var client = MongoClientSettings.FromConnectionString("mongodb://localhost/?" + options).WriteConcern;
+        using var db = new MongoTestDatabase(_client, "test_" + Guid.NewGuid().ToString("N"), []);
+        var database = db.Database.WithWriteConcern(client);
+        await db.Database.CreateCollectionAsync("slips");
+        _commands.Clear();
+
+        var steps = new MigrationBuilder();
+        steps.For<Voucher>(voucher => voucher
+            .EnsureCollection().Index(x => x.Number).AddField(x => x.Channel).RenameCollection("slips", "stubs").DropCollection("stubs"));
+        steps.Run((context, cancellationToken) => context.AsMongo().Database.GetCollection<Voucher>("vouchers")
+            .InsertOneAsync(new Voucher { Id = "1" }, cancellationToken: cancellationToken));
+        await new MongoMigrationExecutor(database).ApplyAsync(steps.Operations);
+        var history = new MongoMigrationHistory(database);
+        await history.EnsureCreatedAsync();
+        await history.RecordAsync(new AppliedMigration("20261226000001_Recorded", "Recorded", DateTime.UtcNow, DateTime.UtcNow));
+
+        var writes = _commands.Where(sent => sent.GetElement(0).Name is not ("listCollections" or "hello" or "endSessions")).ToList();
+        Assert.That(writes.Select(sent => sent.GetElement(0).Name).Distinct(), Is.EquivalentTo(
+            new[] { "update", "create", "createIndexes", "renameCollection", "drop", "insert" }));
+        Assert.That(writes.Select(sent => sent.GetValue("writeConcern", BsonNull.Value)), Is.All.EqualTo(BsonDocument.Parse(asked)));
     }
 }
