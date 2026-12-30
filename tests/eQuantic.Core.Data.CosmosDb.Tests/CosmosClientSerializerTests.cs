@@ -185,14 +185,15 @@ public sealed class CosmosClientSerializerTests
             (x => x.LoggedAt.AddHours(1) > Noon.UtcDateTime.AddHours(2), x => x.LoggedAt.AddHours(1) > Noon.UtcDateTime.AddHours(2)), (x => x.LoggedAt > Noon.UtcDateTime, x => x.LoggedAt > Noon.UtcDateTime),
             (x => x.SentAt >= Noon && x.Weight * 2 > 2, x => x.SentAt >= Noon && x.Weight * 2 > 2),
             (x => (x.SeenAt ?? x.SentAt) == Noon, x => (x.SeenAt ?? x.SentAt) == Noon), (x => some.Contains(x.SeenAt ?? x.SentAt), x => some.Contains(x.SeenAt ?? x.SentAt)),
-            (x => (x.Until ?? x.Day) == x.Day, x => (x.Until ?? x.Day) == x.Day),
+            (x => (x.Until ?? x.Day) == x.Day, x => (x.Until ?? x.Day) == x.Day), (x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday, x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday),
+            (x => (x.Weight > 1 ? x.Day : DayOfWeek.Monday) == DayOfWeek.Monday, x => (x.Weight > 1 ? x.Day : DayOfWeek.Monday) == DayOfWeek.Monday),
+            (x => x.SentAt.AddDays(1) > Noon.AddDays(1), x => x.SentAt.AddDays(1) > Noon.AddDays(1)), (x => (x.SeenAt ?? x.SentAt) > Noon, x => (x.SeenAt ?? x.SentAt) > Noon),
             (x => (x.Weight > 1 ? x.SentAt == Noon : x.Weight * 2 == 2), x => x.Weight > 1 ? x.SentAt == Noon : x.Weight * 2 == 2));
 
         foreach (var (filter, named) in new (Expression<Func<Signal, bool>>, string)[]
                  {
-                     (x => x.SentAt.AddDays(1) > Noon, nameof(Signal.SentAt)), (x => (x.Until ?? DayOfWeek.Monday) == DayOfWeek.Monday, nameof(Signal.Until)),
-                     (x => (x.Weight > 1 ? x.Day : DayOfWeek.Monday) == DayOfWeek.Monday, nameof(Signal.Day)), (x => (x.Until ?? x.Day) > x.Day, nameof(Signal.Until)),
-                     (x => x.Day == x.Short, nameof(Signal.Day)), (x => x.Day != x.Short, nameof(Signal.Day)), (x => (x.Until ?? x.Short) == x.Day, "a choice between"),
+                     (x => x.SentAt.Year == x.Weight, nameof(Signal.SentAt)), (x => (x.Until ?? x.Day) > x.Day, nameof(Signal.Until)),
+                     (x => x.Day == x.Short, nameof(Signal.Day)), (x => x.Day != x.Short, nameof(Signal.Day)), (x => (x.Until ?? x.Short) == x.Day, nameof(Signal.Short)),
                      (x => x.Codes!.Count > 1, nameof(Signal.Codes)), (x => !(x.Codes!.Count() * 2 > 3), nameof(Signal.Codes)),
                  })
         {
@@ -208,7 +209,7 @@ public sealed class CosmosClientSerializerTests
         CosmosTestServer.EnsureAvailable();
         var forms = CosmosStoredForms.Of(CosmosTestServer.Provider.GetRequiredService<CosmosClient>());
 
-        Assert.That(forms.Of(typeof(Tally).GetProperty(nameof(Tally.Total))!), Is.EqualTo(CosmosStoredForm.OfTheMember));
+        Assert.That(forms.Of(typeof(Tally).GetProperty(nameof(Tally.Total))!), Is.EqualTo(CosmosStoredForm.Other));
         Assert.That(forms.Of(typeof(Tally).GetProperty(nameof(Tally.Name))!), Is.EqualTo(CosmosStoredForm.Value));
         Assert.That(forms.Of(typeof(ReadTally).GetProperty(nameof(ReadTally.Total))!), Is.EqualTo(CosmosStoredForm.Value), "it is read from a text, and written as a number");
     }
@@ -222,7 +223,7 @@ public sealed class CosmosClientSerializerTests
         using var client = new CosmosClient("https://localhost:8081", CosmosTestServer.EmulatorKey, new CosmosClientOptions { Serializer = new CosmosEntitySerializer(options) });
         var forms = CosmosStoredForms.Of(client);
 
-        Assert.That(forms.Of(typeof(Signal).GetProperty(nameof(Signal.Day))!), Is.EqualTo(CosmosStoredForm.OfTheMember));
+        Assert.That(forms.Of(typeof(Signal).GetProperty(nameof(Signal.Day))!), Is.EqualTo(CosmosStoredForm.Label));
         Assert.That(forms.Of(typeof(Signal).GetProperty(nameof(Signal.Weight))!), Is.EqualTo(CosmosStoredForm.Value));
         Assert.That(() => forms.Of(typeof(Signal).GetField(nameof(Signal.Level))!), Throws.TypeOf<NotSupportedException>().With.Message.Contains("is a field"));
     }

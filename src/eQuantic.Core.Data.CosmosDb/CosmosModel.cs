@@ -280,10 +280,9 @@ public sealed class CosmosModelBuilder
 
     /// <summary>
     ///     Declares a value conversion for every member of type <typeparamref name="TMember" />: documents store
-    ///     <typeparamref name="TStored" />, entities keep <typeparamref name="TMember" />. Deliberately
-    ///     <b>type-level</b> (unlike the relational per-member <c>Converts</c>): the SDK's LINQ translation
-    ///     serializes a filter's constants by their type, so only a type-level converter keeps
-    ///     <c>x =&gt; x.Status == Status.Active</c> comparing against the stored representation.
+    ///     <typeparamref name="TStored" />, entities keep <typeparamref name="TMember" />. The relational and MongoDB
+    ///     <c>Converts</c> is for one member; here a member alone is given a converter by <c>[JsonConverter]</c> on the
+    ///     property, which the repositories' filters and updates follow.
     /// </summary>
     /// <typeparam name="TMember">The CLR type on the entity.</typeparam>
     /// <typeparam name="TStored">The stored (JSON) type.</typeparam>

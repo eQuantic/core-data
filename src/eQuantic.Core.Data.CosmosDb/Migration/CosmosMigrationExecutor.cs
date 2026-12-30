@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text.Json.Nodes;
 using eQuantic.Core.Data.Evolution;
 using eQuantic.Core.Data.Migration;
+using eQuantic.Core.Data.Query;
 using eQuantic.Linq.Expressions;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Azure.Cosmos.Linq;
@@ -204,7 +205,7 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
         var container = _database.GetContainer(configuration.ContainerName);
         var field = FieldElement(operation.Field);
         var partitionField = FlatPartitionField(configuration);
-        var declared = JsonValue.Create(value);
+        var declared = Held(member!, value, CosmosStoredForms.Of(_database.Client));
 
         var query = new QueryDefinition(
             $"SELECT c[\"id\"], c[\"{partitionField}\"] FROM c WHERE NOT IS_DEFINED(c[\"{field}\"])");
@@ -273,9 +274,11 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
     {
         var configuration = _model.For(typeof(TEntity));
         var container = _database.GetContainer(configuration.ContainerName);
-        var predicate = CosmosPredicates.Rendered((Expression<Func<TEntity, bool>>)operation.Predicate, _model, CosmosStoredForms.Of(_database.Client));
+        var forms = CosmosStoredForms.Of(_database.Client);
+        var predicate = CosmosPredicates.Rendered((Expression<Func<TEntity, bool>>)operation.Predicate, _model, forms);
         var patch = operation.Sets
-            .Select(assignment => PatchOperation.Set(FieldPath(assignment.Field), assignment.Value))
+            .Select(assignment => PatchOperation.Set(FieldPath(assignment.Field),
+                Unconverted(assignment.Field.Body) is MemberExpression { Member: var member } ? Held(member, assignment.Value, forms) : assignment.Value))
             .ToList();
 
         var items = await CosmosQueries.ReadAsync(CosmosQueries.Open<TEntity>(container).Where(predicate), cancellationToken).ConfigureAwait(false);
@@ -310,6 +313,41 @@ public sealed class CosmosMigrationExecutor : IMigrationExecutor
                 $"'{configuration.EntityType.Name}' declares a hierarchical partition key; this per-document migration " +
                 "cannot address items through a single field — rewrite the documents with a Run(...) step.")
             : configuration.PartitionKeyPaths[0].TrimStart('/');
+
+    /// <summary>
+    ///     A value as a document holds it for the member it is given to, which may be of another type: an attribute gives a zero to a
+    ///     decimal, or its number or its name to an enum, and C# widens the member a set names (<c>Set(x => x.Stars, 5)</c>, of a short).
+    /// </summary>
+    private static object? Held(MemberInfo member, object? value, CosmosStoredForms forms)
+    {
+        var type = CosmosStoredForms.TypeOf(member);
+        if (value is null || type.IsInstanceOfType(value))
+        {
+            return forms.Stored(member, value);
+        }
+
+        switch (value)
+        {
+            case DateTimeOffset moment when type == typeof(DateTime):
+                return forms.Stored(member, moment.UtcDateTime);
+            case DateTime date when type == typeof(DateTimeOffset):
+                return forms.Stored(member, new DateTimeOffset(date));
+            case string name when type.IsEnum && Enum.GetNames(type).Contains(name):
+                return forms.Stored(member, Enum.Parse(type, name));
+            case var _ when (value is Enum || ValueInterpreter.IsNumber(value.GetType())) && (type.IsEnum || ValueInterpreter.IsNumber(type)):
+                var isWhole = type.IsEnum || ValueInterpreter.Integral(type);
+                return isWhole && (CosmosNumber.IsNaN(value) || CosmosNumber.As(type, value).Beside != 0)
+                    ? throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"The migration gives '{member.Name}' {value}, which a '{type.Name}' cannot be."))
+                    : forms.Stored(member, isWhole ? CosmosNumber.As(type, value).Value : Convert.ChangeType(value, type, CultureInfo.InvariantCulture));
+            default:
+                // A default may be declared in the form a document holds: the label of an enum, or a date's text.
+                return forms.Reads(member, value) ? value
+                    : throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"The migration gives '{member.Name}' '{value}', which the converter of the member does not read."));
+        }
+    }
+
+    private static Expression Unconverted(Expression expression) =>
+        expression is UnaryExpression { NodeType: ExpressionType.Convert } conversion ? Unconverted(conversion.Operand) : expression;
 
     private static string FieldPath(LambdaExpression selector) =>
         "/" + string.Join("/", CosmosNaming.StoredPath(selector));

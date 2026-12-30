@@ -95,7 +95,17 @@ public sealed class CosmosEntitySerializer : CosmosLinqSerializer
     public override Stream ToStream<T>(T input)
     {
         var stream = new MemoryStream();
-        JsonSerializer.Serialize(stream, input, _options);
+        if (input is CosmosMemberValue member)
+        {
+            // A context generated for the application's types alone knows none of ours.
+            using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Encoder = _options.Encoder });
+            member.Write(writer, _options);
+        }
+        else
+        {
+            JsonSerializer.Serialize(stream, input, _options);
+        }
+
         stream.Position = 0;
         return stream;
     }

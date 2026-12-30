@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Linq.Expressions;
+using System.Reflection;
 using eQuantic.Core.Data.Query;
 using Microsoft.Azure.Cosmos;
 
@@ -94,7 +95,18 @@ internal static class CosmosPatch
         return result.GetOperationResultAtIndex<TEntity>(result.Count - 1).Resource;
     }
 
-    public static IReadOnlyList<PatchOperation> Build<TEntity>(Expression<Func<TEntity, TEntity>> updateFactory)
+    /// <summary>Sets a member, to a value written as the member is: a patch's values are written by their types, which know nothing of a converter the member alone is given.</summary>
+    /// <param name="member">The member.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="forms">What a document holds for each member.</param>
+    public static PatchOperation Set(MemberInfo member, object? value, CosmosStoredForms forms) =>
+        PatchOperation.Set("/" + CosmosNaming.StoredName(member), forms.Stored(member, value));
+
+    /// <summary>The patch an update is.</summary>
+    /// <param name="updateFactory">The update.</param>
+    /// <param name="forms">What a document holds for each member.</param>
+    /// <exception cref="NotSupportedException">It assigns what a patch cannot express.</exception>
+    public static IReadOnlyList<PatchOperation> Build<TEntity>(Expression<Func<TEntity, TEntity>> updateFactory, CosmosStoredForms forms)
     {
         var operations = new List<PatchOperation>();
 
@@ -104,8 +116,16 @@ internal static class CosmosPatch
             switch (assignment)
             {
                 case SetAssignment set:
-                    operations.Add(PatchOperation.Set(path, set.Value));
+                    operations.Add(Set(set.Member, set.Value, forms));
                     break;
+                case IncrementAssignment increment when forms.Of(increment.Member) != CosmosStoredForm.Value:
+                    throw new NotSupportedException(
+                        $"Cosmos patch adds to the number a document holds, and a converter writes '{increment.Name}' as something else than the " +
+                        "number it is; load the documents and Modify them instead.");
+                case CollectionAddAssignment add when !forms.IsList(add.Member):
+                    throw new NotSupportedException(
+                        $"Cosmos patch adds to an array of the document, and a converter writes '{add.Name}' its own way; load the documents " +
+                        "and Modify them instead.");
                 case IncrementAssignment increment:
                     operations.Add(Increment(path, increment.Delta));
                     break;

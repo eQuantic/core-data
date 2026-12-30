@@ -39,7 +39,7 @@ public static class CosmosQueryableExtensions
         var (labels, shaped) = source.Unlabelled(options);
         if (!ReferenceEquals(shaped, source) && labels?.IsLabelEnum is not null)
         {
-            CosmosComputedFilters.Refuse(shaped.Expression, source.Expression);
+            CosmosComputedFilters.Refuse(shaped.Expression, source.Expression, labels.Forms);
         }
 
         return Labelled(source, shaped, labels);
@@ -100,11 +100,15 @@ public static class CosmosQueryableExtensions
     {
         private readonly bool _unknown;
 
-        private Labels(Func<Type, bool>? isLabelEnum, bool unknown)
+        private Labels(Func<Type, bool>? isLabelEnum, bool unknown, CosmosStoredForms? forms = null)
         {
             IsLabelEnum = isLabelEnum;
             _unknown = unknown;
+            Forms = forms;
         }
+
+        /// <summary>What the documents hold, where the provider's own serializer writes them.</summary>
+        public CosmosStoredForms? Forms { get; }
 
         /// <summary>Whether the store keeps an enum as its labels, or <c>null</c> when no store translates the query.</summary>
         public Func<Type, bool>? IsLabelEnum { get; }
@@ -128,7 +132,7 @@ public static class CosmosQueryableExtensions
             }
 
             return container.Database.Client.ClientOptions.Serializer is CosmosEntitySerializer serializer
-                ? new Labels(serializer.IsLabelEnum, unknown: false)
+                ? new Labels(serializer.IsLabelEnum, unknown: false, CosmosStoredForms.Of(serializer))
                 : new Labels(_ => false, unknown: false);
         }
 

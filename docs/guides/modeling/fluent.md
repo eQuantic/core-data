@@ -145,7 +145,7 @@ first use); configure it at startup.
 
 ```csharp
 services.AddCosmosDatabase(connectionString, "shop", model => model
-    .Converts<OrderStatus, string>(                        // TYPE-level, by design (see below)
+    .Converts<OrderStatus, string>(                        // every member of the type (see below)
         status => status.ToString().ToLowerInvariant(),
         stored => Enum.Parse<OrderStatus>(stored, ignoreCase: true))
     .Entity<Order>(entity => entity
@@ -157,11 +157,9 @@ services.AddCosmosDatabase(connectionString, "shop", model => model
         .ConcurrencyToken(x => x.ETag)));                  // string member carrying _etag
 ```
 
-**Why is Cosmos `Converts` type-level?** The SDK's LINQ translation serializes a filter's
-*constants* by their type. A per-member converter could shape the document but not the constant in
-`x => x.Status == OrderStatus.Open` — the comparison would silently miss. A type-level converter
-keeps documents and filters converting identically; the asymmetry with the relational/Mongo
-per-member `Converts` is deliberate and documented rather than papered over.
+**`Converts` is for a type on Cosmos DB**, where it is for a member on the relational engines and MongoDB. To
+convert one member alone, put `[JsonConverter]` on the property: the filters and updates of the repositories
+write a value [as that member does](../providers/cosmosdb.md#members-with-a-converter).
 
 ## Cassandra — `CassandraModelBuilder`
 

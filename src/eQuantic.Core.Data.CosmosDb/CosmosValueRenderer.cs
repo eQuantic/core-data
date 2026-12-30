@@ -46,7 +46,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     /// <param name="Nullable">Whether it may answer null, or undefined.</param>
     /// <param name="Simple">Whether it is short and computes nothing, and so may be written more than once.</param>
     /// <param name="Form">What it answers, as a document holds it.</param>
-    /// <param name="Converter">The converter the member alone is given, where it is one of <see cref="CosmosStoredForm.OfTheMember" />.</param>
+    /// <param name="Converter">The converter the member alone is given, where a document does not hold the value it reads as.</param>
     private readonly record struct Term(string Sql, bool Nullable = false, bool Simple = false, CosmosStoredForm Form = CosmosStoredForm.Value, string? Converter = null)
     {
         /// <summary>Whether a document holds the two alike.</summary>
@@ -60,9 +60,16 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     }
 
     /// <summary>A member of a document, and what the document holds for it.</summary>
-    private readonly record struct Stored(Term Term, MemberInfo Member)
+    /// <param name="Term">The member's value.</param>
+    /// <param name="Member">The member.</param>
+    /// <param name="Null">What its converter writes of a null, which the term has as one; <c>null</c> where a null is held as it is.</param>
+    /// <param name="Sql">The property itself, which an index serves.</param>
+    private readonly record struct Stored(Term Term, MemberInfo Member, string? Null, string Sql)
     {
         public Type Type => CosmosStoredForms.TypeOf(Member);
+
+        /// <summary>The property itself, to compare with a value that is no null.</summary>
+        public Term Property => Null is null ? Term : Term.As(Sql, nullable: true, simple: true);
     }
 
     // ---------------------------------------------------------------- tests
@@ -108,9 +115,9 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 return Test(read, definite, holdsForNull);
             case ValueInFilter own when OwnDates.Read(own, Beside, Alone(own.Value), NotHeldOtherwise) is { } read:
                 return Test(read, definite);
-            case ValueFilter chosen when ValueChoices.Apart(chosen, IsLabelled, holdsForNull) is { } apart:
+            case ValueFilter chosen when ValueChoices.Apart(chosen, IsHeldOtherwise, holdsForNull) is { } apart:
                 return Test(apart, definite);
-            case ValueInFilter chosen when ValueChoices.Apart(chosen, IsLabelled) is { } apart:
+            case ValueInFilter chosen when ValueChoices.Apart(chosen, IsHeldOtherwise) is { } apart:
                 return Test(apart, definite);
             case ValueFilter values:
                 return Ranged(values) is { } range ? Test(range, definite, holdsForNull) : Compare(values, definite, holdsForNull);
@@ -160,7 +167,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     private Func<DateTime, DateTime>? Beside(QueryValue source) => source is ConstantValue ? null : Kept(source)?.Term.Form switch
     {
         CosmosStoredForm.UtcDate => OwnDates.Moment,
-        CosmosStoredForm.Date => forms.Clock,
+        CosmosStoredForm.Date => date => forms.Clock(Kept(source)!.Value.Member, date),
         _ => OwnDates.Clock,
     };
 
@@ -182,6 +189,28 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         if (among.Values.Count == 0)
         {
             return "false";
+        }
+
+        if (among.Value is ColumnValue written)
+        {
+            // A converter may write a null too, which is then the text it writes.
+            if (Of(written).Null is not null && among.Values.Contains(null))
+            {
+                return Test(new LogicalFilter(LogicalOperator.Or,
+                    [new ComparisonFilter(written.Path, ComparisonOperator.Equal, null), new InFilter(written.Path, among.Values.Where(each => each is not null).ToList())]), definite);
+            }
+
+        }
+
+        if (Kept(among.Value) is { Term.Computes: false } kept)
+        {
+            // A number that is no value of the member's type is equal to none.
+            among = new ValueInFilter(among.Value, among.Values.Where(each => !CosmosNumber.IsNaN(each) || kept.Type.IsInstanceOfType(each))
+                .Select(each => each is null ? (null, 0) : Fitted(each, kept)).Where(each => each.Beside == 0).Select(each => each.Value).ToList());
+            if (among.Values.Count == 0)
+            {
+                return "false";
+            }
         }
 
         // Each year of a list is a range of its own, and so is each day.
@@ -213,9 +242,18 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                 or float.PositiveInfinity or float.NegativeInfinity)).ToList()), definite);
         }
 
-        var value = Comparable(among.Value, stored, IsMoment(among.Value.Type));
+        if (among.Values.Any(each => each is not (null or decimal)))
+        {
+            WrittenAlike(stored);
+        }
+
+        var value = !_singles && among.Value is ColumnValue property && Of(property) is { Null: not null, Term.Form: not (CosmosStoredForm.Date or CosmosStoredForm.UtcDate) } own
+            ? own.Property
+            : Comparable(among.Value, stored, IsMoment(among.Value.Type));
         var values = string.Join(", ", among.Values
-            .Select(each => Constant(each, stored, IsMoment(among.Value.Type)).Sql).Distinct());
+            .SelectMany(each => each is decimal && stored is { Term.Computes: false } several
+                ? forms.Writings(several.Member, each)
+                : [Constant(each, stored, IsMoment(among.Value.Type)).Sql]).Distinct());
         return value.Nullable ? Definite($"({Present(value)} IN ({values}))", definite) : $"({value.Sql} IN ({values}))";
     }
 
@@ -223,15 +261,54 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     private string Compare(ComparisonFilter comparison, bool definite, bool holdsForNull)
     {
         var stored = Of(Column(comparison.Member));
+        if (comparison.Value is null && stored.Null is { } none)
+        {
+            return $"(({stored.Sql} ?? null) {(comparison.Operator == ComparisonOperator.Equal ? "IN" : "NOT IN")} (null, {none}))";
+        }
+
+        var (given, beside) = (comparison.Value, 0);
+        if (given is not null && !stored.Term.Computes)
+        {
+            if (CosmosNumber.IsNaN(given))
+            {
+                return !EnumOrder.IsOrdered(comparison.Operator) ? comparison.Operator == ComparisonOperator.Equal ? "false" : "true"
+                    : throw Unsupported($"'{stored.Member.Name}' beside NaN, which nothing is before or after");
+            }
+
+            (var fitted, beside) = Fitted(given, stored);
+            if (beside != 0 && !EnumOrder.IsOrdered(comparison.Operator))
+            {
+                // No value of the member's type is equal to it.
+                return comparison.Operator == ComparisonOperator.Equal ? "false" : "true";
+            }
+
+            comparison = new ComparisonFilter(comparison.Member, comparison.Operator, fitted);
+        }
+
         switch (stored.Term.Form)
         {
             case CosmosStoredForm.Label when comparison.Value is not null && EnumOrder.IsOrdered(comparison.Operator):
                 // An enum kept as its labels orders by its members' values: the labels whose member satisfies the comparison.
-                var labels = EnumOrder.Satisfying(stored.Type, comparison.Operator, comparison.Value);
-                var satisfies = labels.Count == 0 ? "false" : $"({stored.Term.Sql} IN ({string.Join(", ", labels.Select(label => forms.Json(label)))}))";
+                var labels = EnumOrder.Satisfying(stored.Type, comparison.Operator, given!);
+                var held = labels.Select(label => forms.Holds(stored.Member, label)).OfType<string>().ToList();
+                var satisfies = held.Count == 0 ? "false" : $"({stored.Sql} IN ({string.Join(", ", held)}))";
                 return !stored.Term.Nullable ? satisfies
                     : holdsForNull ? $"(IS_NULL({Present(stored.Term)}) OR {satisfies})"
-                    : Definite(satisfies, definite && labels.Count > 0);
+                    : Definite(satisfies, definite && held.Count > 0);
+            case CosmosStoredForm.Sortable when comparison.Value is not null && EnumOrder.IsOrdered(comparison.Operator):
+                // Beside 12:00:00.5, which is written as a whole second, a document's 12:00:00 is before it and not equal to it.
+                return Ordered(stored, (beside != 0 ? beside : forms.Kept(stored.Member, comparison.Value), comparison.Operator) switch
+                {
+                    (< 0, ComparisonOperator.GreaterThanOrEqual) => ComparisonOperator.GreaterThan,
+                    (< 0, ComparisonOperator.LessThan) => ComparisonOperator.LessThanOrEqual,
+                    (> 0, ComparisonOperator.GreaterThan) => ComparisonOperator.GreaterThanOrEqual,
+                    (> 0, ComparisonOperator.LessThanOrEqual) => ComparisonOperator.LessThan,
+                    (_, var op) => op,
+                }, Constant(comparison.Value, stored, moments: false), definite, holdsForNull);
+            case CosmosStoredForm.Value or CosmosStoredForm.Label or CosmosStoredForm.Sortable or CosmosStoredForm.Other
+                when stored.Null is not null && !EnumOrder.IsOrdered(comparison.Operator) && comparison.Value is not (decimal or float):
+                WrittenAlike(stored);
+                return Compare(stored.Property, comparison.Operator, Constant(comparison.Value, Kept(stored), moments: false), definite, holdsForNull);
             case CosmosStoredForm.Date or CosmosStoredForm.UtcDate when comparison.Value is DateTime or DateTimeOffset
                                                                        && (stored.Term.Form == CosmosStoredForm.UtcDate || (stored.Type == typeof(DateTime) && comparison.Value is DateTime)):
                 return Bounded(stored, comparison.Operator, comparison.Value, definite, holdsForNull);
@@ -244,6 +321,12 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
                     definite, holdsForNull);
         }
     }
+
+    /// <summary>A member's order beside a value, by what its converter writes of each: the text of a null is before some value or after it, and a null is neither.</summary>
+    private string Ordered(Stored stored, ComparisonOperator op, Term bound, bool definite, bool holdsForNull) =>
+        stored.Null is null ? Compare(stored.Term, op, bound, definite, holdsForNull)
+        : holdsForNull ? $"(NOT {Ordered(stored, Reversed(op), bound, definite: true, holdsForNull: false)})"
+        : Definite($"({stored.Sql} {Symbol(op)} {bound.Sql} AND {stored.Sql} != {stored.Null})", definite);
 
     /// <summary>
     ///     A moment of the document compared with a value. Its text starts with its own clock, which is at most 14 hours away from
@@ -309,12 +392,33 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         var stored = Kept(values.Left) ?? Kept(values.Right);
         var moments = IsMoment(values.Left.Type) || IsMoment(values.Right.Type);
         var (left, right) = (Comparable(values.Left, stored, moments), Comparable(values.Right, stored, moments));
-        if (!left.IsAs(right) || (EnumOrder.IsOrdered(values.Operator) && left.Form is CosmosStoredForm.Label or CosmosStoredForm.Other or CosmosStoredForm.OfTheMember))
+        if (!left.IsAs(right) || (EnumOrder.IsOrdered(values.Operator) && left.Form is CosmosStoredForm.Label or CosmosStoredForm.Other))
         {
             throw Unsupported($"'{stored?.Member.Name}' here, which a document does not hold as the value it reads as");
         }
 
+        var (asked, constant) = values.Right is ConstantValue known ? (values.Left, known) : (values.Right, values.Left as ConstantValue);
+        if (constant is { Value: decimal } && stored is { Term.Computes: false } several && forms.WritesEqualApart(several.Member))
+        {
+            var among = Among(new ValueInFilter(asked, [constant.Value]), definite || values.Operator == ComparisonOperator.NotEqual);
+            return values.Operator == ComparisonOperator.Equal ? among : $"(NOT {among})";
+        }
+
+        if (constant is not { Value: null or decimal })
+        {
+            WrittenAlike(stored);
+        }
+
         return Compare(left, values.Operator, right, definite, holdsForNull);
+    }
+
+    /// <summary>Refuses to tell by its text whether a member is equal, where a converter writes equal values as more than one.</summary>
+    private void WrittenAlike(Stored? stored)
+    {
+        if (stored is { Term.Computes: false } member && forms.WritesEqualApart(member.Member))
+        {
+            throw Unsupported($"'{member.Member.Name}' here, equal values of which a converter writes as different texts");
+        }
     }
 
     private string Compare(Term left, ComparisonOperator op, Term right, bool definite, bool holdsForNull)
@@ -379,7 +483,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
     private string Bounded(Stored date, ComparisonOperator op, object value, bool definite, bool holdsForNull)
     {
         var (member, utc) = (date.Term.Sql, date.Term.Form == CosmosStoredForm.UtcDate);
-        var moment = utc ? DateStorageRules.ToUtc(value, precision: -1)!.Value : forms.Clock((DateTime)value);
+        var moment = utc ? DateStorageRules.ToUtc(value, precision: -1)!.Value : forms.Clock(date.Member, (DateTime)value);
         if (holdsForNull && date.Term.Nullable)
         {
             return $"(NOT {Bounded(date, Reversed(op), value, definite: true, holdsForNull: false)})";
@@ -490,7 +594,7 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         }
 
         var unwrapped = Unwrapped(type);
-        var there = value.Form is CosmosStoredForm.Other or CosmosStoredForm.OfTheMember ? "IS_DEFINED({0}) AND NOT IS_NULL({0})"
+        var there = value.Form is CosmosStoredForm.Other or CosmosStoredForm.Sortable or CosmosStoredForm.Label ? "IS_DEFINED({0}) AND NOT IS_NULL({0})"
             : value.Form != CosmosStoredForm.Value ? "IS_STRING({0})"
             : unwrapped == typeof(bool) ? "IS_BOOL({0})"
             : unwrapped.IsEnum || ValueInterpreter.IsNumber(unwrapped) ? "IS_NUMBER({0})"
@@ -958,7 +1062,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
 
     private static Stored? Kept(Stored stored) => stored.Term.Form == CosmosStoredForm.Value ? null : stored;
 
-    private bool IsLabelled(ColumnValue column) => Of(column).Term.Form == CosmosStoredForm.Label;
+    /// <summary>Whether a member is compared by what a converter writes, and has no value to choose.</summary>
+    private bool IsHeldOtherwise(ColumnValue column) => !Of(column).Term.Computes;
 
     private ColumnValue Column(string path) => new(path, Known(row, path).Type);
 
@@ -993,7 +1098,10 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             }
         }
 
-        return new Stored(new Term(CosmosMarker.Member(index), nullable, Simple: true, forms.Of(member.Member), forms.ConverterOf(member.Member)), member.Member);
+        var property = CosmosMarker.Member(index);
+        var term = new Term(property, nullable, Simple: true, forms.Of(member.Member), forms.ConverterOf(member.Member));
+        var none = forms.NullOf(member.Member);
+        return new Stored(none is null ? term : term.As($"((({property} = {none}) ?? false) ? null : {property})", nullable: true), member.Member, none, property);
     }
 
     private MemberExpression Known(ParameterExpression owner, string path) =>
@@ -1035,13 +1143,8 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
         {
             case null:
                 return (stored is { Term.Computes: false } absent ? absent.Term : default).As("null", nullable: true, simple: true);
-            case var _ when stored is { Term.Form: CosmosStoredForm.OfTheMember } own:
-                throw Unsupported($"'{own.Member.Name}' beside a value here: a converter of its own writes it. Give the converter to its type");
             case var _ when stored is { Term.Computes: false } member:
-                var typed = member.Type.IsEnum && value.GetType() != member.Type ? Enum.ToObject(member.Type, value) : value;
-                return typed.GetType() == member.Type
-                    ? new Term(forms.Json(typed), Simple: true, Form: member.Term.Form)
-                    : throw Unsupported($"'{member.Member.Name}' beside a value of the type '{typed.GetType().Name}'");
+                return member.Term.As(forms.Json(member.Member, Typed(value, member)), nullable: false, simple: true);
             case DateTime or DateTimeOffset when stored is { Term.Form: CosmosStoredForm.UtcDate }:
                 return Literal(Clock(DateStorageRules.ToUtc(value, precision: -1)!.Value));
             case DateTimeOffset moment:
@@ -1059,6 +1162,37 @@ internal sealed class CosmosValueRenderer(ParameterExpression row, IReadOnlyDict
             default:
                 throw Unsupported($"a value of the type '{value.GetType().Name}'");
         }
+    }
+
+    /// <summary>A value as one of the member's own type, which alone its converter writes: C# compares an enum as its number.</summary>
+    private object Typed(object value, Stored member) => Fitted(value, member) is (var typed, 0) ? typed
+        : throw Unsupported(string.Create(CultureInfo.InvariantCulture, $"'{member.Member.Name}' beside {value}, which a '{member.Type.Name}' cannot be"));
+
+    /// <summary>A value as one of the member's own type, or the nearest one and on which side of the value it is (<see cref="CosmosNumber.As" />).</summary>
+    private (object Value, int Beside) Fitted(object value, Stored member)
+    {
+        var type = member.Type;
+        var isInfinite = value is double.PositiveInfinity or double.NegativeInfinity or float.PositiveInfinity or float.NegativeInfinity;
+        if (isInfinite && (type == typeof(double) || type == typeof(float)))
+        {
+            // JSON has no infinity, and a converter may write one all the same, as a text.
+            var infinity = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+            return forms.Holds(member.Member, infinity) is null ? CosmosNumber.As(type, value) : (infinity, 0);
+        }
+
+        if (type.IsInstanceOfType(value))
+        {
+            return (value, 0);
+        }
+
+        if (!(type.IsEnum || ValueInterpreter.IsNumber(type)) || !(value is Enum || ValueInterpreter.IsNumber(value.GetType())))
+        {
+            throw Unsupported($"'{member.Member.Name}' beside a value of the type '{value.GetType().Name}'");
+        }
+
+        return CosmosNumber.IsSeveral(type, value)
+            ? throw Unsupported(string.Create(CultureInfo.InvariantCulture, $"'{member.Member.Name}' beside {value}, to which C# finds more than one '{type.Name}' equal"))
+            : CosmosNumber.As(type, value);
     }
 
     private static string Number(object value) => value switch
