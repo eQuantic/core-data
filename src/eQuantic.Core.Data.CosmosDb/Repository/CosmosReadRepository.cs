@@ -469,7 +469,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
 
         if (sorts.Count > 0 && SplitsRead(sorts[0]))
         {
-            notes.Add(UnitOfWork.EntityModel.IsLabelEnum(Unconverted(sorts[0].Key).Body.Type)
+            notes.Add(UnitOfWork.EntityModel.IsLabelEnum(sorts[0].Key.ReturnType)
                 ? "An enum stored as its labels orders by the values of its members, as C# does, where an ORDER BY would order the " +
                   "labels' text: the read runs one query per member, in the order of their values (and one for the rows whose key is " +
                   "null, where they go), concatenated."
@@ -632,7 +632,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         };
 
         List<Expression<Func<TEntity, bool>>> values;
-        var keyType = Unconverted(first.Key).Body.Type;
+        var keyType = first.Key.ReturnType;
         if (UnitOfWork.EntityModel.IsLabelEnum(keyType))
         {
             var members = EnumOrder.ByValue(keyType).ToList();
@@ -664,13 +664,13 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     ///     labels.
     /// </summary>
     private bool SplitsRead(MemorySort sort) =>
-        !ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending) || UnitOfWork.EntityModel.IsLabelEnum(Unconverted(sort.Key).Body.Type);
+        !ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending) || UnitOfWork.EntityModel.IsLabelEnum(sort.Key.ReturnType);
 
     /// <summary><c>x =&gt; new[] { member, … }.Contains(x.Key)</c>: the rows holding one of the members' labels.</summary>
     private static Expression<Func<TEntity, bool>> IsMember(LambdaExpression key, IReadOnlyList<Enum> members)
     {
         var parameter = Expression.Parameter(typeof(TEntity), "x");
-        var body = Unconverted(key).Inline(parameter);
+        var body = key.Inline(parameter);
         var array = Array.CreateInstance(body.Type, members.Count);
         for (var index = 0; index < members.Count; index++)
         {
@@ -679,17 +679,6 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
 
         var contains = Expression.Call(typeof(Enumerable), nameof(Enumerable.Contains), [body.Type], Expression.Constant(array), body);
         return Expression.Lambda<Func<TEntity, bool>>(contains, parameter);
-    }
-
-    private static LambdaExpression Unconverted(LambdaExpression key)
-    {
-        var body = key.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion)
-        {
-            body = conversion.Operand;
-        }
-
-        return ReferenceEquals(body, key.Body) ? key : Expression.Lambda(body, key.Parameters);
     }
 
     private IQueryable<TEntity> Window(IQueryable<TEntity> query, QueryOptions<TEntity>? options, int? offset, int? limit)
@@ -785,16 +774,14 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     /// <summary>The sorts of a read, refused when one is by no path of the documents it reads: Cosmos DB orders by nothing else.</summary>
     private IReadOnlyList<MemorySort> Sorts(QueryOptions<TEntity>? options)
     {
-        var sorts = ReadShapes.Sorts(options);
-        foreach (var sort in sorts)
+        foreach (var sort in ReadShapes.Sorts(options))
         {
             RelatedMembers.Refuse(sort.Key, CosmosPredicates.Navigations(UnitOfWork), path =>
                 $"'{path}' is a member of a related entity, which lives in another container, and Cosmos DB orders by the paths of the documents it " +
                 "reads; read the entities with Include and sort them, or store the member in this container.");
-            CosmosQueryableExtensions.RefuseComputed(sort.Key);
         }
 
-        return sorts;
+        return CosmosQueryableExtensions.Paths(options);
     }
 
     /// <summary>

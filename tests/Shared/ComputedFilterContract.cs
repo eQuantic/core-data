@@ -23,7 +23,8 @@ public abstract partial class ComputedFilterContract
     /// <summary>Opens a database of the engine under test with the given services; the contract's tables are created in it.</summary>
     protected abstract Task<Func<IServiceScope>> NewDatabaseAsync(Action<IServiceCollection> register);
 
-    protected async Task<Func<IServiceScope>> SeededAsync(Action<IServiceCollection>? configure = null, Action<RelationalEntityBuilder<Shipment>>? declare = null)
+    protected async Task<Func<IServiceScope>> SeededAsync(Action<IServiceCollection>? configure = null, Action<RelationalEntityBuilder<Shipment>>? declare = null,
+        Action<RelationalEntityBuilder<Carrier>>? related = null)
     {
         var newScope = await NewDatabaseAsync(services =>
         {
@@ -33,7 +34,11 @@ public abstract partial class ComputedFilterContract
                     shipment.Table("shipments");
                     declare?.Invoke(shipment);
                 })
-                .Entity<Carrier>(carrier => carrier.Table("carriers"))
+                .Entity<Carrier>(carrier =>
+                {
+                    carrier.Table("carriers");
+                    related?.Invoke(carrier);
+                })
                 .Entity<Leg>(leg => leg.Table("legs")));
             configure?.Invoke(services);
         });

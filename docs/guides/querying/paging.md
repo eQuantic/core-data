@@ -53,17 +53,23 @@ new QueryOptions<Run>().Include(r => r.Steps, steps => steps
 
 The rows come back in the order C# gives the same keys, texts apart, which keep the order the store gives them. A row
 whose key is null, because what it is computed from is, goes where a null member goes, or where the sort
-[says](#where-nulls-go). A cast that drops part of a number is part of the key: by `(int)l.Price`, 10.10 and 10.90 tie.
-A key that reads nothing of the row (`l => 1`) orders nothing.
+[says](#where-nulls-go). A cast that drops part of a number is part of the key: by `(int)l.Price` and then by `l.Name`,
+10.10 and 10.90 tie and their names tell them apart. In the last order of a read nothing does, so the rows a cast around a
+member ties come in the member's own order, which its index serves.
+
+What the application decides in a key is decided before the store sees it. `l => byName ? l.Name : l.Code` orders by the
+member chosen, on every store and with its index, and a key that is left with nothing of the row (`l => 1`,
+`l => urgentFirst && l.Urgent` with `urgentFirst` false) orders nothing.
 
 | Store | What a computed key costs |
 |---|---|
 | Relational, MongoDB | the key is computed for every row the filter keeps, and no index of a member serves the sort. When the read is a hot one, store the value in a column of its own with an index, and order by that. `Explain` notes it |
-| Cosmos DB | refused before any request: it orders by property paths alone. Store the value as a member of the document |
+| Cosmos DB | refused before any request: it orders by property paths alone. Store the value as a member of the document. A number cast to a `double` or a `decimal` is the path, since the store keeps every number as a double |
 | Cassandra | sorted client-side behind `.AllowClientEvaluation()`, as any order that is not the clustering one |
 
 A key no store computes (a method of your own) is refused by name on the relational stores too, or sorted
-client-side behind the same opt-in. So is one that is another value for each row (`Guid.NewGuid()`).
+client-side behind the same opt-in. So is one that is another value for each row (`Guid.NewGuid()`). MongoDB also takes
+what its driver computes from the document: `x => x.Tags[0]`, `x => x.Lines.Sum(line => line.Price)`.
 
 ### Where nulls go
 

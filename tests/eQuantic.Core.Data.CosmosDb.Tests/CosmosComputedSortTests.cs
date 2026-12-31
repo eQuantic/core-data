@@ -21,7 +21,8 @@ public sealed partial class CosmosComputedFilterTests
         yield return Of("a part of a date", options => options.OrderBy(x => x.PlacedAt.Year), "x.PlacedAt.Year");
         yield return Of("a product", options => options.OrderByDescending(x => x.Total * x.Quantity), "x.Total");
         yield return Of("a text's length", options => options.OrderBy(x => x.Code.Length), "x.Code.Length");
-        yield return Of("a cast that drops a fraction", options => options.OrderBy(x => (int)x.Total), "x.Total");
+        yield return Of("a cast that drops a fraction", options => options.OrderBy(x => (int)x.Total).ThenBy(x => x.Id), "x.Total");
+        yield return Of("a cast to a float before another order", options => options.OrderBy(x => (float)x.Weight).ThenBy(x => x.Id), "x.Weight");
         yield return Of("a default", options => options.OrderBy(x => x.Discount ?? 0), "x.Discount");
         yield return Of("after a member", options => options.OrderBy(x => x.Id).ThenBy(x => -x.Quantity), "x.Quantity");
         yield return Of("nulls placed", options => options.OrderBy(x => x.Discount * 2, NullsOrder.Last), "x.Discount");
@@ -65,6 +66,26 @@ public sealed partial class CosmosComputedFilterTests
     [Test]
     public async Task A_key_that_reads_nothing_of_the_document_orders_nothing() =>
         await Reads(await ReadingAsync(absent: false)).OrderByNothingAsync();
+
+    [Test]
+    public async Task A_key_the_application_chooses_is_the_path_it_chose() =>
+        await Reads(await ReadingAsync(absent: false)).OrderByWhatTheApplicationChoosesAsync();
+
+    [Test]
+    public async Task A_cast_alone_orders_by_what_it_gives() =>
+        await Reads(await ReadingAsync(absent: false)).OrderByACastAloneAsync();
+
+    /// <summary>A document holds every number as a double, so the member is what the cast gives and its path orders before another too.</summary>
+    [Test]
+    public async Task A_cast_to_a_double_is_the_members_path_wherever_it_stands()
+    {
+        var partition = await ReadingAsync(absent: false);
+
+        var read = await Shipments.GetAllAsync(InPartition(partition).OrderBy(x => (double)x.Total).ThenByDescending(x => (decimal)x.Quantity).ThenBy(x => x.Id));
+
+        var expected = ComputedFilterShapes.Rows().OrderBy(x => x.Total).ThenByDescending(x => x.Quantity).ThenBy(x => x.Id, StringComparer.Ordinal);
+        Assert.That(read.Select(x => x.Id), Is.EqualTo(expected.Select(x => x.Id)));
+    }
 
     [Test]
     public async Task A_filtered_include_is_ordered_and_cut_by_a_computed_key([Values] bool absent)

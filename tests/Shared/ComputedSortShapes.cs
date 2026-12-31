@@ -253,6 +253,45 @@ public sealed record ComputedSortReads(IAsyncRepository<Shipment, string> Shipme
         Assert.That(await Shipments.GetAllAsync(Options(null).OrderBy(x => 1).Skip(2).Take(3)), Has.Exactly(3).Items);
     }
 
+    /// <summary>Orders by a key the application chooses, which leaves a member or nothing: neither is computed by the store.</summary>
+    public async Task OrderByWhatTheApplicationChoosesAsync()
+    {
+        var (byId, prioritize, none, given) = (true, false, (string?)null, (string?)"given");
+        var backwards = Rows.OrderByDescending(x => x.Id, StringComparer.Ordinal).Select(x => x.Id).Take(9).ToList();
+        foreach (var (text, order) in new (string, Func<QueryOptions<Shipment>, QueryOptions<Shipment>>)[]
+                 {
+                     ("the member chosen", options => options.OrderByDescending(x => byId ? x.Id : x.Code)),
+                     ("the member left", options => options.OrderByDescending(x => prioritize ? x.Quantity.ToString() : x.Id)),
+                     ("a default for nothing", options => options.OrderByDescending(x => none ?? x.Id)),
+                     ("a default never asked for", options => options.OrderBy(x => given ?? x.Code).ThenByDescending(x => x.Id)),
+                     ("a test already false", options => options.OrderBy(x => prioritize && x.Marked).ThenByDescending(x => x.Id)),
+                     ("a test already true", options => options.OrderBy(x => byId || x.Quantity > 1).ThenByDescending(x => x.Id)),
+                     ("a choice by a test already false", options => options.OrderBy(x => prioritize && x.Quantity > 1 ? 1 : 0).ThenByDescending(x => x.Id)),
+                     ("a value that is one for every row", options => options.OrderByDescending(x => prioritize ? x.Total : 0).ThenByDescending(x => x.Id)),
+                 })
+        {
+            var read = await Shipments.GetAllAsync(order(Options(null)).Take(9));
+            Assert.That(read.Select(x => x.Id), Is.EqualTo(backwards), text);
+        }
+    }
+
+    /// <summary>Orders by a cast of a member alone, which ties rows no other order follows: the rows are in the order of what the cast gives.</summary>
+    public async Task OrderByACastAloneAsync()
+    {
+        foreach (var sort in new[]
+                 {
+                     ComputedSort.By("(int)x.Total", x => (int)x.Total), ComputedSort.By("(double)x.Total", x => (double)x.Total), ComputedSort.By("(float)x.Weight", x => (float)x.Weight),
+                     ComputedSort.By("(long)x.Weight", x => (long)x.Weight), ComputedSort.By("(decimal)x.Weight", x => (decimal)x.Weight),
+                 })
+        {
+            foreach (var descending in new[] { false, true })
+            {
+                var read = await Shipments.GetAllAsync(sort.AddTo(Options(null), descending));
+                Assert.That(read.Select(sort.InMemory), Is.EqualTo(sort.Order(Rows, descending, nullsFirst: false).Select(sort.InMemory)), sort.Text + (descending ? ", descending" : ""));
+            }
+        }
+    }
+
     /// <summary>Orders and cuts the related rows of an include by computed keys.</summary>
     public async Task OrderAnIncludeAsync()
     {

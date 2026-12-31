@@ -86,7 +86,7 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
     /// <summary>What a date of the application's is beside a source of another; a converter is handed the application's own date.</summary>
     public Func<DateTime, DateTime>? Against(QueryValue source) => source is ConstantValue ? null
         : OwnDates.IsDay(source) ? Clock
-        : IsDeclared(source) || (dialect.ComparesMoments && !(source is ColumnValue column && IsHeldOtherwise(column))) ? Moment
+        : IsDeclared(source) || (dialect.ComparesMoments && !(ColumnOf(source) is { DateStorage: null } column && IsHeldOtherwise(column))) ? Moment
         : OwnDates.AsGiven;
 
     /// <summary>What a date of the application's is beside another: two of them beside a day are two clocks.</summary>
@@ -105,7 +105,15 @@ internal sealed class SqlValueRenderer(SqlDialect dialect, RelationalEntityConfi
     ///     Whether a value is a column declared with a date storage, which a date of the machine's own zone is compared with as the
     ///     moment it is, on an engine that compares any other column by the clock too.
     /// </summary>
-    public bool IsDeclared(QueryValue value) => value is ColumnValue or EnclosingValue && Column(value)!.Value.Column.DateStorage is not null;
+    public bool IsDeclared(QueryValue value) => ColumnOf(value)?.DateStorage is not null;
+
+    /// <summary>The column a value is read from, a referenced row's included, or <c>null</c> when it is computed.</summary>
+    private RelationalColumn? ColumnOf(QueryValue value) => value switch
+    {
+        ColumnValue or EnclosingValue => Column(value)!.Value.Column,
+        RelatedValue related => relations!.Column(related.Member),
+        _ => null,
+    };
 
     /// <summary>Whether a value may be null: a column that may, or what is computed from one.</summary>
     public bool CanBeNull(QueryValue value) => value switch

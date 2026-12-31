@@ -55,7 +55,7 @@ public static class MongoQueryableExtensions
             // whether the field is null first, an enum stored as its labels on the value each label stands for, and a
             // computed key on a field computed for the sort, as aggregation stages LINQ has no word for.
             query = MongoStages.NativeOrder(sorts)
-                ? ApplySortings(query, options.Sortings)
+                ? ApplySortings(query, sorts)
                 : MongoStages.Append(query, MongoStages.Sort<TEntity>(sorts));
         }
 
@@ -68,21 +68,17 @@ public static class MongoQueryableExtensions
     }
 
     private static IQueryable<TEntity> ApplySortings<TEntity>(IQueryable<TEntity> query,
-        IReadOnlyList<QuerySort<TEntity>> sortings)
+        IReadOnlyList<MemorySort> sorts)
     {
         var first = true;
-        foreach (var sort in sortings)
+        foreach (var sort in sorts)
         {
-            if (sort is null || SortKey.OrdersNothing(sort.KeySelector))
-            {
-                continue;
-            }
-
             var method = first
-                ? (sort.Direction == SortDirection.Ascending ? nameof(Queryable.OrderBy) : nameof(Queryable.OrderByDescending))
-                : (sort.Direction == SortDirection.Ascending ? nameof(Queryable.ThenBy) : nameof(Queryable.ThenByDescending));
+                ? (sort.Descending ? nameof(Queryable.OrderByDescending) : nameof(Queryable.OrderBy))
+                : (sort.Descending ? nameof(Queryable.ThenByDescending) : nameof(Queryable.ThenBy));
 
-            var key = MongoStages.Native(sort.KeySelector);
+            // The driver would compute a cast for each document, which no index serves.
+            var key = SortKey.Unconverted(sort.Key);
             var call = Expression.Call(
                 typeof(Queryable),
                 method,

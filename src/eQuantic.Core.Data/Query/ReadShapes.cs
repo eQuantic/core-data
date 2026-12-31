@@ -92,21 +92,45 @@ public static class ReadShapes
         return (skip, effective);
     }
 
-    /// <summary>The sorts of the options with where each places its nulls, without any whose key is one for every row.</summary>
+    /// <summary>
+    ///     The sorts of the options with where each places its nulls, each key as the application settled it
+    ///     (<c>x =&gt; byName ? x.Name : x.Code</c> is the member chosen) and without any that is one for every row.
+    /// </summary>
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <param name="options">The read's options.</param>
     public static IReadOnlyList<MemorySort> Sorts<TEntity>(QueryOptions<TEntity>? options) where TEntity : class =>
         options is null
             ? []
-            : options.Sortings.Where(sort => sort is not null && !SortKey.OrdersNothing(sort.KeySelector))
+            : Settled(options.Sortings.Where(sort => sort is not null)
                 .Select(sort => new MemorySort(sort.KeySelector, sort.Direction == eQuantic.Linq.Web.SortDirection.Descending,
-                    options.NullsOrderOf(sort)))
-                .ToList();
+                    options.NullsOrderOf(sort))), last: options.AfterCustomization is null);
 
-    /// <summary>The sorts of an include's shape, without any whose key is one for every row.</summary>
+    /// <summary>The sorts of an include's shape, settled as those of a read's options are.</summary>
     /// <param name="shape">The include's shape.</param>
-    public static IReadOnlyList<MemorySort> Sorts(IncludeShape shape) =>
-        shape.Sortings.Where(sort => !SortKey.OrdersNothing(sort.KeySelector)).Select(sort => new MemorySort(sort.KeySelector, sort.Descending, sort.Nulls)).ToList();
+    public static IReadOnlyList<MemorySort> Sorts(IncludeShape shape) => Settled(Written(shape), last: true);
+
+    private static IEnumerable<MemorySort> Written(IncludeShape shape) =>
+        shape.Sortings.Select(sort => new MemorySort(sort.KeySelector, sort.Descending, sort.Nulls));
+
+    // A customization that follows the sorts may order by more: only without one is the last of them the read's last.
+    private static List<MemorySort> Settled(IEnumerable<MemorySort> sorts, bool last)
+    {
+        var settled = new List<MemorySort>();
+        foreach (var sort in sorts)
+        {
+            if (SortKey.Settled(sort.Key) is { } key)
+            {
+                settled.Add(sort with { Key = key });
+            }
+        }
+
+        if (last && settled is [.., var sorted])
+        {
+            settled[^1] = sorted with { Key = SortKey.WithoutCast(sorted.Key) };
+        }
+
+        return settled;
+    }
 
     /// <summary>
     ///     Whether a placement is the one a store whose nulls sort as the smallest value gives anyway (MongoDB and
@@ -152,7 +176,8 @@ public static class ReadShapes
     /// <param name="shape">The include's shape.</param>
     public static List<T> Page<T>(IEnumerable<T> rows, IncludeShape shape)
     {
-        var ordered = Order(rows, Sorts(shape));
+        // As they are written: each key compiles once for the shape, and one that is the same for every row moves none here.
+        var ordered = Order(rows, Written(shape).ToList());
         if (shape.SkipCount is > 0)
         {
             ordered = ordered.Skip(shape.SkipCount.Value);

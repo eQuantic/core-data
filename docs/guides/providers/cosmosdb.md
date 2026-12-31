@@ -153,8 +153,9 @@ it ([Querying](../querying/includes.md) has the full tables):
   sort reads as two queries — the null rows and the rest — concatenated, the window carried across
   them; on a later sort, and on continuation paging or streaming, it is refused.
 - **A computed sort key** (`x.PlacedAt.Year`, `x.Price * x.Quantity`) is refused by name before any request: Cosmos DB
-  orders by property paths alone. Store the value as a member of the document. The order of an include may compute its
-  key, as the related rows are ordered while they are stitched.
+  orders by property paths alone. Store the value as a member of the document. A number cast to a `double` or a `decimal`
+  is still its path, and so is the member the application chooses in `x => byName ? x.Name : x.Code`. The order of an
+  include may compute its key, as the related rows are ordered while they are stitched.
 - **Pages without a total** are `OFFSET … LIMIT`; **distinct values** are `SELECT DISTINCT VALUE`.
 - **Filters across relations** (`x.Items.Any(…)`, `x.Repository.WorkspaceId == w`,
   `x.Container == null`) resolve the related keys first — one `SELECT DISTINCT VALUE` over the related

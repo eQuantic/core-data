@@ -1,7 +1,9 @@
 using eQuantic.Core.Data.ComputedFilters.Contract;
+using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Core.Data.Repository.Read;
 using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Bson.Serialization.Attributes;
 
 namespace eQuantic.Core.Data.MongoDb.Tests;
 
@@ -47,10 +49,91 @@ public sealed partial class MongoComputedFilterTests
     }
 
     [Test]
+    public async Task A_key_the_application_chooses_is_what_it_chose([Values] bool absent)
+    {
+        using var scope = await ReadingAsync(absent);
+        await Reads(scope).OrderByWhatTheApplicationChoosesAsync();
+
+        var plan = ((IExplainableRepository<Shipment>)Shipments(scope)).Explain(new QueryOptions<Shipment>().OrderBy(x => absent ? x.Id : x.Code));
+        Assert.That(plan.Statement, Does.Contain("$sort").And.Not.Contain("$addFields"), "the field alone, which an index serves");
+    }
+
+    [Test]
+    public async Task A_cast_alone_orders_by_what_it_gives()
+    {
+        using var scope = await ReadingAsync(absent: false);
+        await Reads(scope).OrderByACastAloneAsync();
+    }
+
+    [Test]
     public async Task A_filtered_include_is_ordered_and_cut_by_a_computed_key()
     {
         using var scope = await ReadingAsync(absent: false);
         await Reads(scope).OrderAnIncludeAsync();
+    }
+
+    [Test]
+    public async Task An_includes_order_MongoDB_does_not_compute_is_refused_as_a_reads_is()
+    {
+        using var scope = await ReadingAsync(absent: false);
+
+        var refusal = Assert.ThrowsAsync<NotSupportedException>(() => Shipments(scope).GetAllAsync(
+            new QueryOptions<Shipment>().Include(x => x.Legs, legs => legs.OrderBy(leg => Rank(leg.Id)).Take(1))));
+
+        Assert.That(refusal!.Message, Does.Contain("Rank").And.Contain("MongoDB cannot order by"));
+    }
+
+    /// <summary>Keys this library reads no value in, and the driver has an expression for.</summary>
+    public static IEnumerable<TestCaseData> KeysOfTheDriver()
+    {
+        yield return Of("an item of a list", options => options.OrderBy(x => x.Marks[0]), sail => sail.Marks[0]);
+        yield return Of("a sum over a list", options => options.OrderByDescending(x => x.Decks.Sum(deck => deck.Cabins)), sail => -sail.Decks.Sum(deck => deck.Cabins));
+        yield return Of("where a text is in another", options => options.OrderBy(x => x.Name.IndexOf("-")), sail => sail.Name.IndexOf('-'));
+        yield return Of("beside a member", options => options.OrderBy(x => x.Name.Length).ThenBy(x => x.Marks[0]), sail => (sail.Name.Length, sail.Marks[0]));
+        yield return Of("its nulls placed", options => options.OrderBy(x => x.Marks[0], NullsOrder.Last), sail => sail.Marks[0]);
+
+        static TestCaseData Of(string text, Func<QueryOptions<Sail>, QueryOptions<Sail>> order, Func<Sail, object> key) => new TestCaseData(order, key).SetArgDisplayNames(text);
+    }
+
+    [TestCaseSource(nameof(KeysOfTheDriver))]
+    public async Task A_key_only_the_driver_computes_is_the_drivers(Func<QueryOptions<Sail>, QueryOptions<Sail>> order, Func<Sail, object> key)
+    {
+        var (sails, rows) = await SailsAsync();
+
+        var read = await sails.GetAllAsync(order(new QueryOptions<Sail>()));
+
+        var expected = rows.OrderBy(key).Select(sail => sail.Id).ToList();
+        Assert.That(expected, Is.Not.EqualTo(rows.Select(sail => sail.Id)), "rows already in the order prove nothing");
+        Assert.That(read.Select(sail => sail.Id), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task A_member_of_a_derived_document_orders_beside_a_computed_key_and_with_its_nulls_placed()
+    {
+        var (sails, _) = await SailsAsync();
+
+        var placed = await sails.GetAllAsync(new QueryOptions<Sail>().OrderBy(x => ((Cruise)x).Boards, NullsOrder.Last));
+        var beside = await sails.GetAllAsync(new QueryOptions<Sail>().OrderByDescending(x => ((Cruise)x).Boards).ThenBy(x => x.Name.Length * 2));
+
+        Assert.That(placed.Select(sail => sail.Id), Is.EqualTo(new[] { "2", "3", "1" }), "a sail that is no cruise has no boards");
+        Assert.That(beside.Select(sail => sail.Id), Is.EqualTo(new[] { "3", "2", "1" }));
+    }
+
+    private async Task<(IAsyncRepository<Sail, string> Sails, List<Sail> Rows)> SailsAsync()
+    {
+        var database = NewDatabase(_ => { });
+        _databases.Add(database);
+        var scope = database.NewScope();
+        var sails = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Sail, string>>();
+        List<Sail> rows =
+        [
+            new() { Id = "1", Name = "abc-d", Marks = ["z"], Decks = [new Deck { Cabins = 1 }] },
+            new Cruise { Id = "2", Name = "ab-", Marks = ["m", "a"], Decks = [new Deck { Cabins = 3 }, new Deck { Cabins = 4 }], Boards = 4 },
+            new Cruise { Id = "3", Name = "a-", Marks = ["b"], Decks = [new Deck { Cabins = 2 }], Boards = 9 },
+        ];
+        await sails.AddRangeAsync(rows);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().CommitAsync();
+        return (sails, rows);
     }
 
     /// <summary>What is no part of the documents ordered, or is computed by the application, and what the refusal names.</summary>
@@ -93,4 +176,33 @@ public sealed partial class MongoComputedFilterTests
     }
 
     private static int Rank(string code) => code.Length;
+}
+
+/// <summary>A sail with documents inside it, which a document of a derived type may be.</summary>
+[BsonKnownTypes(typeof(Cruise))]
+public class Sail : IEntity<string>
+{
+    public string Id { get; set; } = "";
+
+    public string Name { get; set; } = "";
+
+    public List<string> Marks { get; set; } = [];
+
+    public List<Deck> Decks { get; set; } = [];
+
+    public string GetKey() => Id;
+
+    public void SetKey(string key) => Id = key;
+}
+
+/// <summary>A sail that takes passengers.</summary>
+public sealed class Cruise : Sail
+{
+    public int Boards { get; set; }
+}
+
+/// <summary>A part of a sail, inside its document.</summary>
+public sealed class Deck
+{
+    public int Cabins { get; set; }
 }

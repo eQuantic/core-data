@@ -63,6 +63,8 @@ internal static class RelationalInclude
             ? VisibleRows.All
             : VisibleOf(unitOfWork, navigation, related, RelationalQueryOptionsExtensions.IsClientEvaluationOptedIn(options));
 
+        // A shape orders by what the read sees of the rows its own refer to.
+        var relations = unitOfWork.RelationsRead(options.IgnoreQueryFilters);
         foreach (var path in options.IncludePaths)
         {
             if (string.IsNullOrWhiteSpace(path))
@@ -77,7 +79,7 @@ internal static class RelationalInclude
             {
                 // A shape belongs to a navigation of the read entity itself: the first segment of a path.
                 var shape = depth++ == 0 && options.IncludeShapes.TryGetValue(segment, out var declared) ? declared : null;
-                (current, currentType) = await ApplySegmentAsync(unitOfWork, current, currentType, segment, shape, Visible, cancellationToken)
+                (current, currentType) = await ApplySegmentAsync(unitOfWork, current, currentType, segment, shape, Visible, relations, cancellationToken)
                     .ConfigureAwait(false);
                 if (current.Count == 0)
                 {
@@ -90,7 +92,8 @@ internal static class RelationalInclude
     /// <summary>Loads one path segment into the current level's entities; returns the loaded targets for the next level.</summary>
     private static async Task<(IReadOnlyList<object> Targets, Type Type)> ApplySegmentAsync(
         RelationalUnitOfWork unitOfWork, IReadOnlyList<object> entities, Type entityType, string segment,
-        IncludeShape? shape, Func<PropertyInfo, RelationalEntityConfiguration, VisibleRows> visible, CancellationToken cancellationToken)
+        IncludeShape? shape, Func<PropertyInfo, RelationalEntityConfiguration, VisibleRows> visible, RelationalRelations relations,
+        CancellationToken cancellationToken)
     {
         var navigation = entityType.GetProperty(segment, Members)
                          ?? throw new NotSupportedException(
@@ -98,7 +101,7 @@ internal static class RelationalInclude
 
         if (ElementType(navigation.PropertyType) is { } elementType)
         {
-            return (await CollectionAsync(unitOfWork, entities, entityType, navigation, elementType, shape, visible, cancellationToken)
+            return (await CollectionAsync(unitOfWork, entities, entityType, navigation, elementType, shape, visible, relations, cancellationToken)
                 .ConfigureAwait(false), elementType);
         }
 
@@ -206,7 +209,7 @@ internal static class RelationalInclude
 
     private static async Task<IReadOnlyList<object>> CollectionAsync(RelationalUnitOfWork unitOfWork,
         IReadOnlyList<object> entities, Type entityType, PropertyInfo navigation, Type elementType, IncludeShape? shape,
-        Func<PropertyInfo, RelationalEntityConfiguration, VisibleRows> visible, CancellationToken cancellationToken)
+        Func<PropertyInfo, RelationalEntityConfiguration, VisibleRows> visible, RelationalRelations relations, CancellationToken cancellationToken)
     {
         var (configuration, parentConfiguration, foreignKey) = Collection(unitOfWork.Model, entityType, navigation, elementType);
 
@@ -222,7 +225,7 @@ internal static class RelationalInclude
             : shape is null
                 ? await LoadAsync(unitOfWork, configuration, foreignKey, keys, visible(navigation, configuration), cancellationToken)
                     .ConfigureAwait(false)
-                : await LoadShapedAsync(unitOfWork, configuration, foreignKey, keys, shape, visible(navigation, configuration),
+                : await LoadShapedAsync(unitOfWork, configuration, foreignKey, keys, shape, visible(navigation, configuration), relations,
                     cancellationToken).ConfigureAwait(false);
 
         // GroupBy keeps the rows' order within each group, so a shaped include's order survives the stitching.
@@ -256,7 +259,7 @@ internal static class RelationalInclude
     /// </summary>
     private static async Task<List<object>> LoadShapedAsync(RelationalUnitOfWork unitOfWork,
         RelationalEntityConfiguration configuration, RelationalColumn foreignKey, IReadOnlyList<object?> keys,
-        IncludeShape shape, VisibleRows visible, CancellationToken cancellationToken)
+        IncludeShape shape, VisibleRows visible, RelationalRelations relations, CancellationToken cancellationToken)
     {
         var dialect = unitOfWork.Dialect;
         var filter = shape.Filter is null ? null : FilterInterpreter.Interpret(shape.Filter);
@@ -321,18 +324,17 @@ internal static class RelationalInclude
         // The shape's order, or the key's when it says nothing of the rows. What it computes with is bound in each statement.
         string Order(List<object?> parameters)
         {
-            var relations = unitOfWork.Relations;
-            var terms = shape.Sortings.Select(sort =>
+            var terms = ReadShapes.Sorts(shape).Select(sort =>
             {
                 try
                 {
-                    return SqlSortKey.Render(dialect, configuration, sort.KeySelector, relations, parameters) is { } key
+                    return SqlSortKey.Render(dialect, configuration, sort.Key, relations, parameters) is { } key
                         ? dialect.OrderTerm(key, sort.Descending, sort.Nulls)
                         : null;
                 }
                 catch (NotSupportedException refusal)
                 {
-                    throw new NotSupportedException($"The include cannot order '{configuration.EntityType.Name}' by '{sort.KeySelector.Body}': {refusal.Message}", refusal);
+                    throw new NotSupportedException($"The include cannot order '{configuration.EntityType.Name}' by '{sort.Key.Body}': {refusal.Message}", refusal);
                 }
             }).OfType<string>().ToList();
             return string.Join(", ", terms.Count > 0 ? terms : configuration.Keys.Select(key => dialect.Quote(key.Name) + " ASC"));

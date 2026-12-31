@@ -68,6 +68,24 @@ public abstract partial class ComputedFilterContract
     }
 
     [Test]
+    public async Task A_key_the_application_chooses_is_what_it_chose()
+    {
+        using var scope = await ReadingAsync();
+        await Reads(scope).OrderByWhatTheApplicationChoosesAsync();
+
+        var (byCode, plan) = (true, (IExplainableRepository<Shipment>)Shipments(scope));
+        Assert.That(plan.Explain(new QueryOptions<Shipment>().OrderBy(x => byCode ? x.Code : x.Name)).Statement,
+            Is.EqualTo(plan.Explain(new QueryOptions<Shipment>().OrderBy(x => x.Code)).Statement), "the column alone, which an index serves");
+    }
+
+    [Test]
+    public async Task A_cast_alone_orders_by_what_it_gives()
+    {
+        using var scope = await ReadingAsync();
+        await Reads(scope).OrderByACastAloneAsync();
+    }
+
+    [Test]
     public async Task A_cast_that_changes_no_value_and_a_member_order_as_the_column_does()
     {
         using var scope = await ReadingAsync();
@@ -86,6 +104,11 @@ public abstract partial class ComputedFilterContract
         Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => (object)(x.Total * x.Quantity))), Is.EqualTo(Order(new QueryOptions<Shipment>().OrderBy(x => x.Total * x.Quantity))));
         Assert.That(Order(new QueryOptions<Shipment>().OrderByDescending(x => (int)x.State)), Is.EqualTo($"{quote.Quote("state")} DESC"));
         Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => x.ShippedAt!.Value)), Is.EqualTo($"{quote.Quote("shipped_at")} ASC"));
+
+        // The last order's cast ties only rows nothing else orders, so the column's index may serve it. One before another tells which are ordered by the next.
+        Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => (double)x.Total)), Is.EqualTo($"{quote.Quote("total")} ASC"));
+        Assert.That(Order(new QueryOptions<Shipment>().OrderByDescending(x => (int)x.Total)), Is.EqualTo($"{quote.Quote("total")} DESC"));
+        Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => (int)x.Total).ThenBy(x => (double)x.Weight)), Does.EndWith($", {quote.Quote("weight")} ASC").And.Not.StartWith($"{quote.Quote("total")} ASC"));
     }
 
     [Test]
@@ -93,6 +116,30 @@ public abstract partial class ComputedFilterContract
     {
         using var scope = await ReadingAsync();
         await Reads(scope).OrderAnIncludeAsync();
+    }
+
+    /// <summary>With the machine in UTC a date of its own zone is any other one.</summary>
+    [Test]
+    public async Task A_date_that_stands_for_a_referenced_rows_is_what_it_is_beside_that_column([Values] DateTimeKind kind, [Values] bool descending)
+    {
+        using var scope = (await SeededAsync(related: carrier => carrier.DateStorage(x => x.Since, withoutZone: true, precision: 3)))();
+        var value = new DateTime(2026, 3, 8, 1, 30, 0, kind);
+        var carriers = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Carrier, string>>();
+        var before = (await carriers.GetFilteredAsync(x => x.Since < value)).Select(x => x.Id).ToList();
+        Assert.That(before, Has.Count.InRange(1, 2), "the date is after one of the carriers' at the least");
+
+        // The rows before the date, those that have none and take it, and the rows after it.
+        var sort = ComputedSort.By("a default for a referenced date", x => x.Carrier!.Since ?? value,
+            x => x.Carrier?.Since is { } since ? since.AddYears(before.Contains(x.Carrier.Id) ? -1 : 1) : DateTime.SpecifyKind(value, DateTimeKind.Utc));
+
+        var read = await Shipments(scope).GetAllAsync(sort.AddTo(new QueryOptions<Shipment>(), descending).ThenBy(x => x.Id));
+
+        var expected = sort.Order(InMemory(), descending, nullsFirst: false).ThenBy(row => row.Id, StringComparer.Ordinal);
+        Assert.That(ComputedSortShapes.Difference(sort.Text, read, expected, sort.InMemory), Is.Null);
+
+        // And a filter takes it for the same.
+        var found = await Shipments(scope).GetFilteredAsync(x => x.CarrierId != null && (x.Carrier!.Since ?? value) < value);
+        Assert.That(ComputedFilterShapes.Difference("a default for a referenced date, in a filter", found.Select(row => row.Id), InMemory().Where(row => before.Contains(row.CarrierId!))), Is.Null);
     }
 
     /// <summary>Customizations whose order is computed, each of them whole in the store.</summary>

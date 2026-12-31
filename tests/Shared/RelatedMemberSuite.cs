@@ -183,6 +183,20 @@ public abstract class RelatedMemberSuite
     }
 
     [Test]
+    public async Task A_sort_by_a_part_of_a_member_ignores_the_entitys_own_of_the_same_name()
+    {
+        using var scope = _newScope();
+        var purchases = scope.ServiceProvider.GetRequiredService<IAsyncRepository<Purchase, Guid>>();
+        await AddAsync(scope,
+            new Purchase { Name = "late", Year = 1, PlacedAt = new DateTime(2031, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
+            new Purchase { Name = "early", Year = 7, PlacedAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc) });
+
+        var names = (await purchases.GetAllAsync(Options.Where(p => p.Name == "late" || p.Name == "early").OrderBy(p => p.PlacedAt.Year))).Select(p => p.Name);
+
+        Assert.That(names, Is.EqualTo(new[] { "early", "late" }), "the year it was placed in, and not the Year the purchase has of its own");
+    }
+
+    [Test]
     public async Task A_sort_by_a_path_string_takes_the_first_rows()
     {
         var names = await NamesAsync(Options.Where(p => p.PatronId != null).OrderBy("patron.name").Take(2));
@@ -390,14 +404,6 @@ public abstract class RelatedMemberSuite
     }
 
     // ---------------------------------------------------------------- refusals
-
-    [Test]
-    public void A_path_that_is_no_reference_is_refused_whole()
-    {
-        var failure = Assert.ThrowsAsync<NotSupportedException>(() => NamesAsync(Options.OrderBy(p => p.PlacedAt.Year)));
-
-        Assert.That(failure!.Message, Does.Contain("PlacedAt.Year"), "the purchase has a Year of its own, which the sort never named");
-    }
 
     [Test]
     public void A_relation_is_no_value_to_sort_by_or_project()

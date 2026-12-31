@@ -254,6 +254,21 @@ public abstract class IncludeFilterSuite
         Assert.That(Titles(shelves[1]), Is.EqualTo(new[] { "lone" }));
     }
 
+    /// <summary>The order of a shape reads the row a member refers to as the read does: hidden, or not when the read ignores the filters.</summary>
+    [Test]
+    public async Task A_shapes_order_reads_the_referenced_rows_the_read_sees()
+    {
+        await SeedAsync(new QueryFilters().For<Author>(author => !author.Retired));
+        QueryOptions<Bookcase> Shelves() => new QueryOptions<Bookcase>().OrderBy(shelf => shelf.Name)
+            .Include(shelf => shelf.Books, books => books.OrderByDescending(book => book.Author!.Name ?? "a").ThenBy(book => book.Author!.Name.Length + book.Year).Take(2));
+
+        var filtered = await ReadAsync(Shelves());
+        var every = await ReadAsync(Shelves().IgnoringQueryFilters());
+
+        Assert.That(Titles(filtered[0]), Is.EqualTo(new[] { "old", "new" }), "bia is retired: her book has no author to order by");
+        Assert.That(Titles(every[0]), Is.EqualTo(new[] { "middle", "old" }), "a read of every row orders by her name");
+    }
+
     // ---------------------------------------------------------------- a reference
 
     [Test]

@@ -51,6 +51,24 @@ public sealed partial class CassandraComputedFilterTests
     }
 
     [Test]
+    public async Task A_key_the_application_chooses_is_the_clustering_column_and_needs_no_opt_in()
+    {
+        using var scope = await ReadingAsync();
+        await (Reads(scope) with { Options = InPartition }).OrderByWhatTheApplicationChoosesAsync();
+
+        var byId = true;
+        var customized = await Shipments(scope).GetAllAsync(InPartition().WithAfterCustomization(set => set.OrderByDescending(x => byId ? x.Id : x.Code).Take(9)));
+        Assert.That(customized.Select(x => x.Id), Is.EqualTo(ComputedFilterShapes.Rows(Partition).OrderByDescending(x => x.Id, StringComparer.Ordinal).Take(9).Select(x => x.Id)));
+    }
+
+    [Test]
+    public async Task Behind_the_opt_in_a_cast_alone_orders_by_what_it_gives()
+    {
+        using var scope = await ReadingAsync();
+        await Reads(scope).OrderByACastAloneAsync();
+    }
+
+    [Test]
     public async Task A_filtered_include_is_ordered_and_cut_by_a_computed_key()
     {
         using var scope = await ReadingAsync();

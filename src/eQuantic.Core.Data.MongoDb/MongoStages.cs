@@ -23,7 +23,7 @@ internal static class MongoStages
 
     /// <summary>The stored field a member selector names (<c>x =&gt; x.Position</c> → <c>"Position"</c>, or its rename).</summary>
     public static string FieldName<T>(LambdaExpression selector) =>
-        new ExpressionFieldDefinition<T>(Unconverted(selector)).Render(Args<T>()).FieldName;
+        new ExpressionFieldDefinition<T>(SortKey.Unconverted(selector)).Render(Args<T>()).FieldName;
 
     /// <summary>The stored field a member selector over <paramref name="type" /> names (untyped).</summary>
     public static string FieldName(Type type, LambdaExpression selector) =>
@@ -60,44 +60,66 @@ internal static class MongoStages
     ///     which the driver computes of a null in ways of its own.
     /// </summary>
     public static bool NativeOrder(IReadOnlyList<MemorySort> sorts) =>
-        NaturalNulls(sorts) && sorts.All(sort => !SortsByLabels(sort.Key) && IsTheDrivers(sort.Key));
+        NaturalNulls(sorts) && sorts.All(sort => !SortsByLabels(sort.Key) && !IsComputed(sort.Key));
 
-    private static bool IsTheDrivers(LambdaExpression key)
+    /// <summary>Whether a key is no member of the document: computed for each of them, or another collection's.</summary>
+    public static bool IsComputed(LambdaExpression key) => SortKey.Member(key) is null || Relations.In(key.Body);
+
+    /// <summary>The expression of a key computed for each document.</summary>
+    /// <exception cref="NotSupportedException">The server does not compute it as C# does.</exception>
+    private static BsonValue Computed<T>(LambdaExpression key)
     {
         try
         {
-            return Read(key) is ColumnValue;
-        }
-        catch (NotSupportedException) when (IsOfTheRow(Unconverted(key).Body))
-        {
-            // What .NET says of a member and this library has no function for (x.PlacedAt.Millisecond), the driver may have.
-            return true;
-        }
-    }
-
-    private static bool IsOfTheRow(Expression member) => member switch
-    {
-        ParameterExpression => true,
-        MemberExpression { Expression: { } owner } access => IsOfTheRow(owner) && RelationOf(owner.Type, access.Member) is null,
-        _ => false,
-    };
-
-    private static RelationNavigation? RelationOf(Type owner, MemberInfo member) =>
-        member is PropertyInfo property ? MongoPredicates.Navigation(owner, property) : null;
-
-    /// <summary>Whether a key is computed for each document, which no index of a member serves.</summary>
-    public static bool IsComputed(LambdaExpression key) => !IsTheDrivers(key) && Read(key) is not ColumnValue;
-
-    /// <summary>What a sort orders by.</summary>
-    private static QueryValue Read(LambdaExpression key)
-    {
-        try
-        {
-            return SortKey.Read(key, new ValueRelations(MongoPredicates.Navigation, MongoPredicates.Navigation))!;
+            return SortKey.Read(key, new ValueRelations(MongoPredicates.Navigation, MongoPredicates.Navigation)) is { } value
+                ? new MongoValueRenderer(typeof(T)).Order(value)
+                : BsonNull.Value;
         }
         catch (NotSupportedException refusal)
         {
-            throw Refused(key, refusal);
+            return refusal is StoredOtherwiseException ? throw Refused(key, refusal) : ByTheDriver<T>(key) ?? throw Refused(key, refusal);
+        }
+    }
+
+    /// <summary>
+    ///     The expression the driver has for a key this library reads no value in (<c>x =&gt; x.Tags[0]</c>,
+    ///     <c>x =&gt; x.Lines.Sum(line =&gt; line.Price)</c>), or <c>null</c> when it has none, or when the key reads what the
+    ///     documents do not hold: another collection's, or a value drawn anew for each of them.
+    /// </summary>
+    private static BsonValue? ByTheDriver<T>(LambdaExpression key)
+    {
+        if (SortKey.IsDrawnAnew(key) || Relations.In(key.Body))
+        {
+            return null;
+        }
+
+        var expression = Expression.Lambda<Func<T, object?>>(Expression.Convert(key.Body, typeof(object)), key.Parameters);
+        try
+        {
+            return new ExpressionAggregateExpressionDefinition<T, object?>(expression).Render(Args<T>());
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Finds a member of an expression that is another collection's documents.</summary>
+    private sealed class Relations : System.Linq.Expressions.ExpressionVisitor
+    {
+        private bool _found;
+
+        public static bool In(Expression expression)
+        {
+            var visitor = new Relations();
+            visitor.Visit(expression);
+            return visitor._found;
+        }
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            _found |= node is { Expression: { } owner, Member: PropertyInfo member } && MongoPredicates.Navigation(owner.Type, member) is not null;
+            return base.VisitMember(node);
         }
     }
 
@@ -106,7 +128,7 @@ internal static class MongoStages
         "the documents of a bounded read in the application.", refusal);
 
     /// <summary>Whether a sort key is a member whose enum is stored as its labels.</summary>
-    public static bool SortsByLabels(LambdaExpression key) => MongoModeling.IsLabelEnum(Unconverted(key).Body.Type);
+    public static bool SortsByLabels(LambdaExpression key) => MongoModeling.IsLabelEnum(SortKey.Unconverted(key).Body.Type);
 
     /// <summary>
     ///     The stages ordering by <paramref name="sorts" />: a plain <c>$sort</c> when nulls go where MongoDB puts them,
@@ -123,17 +145,17 @@ internal static class MongoStages
         for (var index = 0; index < sorts.Count; index++)
         {
             var sort = sorts[index];
-            var value = Read(sort.Key);
-            string field;
-            var key = field = value is ColumnValue column ? new MongoValueRenderer(typeof(T)).Field(column.Path).Name : KeyField + index;
-            if (value is not ColumnValue)
+            var computed = IsComputed(sort.Key);
+            var field = computed ? KeyField + index : FieldName<T>(sort.Key);
+            var key = field;
+            if (computed)
             {
-                keys.Add(key, Computed<T>(sort.Key, value));
+                keys.Add(key, Computed<T>(sort.Key));
             }
             else if (SortsByLabels(sort.Key))
             {
                 key = RankField + index;
-                flags.Add(key, Rank(Unconverted(sort.Key).Body.Type, field));
+                flags.Add(key, Rank(SortKey.Unconverted(sort.Key).Body.Type, field));
             }
 
             if (!ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending))
@@ -165,18 +187,6 @@ internal static class MongoStages
         }
 
         return stages;
-    }
-
-    private static BsonValue Computed<T>(LambdaExpression key, QueryValue value)
-    {
-        try
-        {
-            return new MongoValueRenderer(typeof(T)).Order(value);
-        }
-        catch (NotSupportedException refusal)
-        {
-            throw Refused(key, refusal);
-        }
     }
 
     /// <summary>The value of the member each label of <paramref name="enumType" /> stands for, of the field's label; null otherwise.</summary>
@@ -232,18 +242,4 @@ internal static class MongoStages
     }
 
     private static RenderArgs<T> Args<T>() => new(BsonSerializer.LookupSerializer<T>(), BsonSerializer.SerializerRegistry);
-
-    /// <summary>The key the driver orders by: a member without the cast it would compute for each document, which no index serves.</summary>
-    public static LambdaExpression Native(LambdaExpression key) => SortKey.Member(key) is null ? key : Unconverted(key);
-
-    private static LambdaExpression Unconverted(LambdaExpression selector)
-    {
-        var body = selector.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
-        {
-            body = unary.Operand;
-        }
-
-        return ReferenceEquals(body, selector.Body) ? selector : Expression.Lambda(body, selector.Parameters);
-    }
 }

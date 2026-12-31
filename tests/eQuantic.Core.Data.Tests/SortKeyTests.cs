@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using System.Reflection;
 using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Tests;
@@ -28,6 +29,10 @@ public sealed class SortKeyTests
         public string? Name { get; set; }
 
         public Rank Rank { get; set; }
+
+        public char Grade { get; set; }
+
+        public double Weight { get; set; }
 
         public DateTime PlacedAt { get; set; }
 
@@ -107,6 +112,77 @@ public sealed class SortKeyTests
     {
         Assert.That(Read(x => (double)x.Total), Is.TypeOf<WidenedValue>());
         Assert.That(SortKey.Member(Key(x => (double)x.Total)), Is.Null);
+    }
+
+    [Test]
+    public void Where_every_number_is_a_double_a_cast_to_one_is_the_member_and_one_that_changes_it_is_not()
+    {
+        Assert.That(SortKey.Member(Key(x => (double)x.Total), asDoubles: true), Is.EqualTo("Total"));
+        Assert.That(SortKey.Member(Key(x => (double?)x.Discount), asDoubles: true), Is.EqualTo("Discount"));
+        Assert.That(SortKey.Member(Key(x => (decimal)x.Quantity), asDoubles: true), Is.EqualTo("Quantity"));
+        Assert.That(SortKey.Member(Key(x => (float)x.Total), asDoubles: true), Is.Null);
+        Assert.That(SortKey.Member(Key(x => (int)x.Total), asDoubles: true), Is.Null);
+        Assert.That(SortKey.Member(Key(x => (double)(x.Total * 2)), asDoubles: true), Is.Null);
+    }
+
+    private static string? Settled<TKey>(Expression<Func<Order, TKey>> key) => SortKey.Settled(key) is { } settled ? SortKey.Member(settled) ?? settled.Body.ToString() : null;
+
+    [Test]
+    public void What_the_application_decides_in_a_key_is_decided()
+    {
+        var (byName, urgent, nothing, given) = (true, false, (string?)null, (string?)"given");
+        Assert.Multiple(() =>
+        {
+            Assert.That(Settled(x => byName ? x.Name : x.Customer!.Name), Is.EqualTo("Name"));
+            Assert.That(Settled(x => urgent ? x.Total : x.Discount), Is.EqualTo("Discount"));
+            Assert.That(Settled(x => urgent ? x.Total : byName ? x.Quantity : 0), Is.EqualTo("Quantity"), "a choice inside a choice");
+            Assert.That(Settled(x => nothing ?? x.Name), Is.EqualTo("Name"));
+            Assert.That(Settled(x => (object)(byName ? x.Quantity : x.Id)), Is.EqualTo("Quantity"));
+        });
+        Assert.Multiple(() =>
+        {
+            Assert.That(Settled(x => given ?? x.Name), Is.Null);
+            Assert.That(Settled(x => urgent ? x.Total : 0), Is.Null);
+            Assert.That(Settled(x => urgent && x.Quantity > 1), Is.Null);
+            Assert.That(Settled(x => byName || x.Quantity > 1), Is.Null);
+            Assert.That(Settled(x => urgent && x.Quantity > 1 ? 1 : 0), Is.Null);
+        });
+
+        // What the row decides is left as it is written.
+        Expression<Func<Order, int>> own = x => x.Quantity > 1 ? 1 : 0;
+        Expression<Func<Order, bool>> both = x => byName && x.Quantity > 1;
+        Assert.That(SortKey.Settled(own), Is.SameAs(own));
+        Assert.That(SortKey.Settled(both), Is.SameAs(both));
+    }
+
+    [Test]
+    public void What_decides_a_key_is_asked_for_at_each_read()
+    {
+        var byName = true;
+        Expression<Func<Order, object?>> key = x => byName ? x.Name : x.Quantity;
+
+        Assert.That(SortKey.Member(SortKey.Settled(key)!), Is.EqualTo("Name"));
+        byName = false;
+        Assert.That(SortKey.Member(SortKey.Settled(key)!), Is.EqualTo("Quantity"));
+    }
+
+    private static IEnumerable<string> KeysOf(QueryOptions<Order> options) => ReadShapes.Sorts(options).Select(sort => sort.Key.Body.ToString());
+
+    [Test]
+    public void The_last_order_needs_no_cast_and_one_before_another_keeps_its_own()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(KeysOf(new QueryOptions<Order>().OrderBy(x => (int)x.Total)), Is.EqualTo(new[] { "x.Total" }));
+            Assert.That(KeysOf(new QueryOptions<Order>().OrderBy(x => (double?)x.Discount).ThenBy(x => 1)), Is.EqualTo(new[] { "x.Discount" }), "a key that is one for every row follows nothing");
+            Assert.That(KeysOf(new QueryOptions<Order>().OrderBy(x => (int)x.Total).ThenBy(x => (float)x.Total)), Is.EqualTo(new[] { "Convert(x.Total, Int32)", "x.Total" }));
+            Assert.That(KeysOf(new QueryOptions<Order>().OrderBy(x => (object)(decimal)x.Weight)), Is.EqualTo(new[] { "x.Weight" }));
+            Assert.That(KeysOf(new QueryOptions<Order>().OrderBy(x => (int)x.Rank)), Is.EqualTo(new[] { "x.Rank" }));
+            Assert.That(KeysOf(new QueryOptions<Order>().OrderBy(x => (int)x.Grade)), Is.EqualTo(new[] { "Convert(x.Grade, Int32)" }), "the store orders a letter as a text");
+            Assert.That(KeysOf(new QueryOptions<Order>().OrderBy(x => (int)(x.Total * 2))), Is.EqualTo(new[] { "Convert((x.Total * 2), Int32)" }), "only a member has an index to serve it");
+            Assert.That(KeysOf(new QueryOptions<Order>().OrderBy(x => (int)x.Total).WithAfterCustomization(set => ((IOrderedQueryable<Order>)set).ThenBy(x => x.Id))),
+                Is.EqualTo(new[] { "Convert(x.Total, Int32)" }), "a customization may order by more");
+        });
     }
 
     [Test]

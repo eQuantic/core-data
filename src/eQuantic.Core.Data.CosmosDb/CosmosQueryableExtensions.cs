@@ -65,13 +65,12 @@ public static class CosmosQueryableExtensions
         }
 
         var labels = Labels.Of(source);
-        foreach (var sort in options.Sortings.Where(sort => sort is not null))
+        foreach (var sort in Paths(options))
         {
-            var key = Unconverted(sort.KeySelector.Body).Type;
-            var type = Nullable.GetUnderlyingType(key) ?? key;
+            var type = Nullable.GetUnderlyingType(sort.Key.ReturnType) ?? sort.Key.ReturnType;
             if (type.IsEnum && labels.Orders(type) is { } refusal)
             {
-                throw new NotSupportedException($"'{sort.KeySelector.GetMemberName()}' {refusal}");
+                throw new NotSupportedException($"'{sort.Key.GetMemberName()}' {refusal}");
             }
         }
 
@@ -82,16 +81,6 @@ public static class CosmosQueryableExtensions
         labels?.IsLabelEnum is { } isLabelEnum && !ReferenceEquals(shaped, source)
             ? shaped.Provider.CreateQuery<TEntity>(EnumOrder.RewriteComparisons(shaped.Expression, isLabelEnum))
             : shaped;
-
-    private static Expression Unconverted(Expression expression)
-    {
-        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion)
-        {
-            expression = conversion.Operand;
-        }
-
-        return expression;
-    }
 
     /// <summary>
     ///     What a query knows about the enums its store keeps as labels: the client's serializer when the query is the SDK's
@@ -169,9 +158,8 @@ public static class CosmosQueryableExtensions
             return source;
         }
 
-        if (!nullsPlaced && options.Sortings.Any(sort =>
-                !ReadShapes.IsNullsSmallest(options.NullsOrderOf(sort),
-                    sort.Direction == SortDirection.Descending)))
+        var sorts = ordered ? Paths(options) : [];
+        if (!nullsPlaced && sorts.Any(sort => !ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending)))
         {
             throw new NotSupportedException(
                 "Cosmos DB sorts nulls and undefined as the smallest value, and an ORDER BY cannot place them otherwise; " +
@@ -195,15 +183,7 @@ public static class CosmosQueryableExtensions
             query = query.Where(options.Filter);
         }
 
-        if (ordered && ReadShapes.Sorts(options) is { Count: > 0 } sorts)
-        {
-            foreach (var sort in sorts)
-            {
-                RefuseComputed(sort.Key);
-            }
-
-            query = ApplySortings(query, options.Sortings);
-        }
+        query = ApplySortings(query, sorts);
 
         if (options.AfterCustomization is not null)
         {
@@ -214,41 +194,36 @@ public static class CosmosQueryableExtensions
     }
 
     /// <summary>
-    ///     Refuses an order whose key is no member: Cosmos DB orders by property paths alone, and the SDK writes
-    ///     <c>x.PlacedAt.Year</c> as one no document has, which orders nothing and says nothing.
+    ///     The sorts of a read, each by the path of a member. One whose key is no member is refused: Cosmos DB orders by property
+    ///     paths alone, and the SDK writes <c>x.PlacedAt.Year</c> as one no document has, which orders nothing and says nothing.
     /// </summary>
-    internal static void RefuseComputed(LambdaExpression key)
-    {
-        if (SortKey.Member(key) is null)
-        {
-            throw new NotSupportedException(
-                $"Cosmos DB orders by property paths alone, and '{key.Body}' is computed from the document. Store the value as a member of the " +
-                "document, or read a bounded set of documents and order them in the application.");
-        }
-    }
+    /// <exception cref="NotSupportedException">A key is computed from the document.</exception>
+    internal static IReadOnlyList<MemorySort> Paths<TEntity>(QueryOptions<TEntity>? options) where TEntity : class =>
+        ReadShapes.Sorts(options).Select(sort => sort with { Key = Path(sort.Key) }).ToList();
+
+    // A document holds every number as a double: under a cast to one, or to a decimal, a member is the number it holds.
+    private static LambdaExpression Path(LambdaExpression key) => SortKey.Member(key, asDoubles: true) is not null
+        ? SortKey.Unconverted(key)
+        : throw new NotSupportedException(
+            $"Cosmos DB orders by property paths alone, and '{key.Body}' is computed from the document. Store the value as a member of the " +
+            "document, or read a bounded set of documents and order them in the application.");
 
     private static IQueryable<TEntity> ApplySortings<TEntity>(IQueryable<TEntity> query,
-        IReadOnlyList<QuerySort<TEntity>> sortings)
+        IReadOnlyList<MemorySort> sorts)
     {
         var first = true;
-        foreach (var sort in sortings)
+        foreach (var sort in sorts)
         {
-            // A key that is one for every document orders nothing, and is no path either.
-            if (sort is null || SortKey.OrdersNothing(sort.KeySelector))
-            {
-                continue;
-            }
-
             var method = first
-                ? (sort.Direction == SortDirection.Ascending ? nameof(Queryable.OrderBy) : nameof(Queryable.OrderByDescending))
-                : (sort.Direction == SortDirection.Ascending ? nameof(Queryable.ThenBy) : nameof(Queryable.ThenByDescending));
+                ? (sort.Descending ? nameof(Queryable.OrderByDescending) : nameof(Queryable.OrderBy))
+                : (sort.Descending ? nameof(Queryable.ThenByDescending) : nameof(Queryable.ThenBy));
 
             var call = Expression.Call(
                 typeof(Queryable),
                 method,
-                [typeof(TEntity), sort.KeySelector.ReturnType],
+                [typeof(TEntity), sort.Key.ReturnType],
                 query.Expression,
-                Expression.Quote(sort.KeySelector));
+                Expression.Quote(sort.Key));
 
             query = query.Provider.CreateQuery<TEntity>(call);
             first = false;

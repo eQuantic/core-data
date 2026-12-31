@@ -1230,8 +1230,7 @@ public abstract class CustomizationContract
                      () => new QueryOptions<CustomerOrder>().OrderBy(order => (long)(int)order.Total).ThenBy(order => order.PlacedAt),
                  })
         {
-            Assert.CatchAsync<NotSupportedException>(() => db.Orders.GetAllAsync(sorted().WithAfterCustomization(orders => orders.Take(3))));
-            var kept = await db.Orders.GetAllAsync(sorted().WithAfterCustomization(orders => orders.Take(3)).AllowClientEvaluation());
+            var kept = await db.Orders.GetAllAsync(sorted().WithAfterCustomization(orders => orders.Take(3)));
             Assert.That(kept.Select(order => order.Total), Is.EqualTo(new[] { 9.75m, 10.90m, 10.10m }));
         }
 

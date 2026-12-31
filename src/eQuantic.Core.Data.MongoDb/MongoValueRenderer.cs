@@ -125,7 +125,12 @@ internal sealed class MongoValueRenderer(Type document)
         {
             ComparisonFilter { Value: double value } comparison when Cast(comparison.Member) is { } cast =>
                 new ValueFilter(cast, comparison.Operator, new ConstantValue(value, typeof(double))),
-            InFilter among when among.Values.Any(value => value is double) && among.Values.All(value => value is null or double) && Cast(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
+            InFilter among when among.Values.Any(value => value is double) && Cast(among.Member) is { } cast =>
+                among.Values.All(value => value is null or double)
+                    ? new ValueInFilter(cast, among.Values)
+                    // (double)x.Total == 2.345 || x.Total == 9.9m: each compared as the number it was written as.
+                    : new LogicalFilter(LogicalOperator.Or,
+                        [new ValueInFilter(cast, [.. among.Values.Where(value => value is double)]), new InFilter(among.Member, [.. among.Values.Where(value => value is not double)])]),
             _ => null,
         };
 
@@ -279,7 +284,7 @@ internal sealed class MongoValueRenderer(Type document)
         {
             case ColumnValue column:
                 var (field, serializer) = Field(column.Path);
-                return IsNatural(column.Type, serializer) ? "$" + field : throw Unsupported($"'{column.Path}', which is not stored as the value it reads as");
+                return IsNatural(column.Type, serializer) ? "$" + field : throw new StoredOtherwiseException(column.Path);
             case ConstantValue constant:
                 return Constant(constant.Value);
             case RelatedValue related:
@@ -498,8 +503,7 @@ internal sealed class MongoValueRenderer(Type document)
         return (MemberExpression)current;
     }
 
-    /// <summary>The field a member is stored in, by its path, and how the driver writes it.</summary>
-    internal (string Name, IBsonSerializer Serializer) Field(string path)
+    private (string Name, IBsonSerializer Serializer) Field(string path)
     {
         var member = Member(path);
         Expression root = member;
@@ -679,3 +683,8 @@ internal sealed class MongoValueRenderer(Type document)
 
     private static NotSupportedException Unsupported(string what) => new($"MongoDB has no expression here for {what}.");
 }
+
+/// <summary>A member the document holds in a form of its converter's, which the server would compute with as if it were the value.</summary>
+/// <param name="path">The member's path.</param>
+internal sealed class StoredOtherwiseException(string path)
+    : NotSupportedException($"MongoDB has no expression here for '{path}', which is not stored as the value it reads as.");

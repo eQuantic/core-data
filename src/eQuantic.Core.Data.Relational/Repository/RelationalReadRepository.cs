@@ -679,15 +679,15 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                       $"{relation.Navigation.Owner.Name}.{relation.Navigation.OwnerKey.Name}.");
         }
 
-        foreach (var sort in (options?.Sortings ?? []).Where(sort => sort is not null && !IsUnordered(sort.KeySelector)))
+        foreach (var sort in ReadShapes.Sorts(options).Where(sort => !IsUnordered(sort.Key)))
         {
-            switch (SortKey.Read(sort.KeySelector, UnitOfWork.Relations.Values))
+            switch (SortKey.Read(sort.Key, UnitOfWork.Relations.Values))
             {
                 case RelatedValue key:
                     notes.Add($"The sort by '{key.Member.Text}' reads the related row's member in a correlated subquery, by its key.");
                     break;
                 case { } key when SqlSortKey.IsComputed(key):
-                    notes.Add($"The sort by '{sort.KeySelector.Body}' is computed for each row, so no index of a member serves it: a page of a large " +
+                    notes.Add($"The sort by '{sort.Key.Body}' is computed for each row, so no index of a member serves it: a page of a large " +
                               "table sorts the whole of it. A stored column of the same value, with an index, would.");
                     break;
             }
@@ -1216,7 +1216,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     private ComposedRead<TEntity>? Composed(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter, bool ordered = true)
     {
         var customized = ComposedRead<TEntity>.Applies(options);
-        if (!customized && !(ordered && options is { Sortings.Count: > 0 } && options.Sortings.Any(sort => sort is not null && IsUnordered(sort.KeySelector))))
+        if (!customized && !(ordered && options is { Sortings.Count: > 0 } && ReadShapes.Sorts(options).Any(sort => IsUnordered(sort.Key))))
         {
             return null;
         }
@@ -1341,16 +1341,15 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             return " ORDER BY " + composed;
         }
 
-        if (plan.Order is null && options?.Sortings is { Count: > 0 } sortings)
+        if (plan.Order is null && options is { Sortings.Count: > 0 })
         {
             var relations = UnitOfWork.RelationsRead(options.IgnoreQueryFilters);
-            var parts = new List<string>(sortings.Count);
-            foreach (var sort in sortings.Where(sort => sort is not null))
+            var parts = new List<string>(options.Sortings.Count);
+            foreach (var sort in ReadShapes.Sorts(options))
             {
-                // A key that is one for every row orders nothing.
-                if (SqlSortKey.Render(_dialect, _configuration, sort.KeySelector, relations, plan.Parameters) is { } key)
+                if (SqlSortKey.Render(_dialect, _configuration, sort.Key, relations, plan.Parameters) is { } key)
                 {
-                    parts.Add(_dialect.OrderTerm(key, sort.Direction == SortDirection.Descending, options.NullsOrderOf(sort)));
+                    parts.Add(_dialect.OrderTerm(key, sort.Descending, sort.Nulls));
                 }
             }
 
