@@ -55,8 +55,6 @@ internal static class NodeEvaluation
         // `array.Contains(x)` to MemoryExtensions.Contains (its ByRefLike node stays structural after folding).
         UnaryNode { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Operand: { } operand } => Unwrap(operand),
         MethodCallNode { Object: null, Method.Name: "op_Implicit" or "op_Explicit", Arguments: [var argument] } => Unwrap(argument),
-        MethodCallNode { Object: null, Method: { Name: nameof(NumberCast.Kept), DeclaringType.Name: { } declaring }, Arguments: [var number, _] }
-            when declaring == typeof(NumberCast).FullName => Unwrap(number),
         _ => node,
     };
 
@@ -136,12 +134,8 @@ internal static class NodeEvaluation
     {
         protected override Expression VisitUnary(UnaryExpression node)
         {
-            // A decimal's casts are calls too: the node model names an operator without what it returns, and decimal has one
-            // to each number, so none of them would come back.
-            var drops = ValueInterpreter.DropsFraction(node);
-            return (drops || (ValueInterpreter.Converts(node) && (Nullable.GetUnderlyingType(node.Operand.Type) ?? node.Operand.Type) == typeof(decimal)))
-                   && ReadsRows(node.Operand)
-                ? Expression.Convert(Expression.Call(drops && !castsRun ? NumberCast.DroppedMethod : NumberCast.KeptMethod,
+            return !castsRun && ValueInterpreter.DropsFraction(node) && ReadsRows(node.Operand)
+                ? Expression.Convert(Expression.Call(NumberCast.DroppedMethod,
                     Expression.Convert(Visit(node.Operand), typeof(object)),
                     Expression.Constant(new Cast(node.Type, node.NodeType == ExpressionType.ConvertChecked))), node.Type)
                 : base.VisitUnary(node);
@@ -226,17 +220,10 @@ internal static class NodeEvaluation
     /// <param name="Overflows">Whether it was written <c>checked</c>.</param>
     private sealed record Cast(Type Type, bool Overflows);
 
-    /// <summary>A cast between numbers as the node model carries it: a call the cast is made on. <see cref="ToExpression" /> takes it out, so none runs.</summary>
+    /// <summary>A cast that drops a fraction as the node model carries it: a call the cast is made on. <see cref="ToExpression" /> takes it out, so none runs.</summary>
     private static class NumberCast
     {
-        public static readonly MethodInfo KeptMethod = ((Func<object?, Cast, object?>)Kept).Method;
-
         public static readonly MethodInfo DroppedMethod = ((Func<object?, Cast, object?>)Dropped).Method;
-
-        /// <summary>One whose result is the number, to the type's digits: a store reads through it.</summary>
-        /// <param name="value">The number.</param>
-        /// <param name="cast">The cast.</param>
-        public static object? Kept(object? value, Cast cast) => value;
 
         /// <summary>One that drops the fraction: a value of its own, which no store is told to compute.</summary>
         /// <param name="value">The number.</param>

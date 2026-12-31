@@ -1240,7 +1240,6 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         // Every key is read, as one that no opt-in runs is refused wherever it stands.
         ReadShapes.Sorts(options).Select(sort => WhyNoOrderBy(sort.Key)).ToList().Find(why => why is not null);
 
-    /// <summary>Whether a member's enum is stored as its labels (a <c>text</c> column).</summary>
     /// <summary>The enum a column holds the labels of (a <c>text</c> column of an enum member), or <c>null</c>.</summary>
     private Type? LabelEnumOfColumn(string? column) =>
         column is not null && _configuration.Column(column) is { CqlType: "text" } stored
@@ -1248,6 +1247,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             ? enumType
             : null;
 
+    /// <summary>Whether a member's enum is stored as its labels (a <c>text</c> column).</summary>
     private bool StoredAsLabels(string member) =>
         _configuration.Column(_configuration.ColumnFor(member)) is { CqlType: "text" } column
         && (Nullable.GetUnderlyingType(column.ClrType) ?? column.ClrType).IsEnum;

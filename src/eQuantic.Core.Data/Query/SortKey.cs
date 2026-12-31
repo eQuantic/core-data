@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Query;
@@ -56,7 +57,11 @@ internal static class SortKey
 
     /// <summary>Whether a key says nothing of the rows it orders: a constant, or a value of the application's.</summary>
     /// <param name="selector">The key.</param>
-    public static bool OrdersNothing(LambdaExpression selector) => !selector.Body.ReadsParameter() && DrawnAnew.In(selector.Body) is null;
+    public static bool OrdersNothing(LambdaExpression selector) =>
+        Nothings.GetValue(selector, static key => new StrongBox<bool>(!key.Body.ReadsParameter() && DrawnAnew.In(key.Body) is null)).Value;
+
+    // Asked for each parent an include pages, and one answer for the key.
+    private static readonly ConditionalWeakTable<LambdaExpression, StrongBox<bool>> Nothings = new();
 
     /// <summary>The path of the member an order sorts by, or <c>null</c> when its key is not one.</summary>
     /// <param name="selector">The key.</param>

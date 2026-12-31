@@ -41,6 +41,7 @@ table would, so everything else the engine does (paging, counting, grouping, rel
 | `Distinct`, `Concat`, `Union`, `Intersect`, `Except` | `UNION ALL` and tests on the key |
 | `DistinctBy`, `TakeWhile`, `SkipWhile`, `SkipLast` | `ROW_NUMBER()` and running counts |
 | `TakeLast`, `Reverse` | the order inverted |
+| `OrderBy(order => order.Price * order.Quantity)`, any computed key | as in [sorts](paging.md#a-computed-key) |
 | a member of a reference (`order.Customer.Name`), a relation's `Any` | as in [filters](predicates.md) and [sorts](paging.md) |
 
 A tested set is the one the customization received, filters and all: in the example above, an older open

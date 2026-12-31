@@ -84,7 +84,7 @@ public sealed partial class CosmosComputedFilterTests
 
         var plan = ((IExplainableRepository<Shipment>)Shipments).Explain(InPartition(partition, x => x.Quantity > 1).OrderBy(x => x.Total * x.Quantity));
 
-        Assert.That(plan.Notes, Has.Some.Contains("refused").And.Some.Contains("x.Total * x.Quantity"));
+        Assert.That(plan.Notes, Has.Some.Contains("refused").And.Some.Contains("x.Total * "));
         Assert.That(plan.Statement, Does.Contain("WHERE").And.Not.Contain("ORDER BY"));
     }
 

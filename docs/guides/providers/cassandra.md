@@ -130,7 +130,7 @@ labels, the JSON columns and the store-generated columns.
 
 ## Reads that respect the ring
 
-- `ORDER BY` only on clustering keys — anything else throws with the reason (model the read order),
+- `ORDER BY` only on clustering keys — anything else, a key computed from one included, throws with the reason (model the read order),
   unless the read opts into `.AllowClientEvaluation()`: then the fetched rows sort client-side,
   nulls placed as asked (`NullsOrder`), the limit after the sort. A clustering key is never null, so
   a placement on one is already honoured by CQL's order.
