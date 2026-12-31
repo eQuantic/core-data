@@ -23,11 +23,21 @@ internal sealed class MongoValueRenderer(Type document)
     private static readonly Func<DateTime, DateTime> ByTheDriver = BsonUtils.ToUniversalTime;
 
     private int _bound;
+    private bool _orders;
 
     /// <summary>The filter document of a test.</summary>
     /// <param name="filter">The test.</param>
     /// <exception cref="NotSupportedException">It holds something this renderer has no expression for.</exception>
     public BsonDocument Filter(QueryFilter filter) => Ranged(filter) ?? new BsonDocument("$expr", Test(filter));
+
+    /// <summary>The expression of a value the documents are ordered by.</summary>
+    /// <param name="value">The value.</param>
+    /// <exception cref="NotSupportedException">It holds something this renderer has no expression for.</exception>
+    public BsonValue Order(QueryValue value)
+    {
+        _orders = true;
+        return Value(OwnDates.Ordered(value, Beside, Alone(value)));
+    }
 
     // ---------------------------------------------------------------- ranges
 
@@ -115,7 +125,12 @@ internal sealed class MongoValueRenderer(Type document)
         {
             ComparisonFilter { Value: double value } comparison when Cast(comparison.Member) is { } cast =>
                 new ValueFilter(cast, comparison.Operator, new ConstantValue(value, typeof(double))),
-            InFilter among when among.Values.Any(value => value is double) && among.Values.All(value => value is null or double) && Cast(among.Member) is { } cast => new ValueInFilter(cast, among.Values),
+            InFilter among when among.Values.Any(value => value is double) && Cast(among.Member) is { } cast =>
+                among.Values.All(value => value is null or double)
+                    ? new ValueInFilter(cast, among.Values)
+                    // (double)x.Total == 2.345 || x.Total == 9.9m: each compared as the number it was written as.
+                    : new LogicalFilter(LogicalOperator.Or,
+                        [new ValueInFilter(cast, [.. among.Values.Where(value => value is double)]), new InFilter(among.Member, [.. among.Values.Where(value => value is not double)])]),
             _ => null,
         };
 
@@ -168,12 +183,31 @@ internal sealed class MongoValueRenderer(Type document)
                 return Compare(Value(Native(values.Left)), CanBeNull(values.Left), values.Operator, Value(Native(values.Right)), CanBeNull(values.Right), holdsForNull);
             case ValueInFilter among:
                 return Call("$in", Present(Value(among.Value), CanBeNull(among.Value)), new BsonArray(among.Values.Select(Constant)));
+            case InFilter among:
+                var (listed, elements) = Field(among.Member);
+                return Call("$in", Present("$" + listed, CanBeNull(among.Member)),
+                    new BsonArray(among.Values.Select(value => value is null ? BsonNull.Value : Literal(Serialized(elements, value)))));
             case ValueTextFilter text:
                 return Matches(text);
+            case StringFilter text:
+                return Matches(new ValueTextFilter(Text(text.Member), text.Operator switch
+                {
+                    StringOperator.StartsWith => TextMatch.StartsWith,
+                    StringOperator.EndsWith => TextMatch.EndsWith,
+                    _ => TextMatch.Contains,
+                }, new ConstantValue(text.Value, typeof(string)), ignoresCase: false));
+            case TextFilter { CanMatch: false }:
+                return false;
+            case TextFilter text:
+                return Matches(new ValueTextFilter(
+                    text.Case == TextCase.Ignore ? Text(text.Member) : new FunctionValue(text.Case == TextCase.Lower ? ValueFunction.Lower : ValueFunction.Upper, [Text(text.Member)], typeof(string), null, null),
+                    text.Match, new ConstantValue(text.Value, typeof(string)), text.Case == TextCase.Ignore));
             case EmptyTextFilter { OrWhiteSpace: true } blank:
                 return Call("$eq", Trimmed("$trim", Call("$ifNull", Value(blank.Text), string.Empty), WhiteSpace.All), string.Empty);
             case EmptyTextFilter empty:
                 return Call("$eq", Call("$ifNull", Value(empty.Text), string.Empty), string.Empty);
+            case FunctionFilter { Arguments: [RelationPredicate relation] }:
+                throw Unsupported($"'{relation.Text}', a test of a document of another collection");
             default:
                 throw Unsupported(filter.GetType().Name);
         }
@@ -202,6 +236,8 @@ internal sealed class MongoValueRenderer(Type document)
                 : Call("$and", Call("$not", nulls.Count == 1 ? nulls[0] : Call("$or", [.. nulls])), compared);
         }));
     }
+
+    private static ColumnValue Text(string member) => new(member, typeof(string));
 
     private BsonValue Matches(ValueTextFilter test)
     {
@@ -248,9 +284,11 @@ internal sealed class MongoValueRenderer(Type document)
         {
             case ColumnValue column:
                 var (field, serializer) = Field(column.Path);
-                return IsNatural(column.Type, serializer) ? "$" + field : throw Unsupported($"'{column.Path}', which is not stored as the value it reads as");
+                return IsNatural(column.Type, serializer) ? "$" + field : throw new StoredOtherwiseException(column.Path);
             case ConstantValue constant:
                 return Constant(constant.Value);
+            case RelatedValue related:
+                throw Unsupported($"'{related.Member.Text}', which is of a document of another collection");
             case NegatedValue negated:
                 return Call("$multiply", Value(negated.Operand), -1);
             case WidenedValue widened:
@@ -337,6 +375,9 @@ internal sealed class MongoValueRenderer(Type document)
         {
             case ValueFunction.Length:
                 return Of(Length);
+            // In a filter the driver has a form of its own for it.
+            case ValueFunction.Count when _orders && function.Arguments is [ColumnValue items]:
+                return "$" + Field(items.Path).Name is var list ? Unless([list], [true], BsonNull.Value, Call("$size", list)) : null!;
             case ValueFunction.Concat:
                 return Call("$concat", function.Arguments.Select(part => part is ConstantValue { Value: string text }
                     ? Literal(text)
@@ -642,3 +683,8 @@ internal sealed class MongoValueRenderer(Type document)
 
     private static NotSupportedException Unsupported(string what) => new($"MongoDB has no expression here for {what}.");
 }
+
+/// <summary>A member the document holds in a form of its converter's, which the server would compute with as if it were the value.</summary>
+/// <param name="path">The member's path.</param>
+internal sealed class StoredOtherwiseException(string path)
+    : NotSupportedException($"MongoDB has no expression here for '{path}', which is not stored as the value it reads as.");

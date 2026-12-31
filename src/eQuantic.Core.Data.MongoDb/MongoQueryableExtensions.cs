@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Linq.Web;
 
@@ -48,14 +49,13 @@ public static class MongoQueryableExtensions
             query = query.Where(options.Filter);
         }
 
-        if (options.Sortings.Count > 0)
+        if (ReadShapes.Sorts(options) is { Count: > 0 } sorts)
         {
             // MongoDB sorts nulls (and missing fields) as the smallest value; a placement against that order sorts on
-            // whether the field is null first, and an enum stored as its labels on the value each label stands for, as
-            // aggregation stages LINQ has no word for.
-            var sorts = eQuantic.Core.Data.Query.ReadShapes.Sorts(options);
+            // whether the field is null first, an enum stored as its labels on the value each label stands for, and a
+            // computed key on a field computed for the sort, as aggregation stages LINQ has no word for.
             query = MongoStages.NativeOrder(sorts)
-                ? ApplySortings(query, options.Sortings)
+                ? ApplySortings(query, sorts)
                 : MongoStages.Append(query, MongoStages.Sort<TEntity>(sorts));
         }
 
@@ -68,26 +68,23 @@ public static class MongoQueryableExtensions
     }
 
     private static IQueryable<TEntity> ApplySortings<TEntity>(IQueryable<TEntity> query,
-        IReadOnlyList<QuerySort<TEntity>> sortings)
+        IReadOnlyList<MemorySort> sorts)
     {
         var first = true;
-        foreach (var sort in sortings)
+        foreach (var sort in sorts)
         {
-            if (sort is null)
-            {
-                continue;
-            }
-
             var method = first
-                ? (sort.Direction == SortDirection.Ascending ? nameof(Queryable.OrderBy) : nameof(Queryable.OrderByDescending))
-                : (sort.Direction == SortDirection.Ascending ? nameof(Queryable.ThenBy) : nameof(Queryable.ThenByDescending));
+                ? (sort.Descending ? nameof(Queryable.OrderByDescending) : nameof(Queryable.OrderBy))
+                : (sort.Descending ? nameof(Queryable.ThenByDescending) : nameof(Queryable.ThenBy));
 
+            // The driver would compute a cast for each document, which no index serves.
+            var key = SortKey.Unconverted(sort.Key);
             var call = Expression.Call(
                 typeof(Queryable),
                 method,
-                new[] { typeof(TEntity), sort.KeySelector.ReturnType },
+                new[] { typeof(TEntity), key.ReturnType },
                 query.Expression,
-                Expression.Quote(sort.KeySelector));
+                Expression.Quote(key));
 
             query = query.Provider.CreateQuery<TEntity>(call);
             first = false;

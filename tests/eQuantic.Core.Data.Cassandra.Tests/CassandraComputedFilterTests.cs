@@ -14,7 +14,7 @@ namespace eQuantic.Core.Data.Cassandra.Tests;
 ///     Cassandra runs itself.
 /// </summary>
 [TestFixture]
-public sealed class CassandraComputedFilterTests : CassandraIntegrationTest
+public sealed partial class CassandraComputedFilterTests : CassandraIntegrationTest
 {
     private const string Partition = "all";
 

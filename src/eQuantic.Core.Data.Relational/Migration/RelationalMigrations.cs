@@ -878,25 +878,32 @@ public sealed class RelationalMigrationRunner : IMigrationRunner
                                   .ConfigureAwait(false);
 
                 // Not cancelled once begun: a migration that started commits or rolls back as a whole.
-                await using var transaction = dialect.TransactionalDdl
+                var transaction = dialect.TransactionalDdl
                     ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false)
                     : null;
-                if (!adopted)
+                try
                 {
-                    await executor.ApplyAsync(builder.Operations, connection, transaction, cancellationToken).ConfigureAwait(false);
-                }
-
-                await history.RecordAsync(new AppliedMigration(attribute.Id, attribute.Title, attribute.Date, DateTime.UtcNow),
-                    connection, transaction, cancellationToken).ConfigureAwait(false);
-                if (transaction is not null)
-                {
-                    if (dialect.DeferredChecksSql is { } checks)
+                    if (!adopted)
                     {
-                        await using var command = RelationalMigrationOptions.CreateCommand(history.Options, connection, transaction, checks);
-                        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                        await executor.ApplyAsync(builder.Operations, connection, transaction, cancellationToken).ConfigureAwait(false);
                     }
 
-                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    await history.RecordAsync(new AppliedMigration(attribute.Id, attribute.Title, attribute.Date, DateTime.UtcNow),
+                        connection, transaction, cancellationToken).ConfigureAwait(false);
+                    if (transaction is not null)
+                    {
+                        if (dialect.DeferredChecksSql is { } checks)
+                        {
+                            await using var command = RelationalMigrationOptions.CreateCommand(history.Options, connection, transaction, checks);
+                            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                        }
+
+                        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    await transaction.EndAsync().ConfigureAwait(false);
                 }
 
                 count++;

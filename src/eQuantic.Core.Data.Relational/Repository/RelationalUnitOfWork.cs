@@ -243,18 +243,12 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
         }
         finally
         {
-            try
-            {
-                await _localTransaction.DisposeAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                _localTransaction = null;
+            await _localTransaction.EndAsync().ConfigureAwait(false);
+            _localTransaction = null;
 
-                // The locks taken for this transaction (an upsert's on its target) end with it, as an explicit
-                // transaction's do.
-                await EndLocalTransactionLocksAsync().ConfigureAwait(false);
-            }
+            // The locks taken for this transaction (an upsert's on its target) end with it, as an explicit
+            // transaction's do.
+            await EndLocalTransactionLocksAsync().ConfigureAwait(false);
         }
     }
 
@@ -479,17 +473,7 @@ public abstract partial class RelationalUnitOfWork : IQueryableUnitOfWork, IUnio
         }
         finally
         {
-            if (local is not null)
-            {
-                try
-                {
-                    await local.DisposeAsync().ConfigureAwait(false);
-                }
-                catch
-                {
-                    // A transaction on a broken session cannot be disposed cleanly; the server already ended it.
-                }
-            }
+            await local.EndAsync().ConfigureAwait(false);
         }
 
         return writes.Count;

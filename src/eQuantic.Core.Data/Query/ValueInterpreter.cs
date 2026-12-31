@@ -4,17 +4,32 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Reflection;
 using eQuantic.Linq.Expressions;
 
 namespace eQuantic.Core.Data.Query;
+
+/// <summary>The relations a value may cross, as the model declares them: the navigation a member of a type is, or <c>null</c>.</summary>
+/// <param name="Read">The navigation a member is read across.</param>
+/// <param name="Test">The navigation a test inside the value crosses (<c>x.Customer == null ? 0 : 1</c>).</param>
+internal sealed record ValueRelations(Func<Type, PropertyInfo, RelationNavigation?> Read, Func<Type, PropertyInfo, RelationNavigation?> Test);
 
 /// <summary>The rows an expression may read: the one it is computed from, and the ones around it.</summary>
 /// <param name="Row">The parameter whose members are the row's columns.</param>
 /// <param name="Enclosing">The parameters of the enclosing rows, and what identifies each in the filter model.</param>
 internal sealed record ValueScope(ParameterExpression Row, IReadOnlyDictionary<ParameterExpression, int> Enclosing)
 {
+    /// <summary>The model's relations, where the store reads a referenced row beside this one; a value crosses none without them.</summary>
+    public ValueRelations? Relations { get; init; }
+
     /// <summary>A scope of one row alone.</summary>
     public static ValueScope Of(ParameterExpression row) => new(row, new Dictionary<ParameterExpression, int>());
+
+    /// <summary>A test inside the value as a filter is prepared for the store: settled, and each relation it crosses marked.</summary>
+    /// <param name="test">The test.</param>
+    public Expression Prepared(Expression test) => Relations is null
+        ? test
+        : RelationPredicates.Mark(PredicateNormalizer.Normalize(Expression.Lambda(test, [Row, .. Enclosing.Keys])), Relations.Test).Body;
 }
 
 /// <summary>
@@ -69,11 +84,11 @@ internal static class ValueInterpreter
             case BinaryExpression binary when Arithmetic(binary) is { } op:
                 return new ArithmeticValue(op, Visit(binary.Left, scope, summed), Visit(binary.Right, scope, summed), binary.Type);
             case ConditionalExpression conditional:
-                return new ConditionalValue(FilterInterpreter.Interpret(conditional.Test, scope), Visit(conditional.IfTrue, scope, summed),
+                return new ConditionalValue(FilterInterpreter.Interpret(scope.Prepared(conditional.Test), scope), Visit(conditional.IfTrue, scope, summed),
                     Visit(conditional.IfFalse, scope, summed), conditional.Type);
             case not (MemberExpression { Member.Name: not nameof(Nullable<int>.HasValue) } or ParameterExpression) when node.Type == typeof(bool):
                 // A test as a value: C# answers it true or false, never null.
-                return new ConditionalValue(FilterInterpreter.Interpret(node, scope), new ConstantValue(true, typeof(bool)), new ConstantValue(false, typeof(bool)), typeof(bool));
+                return new ConditionalValue(FilterInterpreter.Interpret(scope.Prepared(node), scope), new ConstantValue(true, typeof(bool)), new ConstantValue(false, typeof(bool)), typeof(bool));
             case MemberExpression { Member.Name: nameof(Nullable<int>.Value), Expression: { } nullable } when Nullable.GetUnderlyingType(nullable.Type) is not null:
                 return Visit(nullable, scope, summed);
             case MemberExpression member when Path(member, scope) is { } path:
@@ -381,6 +396,11 @@ internal static class ValueInterpreter
     /// <summary>A member chain rooted at a row, as the column it is; <c>null</c> when it goes through a member computed from another.</summary>
     private static QueryValue? Path(MemberExpression member, ValueScope scope)
     {
+        if (scope.Relations is { } relations && RelatedMembers.At(member, scope.Row, relations.Read) is { } related)
+        {
+            return new RelatedValue(related, member.Type);
+        }
+
         var parts = new List<string>();
         Expression? current = member;
         while (current is MemberExpression access)

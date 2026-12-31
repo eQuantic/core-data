@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using eQuantic.Linq.Expressions;
+using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Linq.Web;
 
@@ -29,7 +30,8 @@ public static class CosmosQueryableExtensions
     /// <param name="options">The query options, or <c>null</c> for no shaping.</param>
     /// <returns>The shaped query.</returns>
     /// <exception cref="NotSupportedException">
-    ///     An order by a member stored as an enum's labels, or by an enum when the query's serializer cannot be read; or a filter
+    ///     An order whose key is computed, as Cosmos DB orders by property paths alone; one by a member stored as an enum's
+    ///     labels, or by an enum when the query's serializer cannot be read; or a filter
     ///     that computes what the SDK translates to something else than C# means (a date's year, a cast that drops a fraction).
     /// </exception>
     public static IQueryable<TEntity> ApplyQueryOptions<TEntity>(this IQueryable<TEntity> source,
@@ -63,13 +65,12 @@ public static class CosmosQueryableExtensions
         }
 
         var labels = Labels.Of(source);
-        foreach (var sort in options.Sortings.Where(sort => sort is not null))
+        foreach (var sort in Paths(options))
         {
-            var key = Unconverted(sort.KeySelector.Body).Type;
-            var type = Nullable.GetUnderlyingType(key) ?? key;
+            var type = Nullable.GetUnderlyingType(sort.Key.ReturnType) ?? sort.Key.ReturnType;
             if (type.IsEnum && labels.Orders(type) is { } refusal)
             {
-                throw new NotSupportedException($"'{sort.KeySelector.GetMemberName()}' {refusal}");
+                throw new NotSupportedException($"'{sort.Key.GetMemberName()}' {refusal}");
             }
         }
 
@@ -78,18 +79,8 @@ public static class CosmosQueryableExtensions
 
     private static IQueryable<TEntity> Labelled<TEntity>(IQueryable<TEntity> source, IQueryable<TEntity> shaped, Labels? labels) =>
         labels?.IsLabelEnum is { } isLabelEnum && !ReferenceEquals(shaped, source)
-            ? shaped.Provider.CreateQuery<TEntity>(eQuantic.Core.Data.Query.EnumOrder.RewriteComparisons(shaped.Expression, isLabelEnum))
+            ? shaped.Provider.CreateQuery<TEntity>(EnumOrder.RewriteComparisons(shaped.Expression, isLabelEnum))
             : shaped;
-
-    private static Expression Unconverted(Expression expression)
-    {
-        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion)
-        {
-            expression = conversion.Operand;
-        }
-
-        return expression;
-    }
 
     /// <summary>
     ///     What a query knows about the enums its store keeps as labels: the client's serializer when the query is the SDK's
@@ -159,7 +150,7 @@ public static class CosmosQueryableExtensions
     ///     is refused: a <c>ORDER BY</c> cannot say it.
     /// </summary>
     internal static IQueryable<TEntity> ApplyQueryOptions<TEntity>(this IQueryable<TEntity> source,
-        QueryOptions<TEntity>? options, bool nullsPlaced)
+        QueryOptions<TEntity>? options, bool nullsPlaced, bool ordered = true)
         where TEntity : class
     {
         if (options is null)
@@ -167,9 +158,8 @@ public static class CosmosQueryableExtensions
             return source;
         }
 
-        if (!nullsPlaced && options.Sortings.Any(sort =>
-                !eQuantic.Core.Data.Query.ReadShapes.IsNullsSmallest(options.NullsOrderOf(sort),
-                    sort.Direction == SortDirection.Descending)))
+        var sorts = ordered ? Paths(options) : [];
+        if (!nullsPlaced && sorts.Any(sort => !ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending)))
         {
             throw new NotSupportedException(
                 "Cosmos DB sorts nulls and undefined as the smallest value, and an ORDER BY cannot place them otherwise; " +
@@ -193,10 +183,7 @@ public static class CosmosQueryableExtensions
             query = query.Where(options.Filter);
         }
 
-        if (options.Sortings.Count > 0)
-        {
-            query = ApplySortings(query, options.Sortings);
-        }
+        query = ApplySortings(query, sorts);
 
         if (options.AfterCustomization is not null)
         {
@@ -206,27 +193,37 @@ public static class CosmosQueryableExtensions
         return query;
     }
 
+    /// <summary>
+    ///     The sorts of a read, each by the path of a member. One whose key is no member is refused: Cosmos DB orders by property
+    ///     paths alone, and the SDK writes <c>x.PlacedAt.Year</c> as one no document has, which orders nothing and says nothing.
+    /// </summary>
+    /// <exception cref="NotSupportedException">A key is computed from the document.</exception>
+    internal static IReadOnlyList<MemorySort> Paths<TEntity>(QueryOptions<TEntity>? options) where TEntity : class =>
+        ReadShapes.Sorts(options).Select(sort => sort with { Key = Path(sort.Key) }).ToList();
+
+    // A document holds every number as a double: under a cast to one, or to a decimal, a member is the number it holds.
+    private static LambdaExpression Path(LambdaExpression key) => SortKey.Member(key, asDoubles: true) is not null
+        ? SortKey.Unconverted(key)
+        : throw new NotSupportedException(
+            $"Cosmos DB orders by property paths alone, and '{key.Body}' is computed from the document. Store the value as a member of the " +
+            "document, or read a bounded set of documents and order them in the application.");
+
     private static IQueryable<TEntity> ApplySortings<TEntity>(IQueryable<TEntity> query,
-        IReadOnlyList<QuerySort<TEntity>> sortings)
+        IReadOnlyList<MemorySort> sorts)
     {
         var first = true;
-        foreach (var sort in sortings)
+        foreach (var sort in sorts)
         {
-            if (sort is null)
-            {
-                continue;
-            }
-
             var method = first
-                ? (sort.Direction == SortDirection.Ascending ? nameof(Queryable.OrderBy) : nameof(Queryable.OrderByDescending))
-                : (sort.Direction == SortDirection.Ascending ? nameof(Queryable.ThenBy) : nameof(Queryable.ThenByDescending));
+                ? (sort.Descending ? nameof(Queryable.OrderByDescending) : nameof(Queryable.OrderBy))
+                : (sort.Descending ? nameof(Queryable.ThenByDescending) : nameof(Queryable.ThenBy));
 
             var call = Expression.Call(
                 typeof(Queryable),
                 method,
-                [typeof(TEntity), sort.KeySelector.ReturnType],
+                [typeof(TEntity), sort.Key.ReturnType],
                 query.Expression,
-                Expression.Quote(sort.KeySelector));
+                Expression.Quote(sort.Key));
 
             query = query.Provider.CreateQuery<TEntity>(call);
             first = false;

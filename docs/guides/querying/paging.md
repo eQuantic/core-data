@@ -15,15 +15,61 @@ new QueryOptions<Product>()
 Sorting pushes down everywhere, with each store's truth applied:
 
 - **Relational, MongoDB, Cosmos DB** — arbitrary members sort server-side.
+- **Relational, MongoDB** — so does [a key computed from the row](#a-computed-key).
 - **Relational** — a member of a referenced entity sorts too, at any depth: `OrderBy(o => o.Customer.Name)`
   or `OrderBy("customer.name")` orders by a scalar subquery on the reference's key. A row whose reference
-  names no row sorts as a null. Any other path (`o.PlacedAt.Year`) is refused by name.
+  names no row sorts as a null.
 - **Cassandra** — only clustering keys can `ORDER BY` (that is the storage engine's rule, not the
-  provider's); anything else throws with the reason, unless the read opts into
+  provider's); anything else, a computed key included, throws with the reason, unless the read opts into
   `.AllowClientEvaluation()`: the fetched rows are then sorted client-side and any limit applies
   after the sort (a read not scoped to a partition needs `.AllowFiltering()` as well, since the
   fetch scans the table). Model the read order with `[ClusteringKey(Descending = …)]` and it stays
   on the cluster.
+
+### A computed key
+
+A key takes whatever a [filter](predicates.md) computes: arithmetic, `??`, `?:`, casts, parts of a date, text
+functions, `Math`. PostgreSQL, SQL Server, MySQL, MariaDB and MongoDB compute it and sort by it, before the skip
+and the take, so a page of a computed order still reads one page:
+
+```csharp
+// The two largest lines.
+await lines.GetAllAsync(new QueryOptions<Line>()
+    .OrderByDescending(l => l.Price * l.Quantity)
+    .ThenBy(l => l.Id)
+    .Take(2));
+
+// The urgent ones first, then the oldest year, then what each customer has left (relational).
+await orders.GetPagedAsync(new PageRequest(1, 20), new QueryOptions<Order>()
+    .OrderBy(o => o.Status == OrderStatus.Urgent ? 0 : 1)
+    .ThenBy(o => o.PlacedAt.Year)
+    .ThenBy(o => o.Customer!.Credit - o.Total));
+
+// The order of an include, and of a customization, takes one too.
+new QueryOptions<Run>().Include(r => r.Steps, steps => steps
+    .OrderByDescending(s => s.Seconds * s.Attempts)
+    .Take(2));
+```
+
+The rows come back in the order C# gives the same keys, texts apart, which keep the order the store gives them. A row
+whose key is null, because what it is computed from is, goes where a null member goes, or where the sort
+[says](#where-nulls-go). A cast that drops part of a number is part of the key: by `(int)l.Price` and then by `l.Name`,
+10.10 and 10.90 tie and their names tell them apart. In the last order of a read nothing does, so the rows a cast around a
+member ties come in the member's own order, which its index serves.
+
+What the application decides in a key is decided before the store sees it. `l => byName ? l.Name : l.Code` orders by the
+member chosen, on every store and with its index, and a key that is left with nothing of the row (`l => 1`,
+`l => urgentFirst && l.Urgent` with `urgentFirst` false) orders nothing.
+
+| Store | What a computed key costs |
+|---|---|
+| Relational, MongoDB | the key is computed for every row the filter keeps, and no index of a member serves the sort. When the read is a hot one, store the value in a column of its own with an index, and order by that. `Explain` notes it |
+| Cosmos DB | refused before any request: it orders by property paths alone. Store the value as a member of the document. A number cast to a `double` or a `decimal` is the path, since the store keeps every number as a double |
+| Cassandra | sorted client-side behind `.AllowClientEvaluation()`, as any order that is not the clustering one |
+
+A key no store computes (a method of your own) is refused by name on the relational stores too, or sorted
+client-side behind the same opt-in. So is one that is another value for each row (`Guid.NewGuid()`). MongoDB also takes
+what its driver computes from the document: `x => x.Tags[0]`, `x => x.Lines.Sum(line => line.Price)`.
 
 ### Where nulls go
 

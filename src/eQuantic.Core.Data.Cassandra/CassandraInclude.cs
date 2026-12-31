@@ -477,17 +477,17 @@ internal static class CassandraInclude
         if (shape?.TakeCount is not { } take
             || configuration.PartitionKeys is not [var partition]
             || !CassandraEntityConfiguration.Same(partition, configuration.ColumnFor(foreignKey.Name))
-            || shape.Sortings.Count > configuration.ClusteringKeys.Count)
+            || ReadShapes.Sorts(shape) is var sorts && sorts.Count > configuration.ClusteringKeys.Count)
         {
             return null;
         }
 
-        for (var index = 0; index < shape.Sortings.Count; index++)
+        for (var index = 0; index < sorts.Count; index++)
         {
-            var sort = shape.Sortings[index];
+            var sort = sorts[index];
             var clustering = configuration.ClusteringKeys[index];
             // An enum stored as its labels is clustered by the labels' text, while the shape orders the members' values.
-            if (MemberOf(sort.KeySelector) is not { } member
+            if (SortKey.Member(sort.Key) is not { } member
                 || !CassandraEntityConfiguration.Same(configuration.ColumnFor(member), clustering.Column)
                 || sort.Descending != clustering.Descending
                 || configuration.Column(clustering.Column) is { CqlType: "text" } stored
@@ -498,17 +498,6 @@ internal static class CassandraInclude
         }
 
         return (shape.SkipCount ?? 0) + take;
-    }
-
-    private static string? MemberOf(LambdaExpression selector)
-    {
-        var body = selector.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
-        {
-            body = unary.Operand;
-        }
-
-        return body is MemberExpression { Expression: ParameterExpression } member ? member.Member.Name : null;
     }
 
     /// <summary>

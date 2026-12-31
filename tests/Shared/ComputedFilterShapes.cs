@@ -90,6 +90,9 @@ public sealed class Carrier : IEntity<string>
     /// <summary>Of more digits than a server may send.</summary>
     public float Toll { get; set; } = 1f / 3;
 
+    /// <summary>On either side of half past one of the same day, by an hour that a zone's offset may cross.</summary>
+    public DateTime? Since { get; set; }
+
     public string GetKey() => Id;
 
     public void SetKey(string key) => Id = key;
@@ -175,8 +178,8 @@ public static class ComputedFilterShapes
     /// <param name="category">The partition the rows are in, where the store has one.</param>
     public static List<Carrier> Carriers(string category = "") =>
     [
-        new() { Id = $"{category}c0", Category = category, Name = "o1" },
-        new() { Id = $"{category}c1", Category = category, Name = null },
+        new() { Id = $"{category}c0", Category = category, Name = "o1", Since = Utc(2026, 3, 8, 3) },
+        new() { Id = $"{category}c1", Category = category, Name = null, Since = Utc(2026, 3, 7, 22) },
         new() { Id = $"{category}c2", Category = category, Name = "porto" },
     ];
 

@@ -97,6 +97,26 @@ internal static class OwnDates
     }
 
     /// <summary>
+    ///     A date a row is ordered by, with each of the application's in it read as what it is beside the ones it stands in for:
+    ///     <c>x.ShippedAt ?? now</c>.
+    /// </summary>
+    /// <param name="value">The value; one that is no date is itself.</param>
+    /// <param name="reading">What a date is beside each source of the value.</param>
+    /// <param name="alone">What a date is beside another of the application's.</param>
+    /// <exception cref="NotSupportedException">A date is one thing beside one source and another beside another.</exception>
+    public static QueryValue Ordered(QueryValue value, Reading reading, Func<DateTime, DateTime> alone)
+    {
+        if (!Any(value))
+        {
+            return value;
+        }
+
+        var beside = Sources(value).Select(source => reading(source)).OfType<Func<DateTime, DateTime>>().ToList();
+        return Read(value, One(Dates(value), beside.Count > 0 ? beside : [alone])
+                           ?? throw new NotSupportedException("a date of the application's stands in for dates this database keeps in two ways"));
+    }
+
+    /// <summary>
     ///     A function with the dates of the application's it reads a part of (the year, the hour, the day) read off their own clock.
     /// </summary>
     /// <param name="function">The function.</param>

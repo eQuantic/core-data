@@ -872,10 +872,10 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                 "Token paging cannot span an OR-split query (there is one paging state per statement); page each branch separately or restructure the filter.");
         }
 
-        if (NonClusteringSort(options) is { } member)
+        if (NonClusteringSort(options) is { } why)
         {
             throw new NotSupportedException(
-                $"{WhyNoOrderBy(member)}, and token paging cannot sort client-side " +
+                $"{why}, and token paging cannot sort client-side " +
                 "(each page is the cluster's). Page in the clustering order, or read the rows and sort them.");
         }
 
@@ -983,9 +983,9 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
                       "stitched, its limit pushed down as PER PARTITION LIMIT when the foreign key is the partition key and the order is the clustering order.");
         }
 
-        if (NonClusteringSort(options) is { } sorted)
+        if (NonClusteringSort(options) is { } why)
         {
-            notes.Add($"{WhyNoOrderBy(sorted)}: with .AllowClientEvaluation() the fetched rows are sorted client-side " +
+            notes.Add($"{why}: with .AllowClientEvaluation() the fetched rows are sorted client-side " +
                       "(nulls placed as asked, an enum by its members' values) and any limit applies after the sort.");
         }
 
@@ -1218,27 +1218,28 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     }
 
     /// <summary>
-    ///     The path a sort names, whole: its last segment alone may name a column of this table that the sort never meant.
+    ///     The path of the member a sort orders by, whole, as its last segment alone may name a column of this table that the
+    ///     sort never meant; <c>null</c> when its key is computed from the row.
     /// </summary>
-    private string SortMember(LambdaExpression selector)
+    private string? SortMember(LambdaExpression selector)
     {
-        RelatedMembers.Refuse(selector, CassandraPredicates.Navigations(UnitOfWork), path =>
+        var navigations = CassandraPredicates.Navigations(UnitOfWork);
+        RelatedMembers.Refuse(selector, navigations, path =>
             $"'{path}' is a member of a related entity, which lives in another table, and CQL orders by the clustering columns of " +
             "the table it reads; read the entities with Include and sort them, or store the member in this table.");
-        return selector.GetMemberPath();
+        StoreRules.RefuseUnloaded(selector, navigations, _ => false);
+        return SortKey.Member(selector);
     }
 
     /// <summary>
-    ///     The first sort CQL cannot order by, or <c>null</c> when it can order the read: a member that is not a clustering
-    ///     key, or one whose enum is stored as its labels, which a clustering order keeps by the labels' text while C# orders
-    ///     the members' values.
+    ///     Why CQL cannot order the read, or <c>null</c> when it can: a sort by what is no clustering key, by a key computed
+    ///     from the row, or by an enum stored as its labels, which a clustering order keeps by the labels' text while C#
+    ///     orders the members' values.
     /// </summary>
     private string? NonClusteringSort(QueryOptions<TEntity>? options) =>
-        options?.Sortings
-            .Select(sort => SortMember(sort.KeySelector))
-            .FirstOrDefault(member => !_configuration.IsClusteringKey(_configuration.ColumnFor(member)) || StoredAsLabels(member));
+        // Every key is read, as one that no opt-in runs is refused wherever it stands.
+        ReadShapes.Sorts(options).Select(sort => WhyNoOrderBy(sort.Key)).ToList().Find(why => why is not null);
 
-    /// <summary>Whether a member's enum is stored as its labels (a <c>text</c> column).</summary>
     /// <summary>The enum a column holds the labels of (a <c>text</c> column of an enum member), or <c>null</c>.</summary>
     private Type? LabelEnumOfColumn(string? column) =>
         column is not null && _configuration.Column(column) is { CqlType: "text" } stored
@@ -1246,14 +1247,20 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
             ? enumType
             : null;
 
+    /// <summary>Whether a member's enum is stored as its labels (a <c>text</c> column).</summary>
     private bool StoredAsLabels(string member) =>
         _configuration.Column(_configuration.ColumnFor(member)) is { CqlType: "text" } column
         && (Nullable.GetUnderlyingType(column.ClrType) ?? column.ClrType).IsEnum;
 
-    /// <summary>Why CQL cannot order by <paramref name="member" />.</summary>
-    private string WhyNoOrderBy(string member) => StoredAsLabels(member)
-        ? $"'{member}' is stored as the labels of an enum, which CQL orders by their text while C# orders the members' values"
-        : $"Cassandra can only ORDER BY clustering keys; '{member}' is not one";
+    /// <summary>Why CQL cannot order by a key, or <c>null</c> when it can.</summary>
+    private string? WhyNoOrderBy(LambdaExpression key) => SortMember(key) switch
+    {
+        null => $"Cassandra can only ORDER BY clustering keys; '{key.Body}' is computed from the row",
+        var member when StoredAsLabels(member) =>
+            $"'{member}' is stored as the labels of an enum, which CQL orders by their text while C# orders the members' values",
+        var member when !_configuration.IsClusteringKey(_configuration.ColumnFor(member)) => $"Cassandra can only ORDER BY clustering keys; '{member}' is not one",
+        _ => null,
+    };
 
     /// <summary>
     ///     Whether the read sorts client-side: a sort CQL cannot order by (<see cref="NonClusteringSort" />). The rows are
@@ -1263,7 +1270,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     /// </summary>
     private bool SortsClientSide(QueryOptions<TEntity>? options, CassandraCqlPlan plan)
     {
-        if (NonClusteringSort(options) is not { } member)
+        if (NonClusteringSort(options) is not { } why)
         {
             return false;
         }
@@ -1271,7 +1278,7 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
         if (!CassandraCql.ClientEvaluationOptedIn(options))
         {
             throw new NotSupportedException(
-                $"{WhyNoOrderBy(member)}. Call .AllowClientEvaluation() to sort the " +
+                $"{why}. Call .AllowClientEvaluation() to sort the " +
                 "fetched rows client-side, or model the read order with a clustering key.");
         }
 
@@ -1742,25 +1749,18 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
 
     private string OrderBy(QueryOptions<TEntity>? options)
     {
-        if (options?.Sortings is not { Count: > 0 } sortings)
-        {
-            return string.Empty;
-        }
-
         var parts = new List<string>();
-        foreach (var sort in sortings)
+        foreach (var sort in ReadShapes.Sorts(options))
         {
-            var member = SortMember(sort.KeySelector);
-            var column = _configuration.ColumnFor(member);
-            if (!_configuration.IsClusteringKey(column) || StoredAsLabels(member))
+            if (WhyNoOrderBy(sort.Key) is { } why)
             {
-                throw new NotSupportedException($"{WhyNoOrderBy(member)}.");
+                throw new NotSupportedException($"{why}.");
             }
 
-            parts.Add($"{column} {(sort.Direction == SortDirection.Descending ? "DESC" : "ASC")}");
+            parts.Add($"{_configuration.ColumnFor(SortMember(sort.Key)!)} {(sort.Descending ? "DESC" : "ASC")}");
         }
 
-        return " ORDER BY " + string.Join(", ", parts);
+        return parts.Count == 0 ? string.Empty : " ORDER BY " + string.Join(", ", parts);
     }
 
     /// <summary>

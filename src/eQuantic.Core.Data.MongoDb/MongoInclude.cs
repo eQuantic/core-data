@@ -207,7 +207,7 @@ internal static class MongoInclude
         sorts.Count == 0
             ? []
             : (IReadOnlyList<BsonDocument>)typeof(MongoStages).GetMethod(nameof(MongoStages.Sort))!
-                .MakeGenericMethod(elementType).Invoke(null, [sorts])!;
+                .MakeGenericMethod(elementType).Invoke(null, BindingFlags.DoNotWrapExceptions, null, [sorts], null)!;
 
     private static async Task<IQueryable<TEntity>> ApplyPathAsync<TEntity>(IQueryable<TEntity> query, MongoUnitOfWork unitOfWork,
         string path, VisibleStages visible)

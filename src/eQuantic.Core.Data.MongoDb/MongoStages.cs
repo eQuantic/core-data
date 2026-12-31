@@ -17,12 +17,13 @@ namespace eQuantic.Core.Data.MongoDb;
 /// </summary>
 internal static class MongoStages
 {
+    private const string KeyField = "__eq_key";
     private const string NullFlag = "__eq_null";
     private const string RankField = "__eq_rank";
 
     /// <summary>The stored field a member selector names (<c>x =&gt; x.Position</c> → <c>"Position"</c>, or its rename).</summary>
     public static string FieldName<T>(LambdaExpression selector) =>
-        new ExpressionFieldDefinition<T>(Unconverted(selector)).Render(Args<T>()).FieldName;
+        new ExpressionFieldDefinition<T>(SortKey.Unconverted(selector)).Render(Args<T>()).FieldName;
 
     /// <summary>The stored field a member selector over <paramref name="type" /> names (untyped).</summary>
     public static string FieldName(Type type, LambdaExpression selector) =>
@@ -54,35 +55,107 @@ internal static class MongoStages
         sorts.All(sort => ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending));
 
     /// <summary>
-    ///     Whether a plain LINQ order says what the sorts mean: nulls where MongoDB puts them, and no key an enum stored as
-    ///     its labels, which the server would order by the labels' text where C# orders the members' values.
+    ///     Whether a plain LINQ order says what the sorts mean: nulls where MongoDB puts them, no key an enum stored as its
+    ///     labels, which the server would order by the labels' text where C# orders the members' values, and none computed,
+    ///     which the driver computes of a null in ways of its own.
     /// </summary>
     public static bool NativeOrder(IReadOnlyList<MemorySort> sorts) =>
-        NaturalNulls(sorts) && !sorts.Any(sort => SortsByLabels(sort.Key));
+        NaturalNulls(sorts) && sorts.All(sort => !SortsByLabels(sort.Key) && !IsComputed(sort.Key));
+
+    /// <summary>Whether a key is no member of the document: computed for each of them, or another collection's.</summary>
+    public static bool IsComputed(LambdaExpression key) => SortKey.Member(key) is null || Relations.In(key.Body);
+
+    /// <summary>The expression of a key computed for each document.</summary>
+    /// <exception cref="NotSupportedException">The server does not compute it as C# does.</exception>
+    private static BsonValue Computed<T>(LambdaExpression key)
+    {
+        try
+        {
+            return SortKey.Read(key, new ValueRelations(MongoPredicates.Navigation, MongoPredicates.Navigation)) is { } value
+                ? new MongoValueRenderer(typeof(T)).Order(value)
+                : BsonNull.Value;
+        }
+        catch (NotSupportedException refusal)
+        {
+            return refusal is StoredOtherwiseException ? throw Refused(key, refusal) : ByTheDriver<T>(key) ?? throw Refused(key, refusal);
+        }
+    }
+
+    /// <summary>
+    ///     The expression the driver has for a key this library reads no value in (<c>x =&gt; x.Tags[0]</c>,
+    ///     <c>x =&gt; x.Lines.Sum(line =&gt; line.Price)</c>), or <c>null</c> when it has none, or when the key reads what the
+    ///     documents do not hold: another collection's, or a value drawn anew for each of them.
+    /// </summary>
+    private static BsonValue? ByTheDriver<T>(LambdaExpression key)
+    {
+        if (SortKey.IsDrawnAnew(key) || Relations.In(key.Body))
+        {
+            return null;
+        }
+
+        var expression = Expression.Lambda<Func<T, object?>>(Expression.Convert(key.Body, typeof(object)), key.Parameters);
+        try
+        {
+            return new ExpressionAggregateExpressionDefinition<T, object?>(expression).Render(Args<T>());
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Finds a member of an expression that is another collection's documents.</summary>
+    private sealed class Relations : System.Linq.Expressions.ExpressionVisitor
+    {
+        private bool _found;
+
+        public static bool In(Expression expression)
+        {
+            var visitor = new Relations();
+            visitor.Visit(expression);
+            return visitor._found;
+        }
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            _found |= node is { Expression: { } owner, Member: PropertyInfo member } && MongoPredicates.Navigation(owner.Type, member) is not null;
+            return base.VisitMember(node);
+        }
+    }
+
+    private static NotSupportedException Refused(LambdaExpression key, NotSupportedException refusal) => new(
+        $"MongoDB cannot order by '{key.Body}': {refusal.Message.TrimEnd('.')}. Store the value as a member of the document, or order " +
+        "the documents of a bounded read in the application.", refusal);
 
     /// <summary>Whether a sort key is a member whose enum is stored as its labels.</summary>
-    public static bool SortsByLabels(LambdaExpression key) => MongoModeling.IsLabelEnum(Unconverted(key).Body.Type);
+    public static bool SortsByLabels(LambdaExpression key) => MongoModeling.IsLabelEnum(SortKey.Unconverted(key).Body.Type);
 
     /// <summary>
     ///     The stages ordering by <paramref name="sorts" />: a plain <c>$sort</c> when nulls go where MongoDB puts them,
     ///     otherwise a flag per such key (<c>{ $in: [{ $type: "$f" }, ["null", "missing"]] }</c>) sorted before the key,
     ///     then removed. A key whose enum is stored as its labels sorts by the value of the member each label stands for
     ///     (<c>{ $switch: { branches: [{ case: { $eq: ["$f", "low"] }, then: 1 }, …], default: null } }</c>), as C# orders
-    ///     the enum, and that rank is removed too.
+    ///     the enum, and that rank is removed too. A computed key is a field as well, added before the sort and removed after it.
     /// </summary>
     public static IReadOnlyList<BsonDocument> Sort<T>(IReadOnlyList<MemorySort> sorts)
     {
+        var keys = new BsonDocument();
         var flags = new BsonDocument();
         var order = new BsonDocument();
         for (var index = 0; index < sorts.Count; index++)
         {
             var sort = sorts[index];
-            var field = FieldName<T>(sort.Key);
+            var computed = IsComputed(sort.Key);
+            var field = computed ? KeyField + index : FieldName<T>(sort.Key);
             var key = field;
-            if (SortsByLabels(sort.Key))
+            if (computed)
+            {
+                keys.Add(key, Computed<T>(sort.Key));
+            }
+            else if (SortsByLabels(sort.Key))
             {
                 key = RankField + index;
-                flags.Add(key, Rank(Unconverted(sort.Key).Body.Type, field));
+                flags.Add(key, Rank(SortKey.Unconverted(sort.Key).Body.Type, field));
             }
 
             if (!ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending))
@@ -105,17 +178,15 @@ internal static class MongoStages
             }
         }
 
-        if (flags.ElementCount == 0)
+        // A flag reads the key added before it.
+        var added = new[] { keys, flags }.Where(fields => fields.ElementCount > 0).ToList();
+        List<BsonDocument> stages = [.. added.Select(fields => new BsonDocument("$addFields", fields)), new BsonDocument("$sort", order)];
+        if (added.Count > 0)
         {
-            return [new BsonDocument("$sort", order)];
+            stages.Add(new BsonDocument("$project", new BsonDocument(added.SelectMany(fields => fields.Names).Select(name => new BsonElement(name, 0)))));
         }
 
-        return
-        [
-            new BsonDocument("$addFields", flags),
-            new BsonDocument("$sort", order),
-            new BsonDocument("$project", new BsonDocument(flags.Names.Select(name => new BsonElement(name, 0)))),
-        ];
+        return stages;
     }
 
     /// <summary>The value of the member each label of <paramref name="enumType" /> stands for, of the field's label; null otherwise.</summary>
@@ -171,15 +242,4 @@ internal static class MongoStages
     }
 
     private static RenderArgs<T> Args<T>() => new(BsonSerializer.LookupSerializer<T>(), BsonSerializer.SerializerRegistry);
-
-    private static LambdaExpression Unconverted(LambdaExpression selector)
-    {
-        var body = selector.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
-        {
-            body = unary.Operand;
-        }
-
-        return ReferenceEquals(body, selector.Body) ? selector : Expression.Lambda(body, selector.Parameters);
-    }
 }

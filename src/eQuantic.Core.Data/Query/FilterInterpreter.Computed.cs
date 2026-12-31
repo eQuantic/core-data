@@ -75,6 +75,23 @@ public static partial class FilterInterpreter
         return ValueInterpreter.Interpret(lambda.Body, scope);
     }
 
+    /// <summary>The body of a lambda as the expression it was, with the rows it reads: its own, and the ones around it.</summary>
+    /// <param name="lambda">A lambda of one parameter, the row.</param>
+    internal static (Expression Body, ValueScope Scope) Rebuilt(LambdaNode lambda)
+    {
+        var enclosing = _row;
+        _row = lambda.Parameters[0].Id;
+        try
+        {
+            var (rebuilt, scope) = Rebuilt(lambda.Body);
+            return (rebuilt.Body, scope);
+        }
+        finally
+        {
+            _row = enclosing;
+        }
+    }
+
     /// <summary>An operand as the expression it was, with the rows it reads.</summary>
     private static (LambdaExpression Lambda, ValueScope Scope) Rebuilt(ExpressionNode node)
     {

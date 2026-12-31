@@ -62,7 +62,7 @@ internal sealed class RelationalTranslator<TEntity>
     ///     interpreted, and each test across a relation marked for a correlated <c>EXISTS</c>.
     /// </summary>
     public ExpressionNode Read(Expression query) =>
-        NodeEvaluation.ToNode(new RelationMarker(Relations).Visit(PredicateNormalizer.Normalize(query)));
+        NodeEvaluation.ToNode(new RelationMarker(Relations).Visit(PredicateNormalizer.Normalize(SortKey.KeepDrawn(query))));
 
     /// <summary>The dialect the levels render to.</summary>
     public SqlDialect Dialect => _dialect;
@@ -90,6 +90,15 @@ internal sealed class RelationalTranslator<TEntity>
     public ReadTranslation TranslateRead(ExpressionNode chain)
     {
         var (root, steps) = Spine(chain);
+        return TranslateRead(root, steps, handedFrom: null, why: null);
+    }
+
+    /// <param name="root">What the chain is built on.</param>
+    /// <param name="steps">The steps.</param>
+    /// <param name="handedFrom">The first step known to run in memory, or null.</param>
+    /// <param name="why">Why it does.</param>
+    private ReadTranslation TranslateRead(ExpressionNode root, List<MethodCallNode> steps, int? handedFrom, string? why)
+    {
         var level = Root(root);
         var residual = new List<LambdaExpression>();
         var described = new List<SqlStep>();
@@ -98,6 +107,10 @@ internal sealed class RelationalTranslator<TEntity>
         {
             var step = steps[index];
             var depth = index + 1;
+            if (index == handedFrom)
+            {
+                return Split(level, residual, described, steps, index, why!);
+            }
 
             // A filter the store could not express runs over what the store returns, so only operators that
             // commute with a filter may still run in the store after it.
@@ -122,7 +135,16 @@ internal sealed class RelationalTranslator<TEntity>
             }
             catch (NotSupportedException failure)
             {
-                return Split(level, residual, described, steps, index, failure.Message);
+                // An order is one: rows that tie by its first key are told apart by the next, which memory does only from the first.
+                var first = index;
+                while (first > 0 && steps[first].Method.Name is "ThenBy" or "ThenByDescending")
+                {
+                    first--;
+                }
+
+                return first == index
+                    ? Split(level, residual, described, steps, index, failure.Message)
+                    : TranslateRead(root, steps, first, $"'{Describe(step)}': {failure.Message}");
             }
         }
 
@@ -296,9 +318,10 @@ internal sealed class RelationalTranslator<TEntity>
         var target = level.Open();
         if (replace)
         {
-            target.Orderings = [ordering];
+            target.Orderings = [];
         }
-        else
+
+        if (ordering is not null)
         {
             target.Orderings.Add(ordering);
         }
@@ -306,30 +329,42 @@ internal sealed class RelationalTranslator<TEntity>
         return target;
     }
 
-    private SqlOrdering Ordering(LambdaNode key, bool descending)
+    /// <summary>What a key orders by, or null when it reads nothing of the row.</summary>
+    private SqlOrdering? Ordering(LambdaNode key, bool descending)
     {
         // A sort of the options that places its nulls wraps its key to say so.
         var nulls = NullsOrder.Default;
         if (NodeEvaluation.Unwrap(key.Body) is MethodCallNode { Method.Name: nameof(PlacedKey.Of), Arguments: [var placed, var where, _] } call
             && call.Method.DeclaringType?.Name == typeof(PlacedKey).FullName
-            && NodeEvaluation.TryValue(where, out var value) && value is NullsOrder order)
+            && NodeEvaluation.TryValue(where, out var wanted) && wanted is NullsOrder order)
         {
             nulls = order;
             key = new LambdaNode { Parameters = key.Parameters, Body = placed };
         }
 
-        RequireWhole(key);
-        if (FilterInterpreter.KeyPath(key) is { } path && _configuration.ColumnFor(path) is not null)
+        if (key.Body is MemberNode && FilterInterpreter.KeyPath(key) is { } path && _configuration.ColumnFor(path) is not null)
         {
             return new SqlOrdering(path, descending, nulls);
         }
 
-        var related = NodeEvaluation.ToExpression(key) is LambdaExpression selector
-            ? RelatedMembers.Of(selector, Relations.Crossed)
-            : null;
-        return related is null
-            ? new SqlOrdering(Mapped(key), descending, nulls)
-            : new SqlOrdering(related.Text, descending, nulls, related);
+        if (SetExpressions.Touches(key.Body))
+        {
+            throw new NotSupportedException($"'{Text(key)}' computes its key over the queried set.");
+        }
+
+        var (body, scope) = FilterInterpreter.Rebuilt(key);
+        switch (SortKey.Read(body, scope with { Relations = Relations.Values }))
+        {
+            case null:
+                return null;
+            case ColumnValue member:
+                SqlSortKey.Column(_configuration, member);
+                return new SqlOrdering(member.Path, descending, nulls);
+            case var value:
+                var ordering = new SqlOrdering(value is RelatedValue related ? related.Member.Text : Text(key), descending, nulls, value);
+                new SqlLevelRenderer<TEntity>(this, [], trial: true).Check(ordering);
+                return ordering;
+        }
     }
 
     private static SqlLevel Skip(SqlLevel level, long count)

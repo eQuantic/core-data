@@ -40,6 +40,8 @@
         <Compile Include="../Shared/NegatedFilterShapes.cs" Link="Shared/NegatedFilterShapes.cs" />
         <Compile Include="../Shared/ComputedFilterContract.cs" Link="Shared/ComputedFilterContract.cs" />
         <Compile Include="../Shared/ComputedFilterShapes.cs" Link="Shared/ComputedFilterShapes.cs" />
+        <Compile Include="../Shared/ComputedSortContract.cs" Link="Shared/ComputedSortContract.cs" />
+        <Compile Include="../Shared/ComputedSortShapes.cs" Link="Shared/ComputedSortShapes.cs" />
         <Compile Include="../Shared/IncludeFilterSuite.cs" Link="Shared/IncludeFilterSuite.cs" />
         <Compile Include="../Shared/GroupConditionContract.cs" Link="Shared/GroupConditionContract.cs" />
         <Compile Include="../Shared/GroupConditionShapes.cs" Link="Shared/GroupConditionShapes.cs" />

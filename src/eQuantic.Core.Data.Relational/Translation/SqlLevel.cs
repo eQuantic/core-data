@@ -4,11 +4,11 @@ using eQuantic.Core.Data.Repository.Options;
 namespace eQuantic.Core.Data.Relational.Translation;
 
 /// <summary>An ordering by a mapped member, or by a member of a referenced row.</summary>
-/// <param name="Member">The member path.</param>
+/// <param name="Member">The member path, or the key as it is written when it is no column.</param>
 /// <param name="Descending">Whether the order is descending.</param>
 /// <param name="Nulls">Where the rows without a value go.</param>
-/// <param name="Related">The related member, when the path crosses a reference.</param>
-internal sealed record SqlOrdering(string Member, bool Descending, NullsOrder Nulls = NullsOrder.Default, RelatedMember? Related = null)
+/// <param name="Value">What is ordered by when it is no column of the rows: a referenced row's member, or a value computed from the row.</param>
+internal sealed record SqlOrdering(string Member, bool Descending, NullsOrder Nulls = NullsOrder.Default, QueryValue? Value = null)
 {
     /// <summary>The same ordering the other way round, its nulls included.</summary>
     public SqlOrdering Inverted() => this with

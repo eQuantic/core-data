@@ -94,6 +94,13 @@ internal sealed class WidenedValue(QueryValue operand, Type type) : QueryValue(t
     /// <summary>Whether the type may not have all the digits of the number: a value of its own, which no store has the member as.</summary>
     public bool Rounds => Drops(Operand.Type, Type);
 
+    /// <summary>Whether no two numbers become one by the cast, so that rows keep the order they have by the operand.</summary>
+    public bool KeepsTheNumber => ValueInterpreter.Integral(Operand.Type)
+        ? !IsFloating(Type) || (Type == typeof(double) && Operand.Type != typeof(long) && Operand.Type != typeof(ulong))
+        : Operand.Type == typeof(float) && Type == typeof(double);
+
+    private static bool IsFloating(Type type) => type == typeof(float) || type == typeof(double);
+
     /// <summary>
     ///     Whether a cast drops digits a store compares with: <c>(float)x.Weight</c> of a double or a decimal. A decimal is taken
     ///     for a double by the stores as it is by C#.
@@ -112,6 +119,15 @@ internal sealed class EnclosingValue(ParameterMember member, Type type) : QueryV
 {
     /// <summary>The member.</summary>
     public ParameterMember Member { get; } = member;
+}
+
+/// <summary>A member of a row the entity references, null where the reference is missing: <c>order.Customer.Credit</c>.</summary>
+/// <param name="member">The member, and the references it is read across.</param>
+/// <param name="type">The member's type.</param>
+internal sealed class RelatedValue(RelatedMember member, Type type) : QueryValue(type)
+{
+    /// <summary>The member, and the references it is read across.</summary>
+    public RelatedMember Member { get; } = member;
 }
 
 /// <summary>A number cast to a whole one, its fraction dropped and never rounded: <c>(int)line.Price</c>.</summary>

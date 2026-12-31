@@ -516,6 +516,12 @@ public abstract class MongoReadRepository<TEntity, TKey> :
             notes.Add("An enum stored as its labels sorts by the value of the member each label stands for ($addFields of a $switch + $sort), as C# orders it.");
         }
 
+        foreach (var sort in ReadShapes.Sorts(options).Where(sort => MongoStages.IsComputed(sort.Key)))
+        {
+            notes.Add($"The sort by '{sort.Key.Body}' is computed for each document ($addFields + $sort), so no index of a member serves it: a page of a " +
+                      "large collection sorts the whole of it. A stored member of the same value, with an index, would.");
+        }
+
         if (options is { SkipCount: not null } or { TakeCount: not null })
         {
             notes.Add("Skip/Take run as $skip/$limit; no count runs.");
@@ -747,7 +753,7 @@ public abstract class MongoReadRepository<TEntity, TKey> :
 
     private IQueryable<TEntity> Ordered(IQueryable<TEntity> query, QueryOptions<TEntity>? options)
     {
-        if ((options?.Sortings.Count ?? 0) > 0)
+        if (ReadShapes.Sorts(options).Count > 0)
         {
             return query;
         }

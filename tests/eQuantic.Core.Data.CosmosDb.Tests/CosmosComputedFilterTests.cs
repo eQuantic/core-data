@@ -17,7 +17,7 @@ namespace eQuantic.Core.Data.CosmosDb.Tests;
 ///     document or not in it.
 /// </summary>
 [TestFixture]
-public sealed class CosmosComputedFilterTests : CosmosIntegrationTest
+public sealed partial class CosmosComputedFilterTests : CosmosIntegrationTest
 {
     private static readonly Dictionary<bool, string> Read = [];
 
