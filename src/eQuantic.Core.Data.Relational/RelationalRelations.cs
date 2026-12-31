@@ -26,6 +26,9 @@ internal sealed class RelationalRelations(RelationalModel model, Func<Type, Lamb
     /// <summary>The model the related entities are mapped in.</summary>
     public RelationalModel Model { get; } = model;
 
+    /// <summary>The relations as a value reads them, a member across one and a test of one.</summary>
+    public ValueRelations Values => new(Crossed, Navigation);
+
     /// <summary>The related entity's global filter (its tenant scope, its live rows), or <c>null</c>.</summary>
     public LambdaExpression? Scope(Type entityType) => scope(entityType);
 

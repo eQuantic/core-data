@@ -190,6 +190,11 @@ internal sealed class ComposedRead<TEntity>
         foreach (var step in Translation.Steps)
         {
             var stage = Read.StageAt(step.Depth);
+            if (stage is ReadStage.Sortings && !step.InStore)
+            {
+                yield return $"The order's {step.Text} runs client-side.";
+            }
+
             if (stage is ReadStage.BeforeCustomization or ReadStage.AfterCustomization)
             {
                 yield return $"The {RecordedRead<TEntity>.Name(stage)}'s {step.Text} " + step switch

@@ -118,7 +118,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     {
         ReadShapes.RefuseRowWindow(options, "CountAsync");
         ReadShapes.RefuseRowLocks(options, "CountAsync");
-        var plan = GatedPlan(options, null);
+        var plan = GatedPlan(options, null, ordered: false);
         if (plan.IsNative)
         {
             var sql = $"SELECT COUNT(*) FROM {From(plan)}"
@@ -146,7 +146,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     {
         ReadShapes.RefuseRowWindow(options, "AllAsync");
         ReadShapes.RefuseRowLocks(options, "AllAsync");
-        var plan = GatedPlan(options, null);
+        var plan = GatedPlan(options, null, ordered: false);
         if (plan.IsNative)
         {
             var test = FilterInterpreter.ToNode(RelationalSql.Prepared(NotNull(predicate), UnitOfWork.Relations));
@@ -299,7 +299,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
         if (column is not null)
         {
-            var plan = GatedPlan(options, null);
+            var plan = GatedPlan(options, null, ordered: false);
             if (plan.IsNative)
             {
                 var sql = $"SELECT {_dialect.Selected(aggregate(column), column.StoredType)} FROM {From(plan)}"
@@ -679,11 +679,17 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
                       $"{relation.Navigation.Owner.Name}.{relation.Navigation.OwnerKey.Name}.");
         }
 
-        foreach (var sort in options?.Sortings ?? [])
+        foreach (var sort in (options?.Sortings ?? []).Where(sort => sort is not null && !IsUnordered(sort.KeySelector)))
         {
-            if (RelatedMembers.Of(sort.KeySelector, UnitOfWork.Relations.Crossed) is { } key)
+            switch (SortKey.Read(sort.KeySelector, UnitOfWork.Relations.Values))
             {
-                notes.Add($"The sort by '{key.Text}' reads the related row's member in a correlated subquery, by its key.");
+                case RelatedValue key:
+                    notes.Add($"The sort by '{key.Member.Text}' reads the related row's member in a correlated subquery, by its key.");
+                    break;
+                case { } key when SqlSortKey.IsComputed(key):
+                    notes.Add($"The sort by '{sort.KeySelector.Body}' is computed for each row, so no index of a member serves it: a page of a large " +
+                              "table sorts the whole of it. A stored column of the same value, with an index, would.");
+                    break;
             }
         }
 
@@ -693,7 +699,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         {
             if (!RelationalQueryOptionsExtensions.IsClientEvaluationOptedIn(options))
             {
-                notes.Add("Requires .AllowClientEvaluation(): part of the filter cannot be expressed in SQL and runs client-side.");
+                notes.Add($"Requires .AllowClientEvaluation(): part of the {(plan.Residual.Count > 0 ? "filter" : "read")} cannot be expressed in SQL and runs client-side.");
             }
 
             if (plan.Residual.Count > 0)
@@ -1204,14 +1210,25 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
     }
 
     /// <summary>The read composed whole when its options carry a customization, or null: a plain read goes straight to its statement.</summary>
-    private ComposedRead<TEntity>? Composed(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter)
+    /// <param name="options">The query options.</param>
+    /// <param name="callFilter">The call's own filter.</param>
+    /// <param name="ordered">Whether the order of the rows is part of what is read: a count has none to run.</param>
+    private ComposedRead<TEntity>? Composed(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? callFilter, bool ordered = true)
     {
-        if (!ComposedRead<TEntity>.Applies(options))
+        var customized = ComposedRead<TEntity>.Applies(options);
+        if (!customized && !(ordered && options is { Sortings.Count: > 0 } && options.Sortings.Any(sort => sort is not null && IsUnordered(sort.KeySelector))))
         {
             return null;
         }
 
-        if (options!.LocksRows)
+        if (options!.LocksRows && !customized)
+        {
+            throw new NotSupportedException(
+                "ForUpdate locks the rows its statement returns, and an order the database cannot compute reads them all to sort them in memory; " +
+                "order by what the database computes, or claim the rows by key.");
+        }
+
+        if (options.LocksRows)
         {
             // Over a derived table PostgreSQL would refuse some shapes and MySQL would lock nothing, without a word; and the
             // rows of a read that ends in memory are chosen after the statement that could lock them.
@@ -1224,12 +1241,31 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
             UnitOfWork.RelationsRead(options.IgnoreQueryFilters));
     }
 
+    /// <summary>Whether the database cannot compute the key of an order, whose rows are then sorted in memory or not at all.</summary>
+    private bool IsUnordered(LambdaExpression key)
+    {
+        if (key.Body is MemberExpression { Expression: ParameterExpression } member && _configuration.ColumnFor(member.Member.Name) is not null)
+        {
+            return false;
+        }
+
+        try
+        {
+            SqlSortKey.Render(_dialect, _configuration, key, UnitOfWork.Relations, []);
+            return false;
+        }
+        catch (NotSupportedException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>What a plan's statement reads from: the table, or the customized read that stands for it under its name.</summary>
     private string From(RelationalSqlPlan plan) => plan.From ?? _dialect.Quote(_configuration.TableName);
 
-    private RelationalSqlPlan GatedPlan(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter)
+    private RelationalSqlPlan GatedPlan(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter, bool ordered = true)
     {
-        if (Composed(options, extraFilter) is { } composed)
+        if (Composed(options, extraFilter, ordered) is { } composed)
         {
             return composed.IsNative || RelationalQueryOptionsExtensions.IsClientEvaluationOptedIn(options)
                 ? composed.Plan()
@@ -1308,31 +1344,25 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         if (plan.Order is null && options?.Sortings is { Count: > 0 } sortings)
         {
             var relations = UnitOfWork.RelationsRead(options.IgnoreQueryFilters);
-            var parts = sortings.Select(sort => _dialect.OrderTerm(SortKey(sort.KeySelector, relations, plan.Parameters),
-                sort.Direction == SortDirection.Descending, options.NullsOrderOf(sort)));
-            return " ORDER BY " + string.Join(", ", parts);
+            var parts = new List<string>(sortings.Count);
+            foreach (var sort in sortings.Where(sort => sort is not null))
+            {
+                // A key that is one for every row orders nothing.
+                if (SqlSortKey.Render(_dialect, _configuration, sort.KeySelector, relations, plan.Parameters) is { } key)
+                {
+                    parts.Add(_dialect.OrderTerm(key, sort.Direction == SortDirection.Descending, options.NullsOrderOf(sort)));
+                }
+            }
+
+            if (parts.Count > 0)
+            {
+                return " ORDER BY " + string.Join(", ", parts);
+            }
         }
 
         return orderByKeyWhenUnsorted
             ? " ORDER BY " + string.Join(", ", _configuration.Keys.Select(key => _dialect.Quote(key.Name)))
             : string.Empty;
-    }
-
-    /// <summary>
-    ///     What a sort orders by: the entity's own column, or the member of a referenced row, read by its key. The whole path
-    ///     is resolved: its last segment alone may name a column of this entity that the sort never meant.
-    /// </summary>
-    private string SortKey(LambdaExpression selector, RelationalRelations relations, List<object?> parameters)
-    {
-        if (RelatedMembers.Of(selector, relations.Crossed) is { } related)
-        {
-            return relations.Value(_dialect, _configuration, related, parameters, _dialect.SortKey);
-        }
-
-        var path = selector.GetMemberPath();
-        var column = _configuration.ColumnFor(path)
-                     ?? throw new NotSupportedException($"'{typeof(TEntity).Name}' has no mapped member '{path}' to order by.");
-        return _dialect.SortKey(column, _dialect.Quote(column.Name));
     }
 
     private async Task<TSum> SumCoreAsync<TSum>(LambdaExpression selector, QueryOptions<TEntity>? options,
@@ -1349,7 +1379,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
 
         if (column is not null)
         {
-            var plan = GatedPlan(options, null);
+            var plan = GatedPlan(options, null, ordered: false);
             if (plan.IsNative)
             {
                 var sql = $"SELECT {_dialect.Selected(Sum(column, selector.Body.Type), selector.Body.Type)} FROM {From(plan)}"
@@ -1397,7 +1427,7 @@ public abstract class RelationalReadRepository<TEntity, TKey> :
         Func<string, string> aggregate, Func<object, TResult> convert, CancellationToken cancellationToken)
     {
         RefuseUnloaded(options, selector);
-        var plan = GatedPlan(options, null);
+        var plan = GatedPlan(options, null, ordered: false);
         if (!plan.IsNative)
         {
             return (false, default!);

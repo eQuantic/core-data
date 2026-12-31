@@ -758,6 +758,13 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     /// <returns>The shaped query.</returns>
     protected IQueryable<TEntity> Query(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter = null)
     {
+        foreach (var sort in ReadShapes.Sorts(options))
+        {
+            RelatedMembers.Refuse(sort.Key, CosmosPredicates.Navigations(UnitOfWork), path =>
+                $"'{path}' is a member of a related entity, which lives in another container, and Cosmos DB orders by the paths of the documents it " +
+                "reads; read the entities with Include and sort them, or store the member in this container.");
+        }
+
         var global = GlobalFilter(options);
         var query = CosmosQueries.Open<TEntity>(Container, RequestOptions(options, extraFilter, global), synchronous: true)
             .ApplyQueryOptions(options, nullsPlaced: true);
@@ -801,7 +808,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
 
     private IQueryable<TEntity> Ordered(IQueryable<TEntity> query, QueryOptions<TEntity>? options)
     {
-        if ((options?.Sortings.Count ?? 0) > 0)
+        if (ReadShapes.Sorts(options).Count > 0)
         {
             return query;
         }

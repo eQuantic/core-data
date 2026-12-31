@@ -305,7 +305,7 @@ internal static class SqlFilterRenderer
                 return Visit(range, nulls);
             }
 
-            var read = OwnDates.Read(values, Against, Alone(left, right), computed.IsHeldOtherwise, nulls == NullAnswer.Holds);
+            var read = OwnDates.Read(values, computed.Against, computed.Alone(left, right), computed.IsHeldOtherwise, nulls == NullAnswer.Holds);
             if (read is ValueFilter whole)
             {
                 (values, left, right, read) = (whole, whole.Left, whole.Right, null);
@@ -377,21 +377,6 @@ internal static class SqlFilterRenderer
         // One of no kind is in UTC already, as the columns are.
         static DateTime Moment(DateTime date) => date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
 
-        // And as what is computed from it is compared with it. A converter is handed the application's own date.
-        Func<DateTime, DateTime>? Against(QueryValue source) => source is ConstantValue ? null
-            : OwnDates.IsDay(source) ? computed.Clock
-            : computed.IsDeclared(source) || (dialect.ComparesMoments && !(source is ColumnValue column && computed.IsHeldOtherwise(column))) ? computed.Moment
-            : OwnDates.AsGiven;
-
-        // Two of them beside a day are two clocks.
-        Func<DateTime, DateTime> Alone(params QueryValue[] values)
-        {
-            var sources = values.SelectMany(OwnDates.Sources).ToList();
-            return dialect.ComparesMoments || sources.Exists(computed.IsDeclared) ? computed.Moment
-                : sources.TrueForAll(source => source is ConstantValue || OwnDates.IsDay(source)) ? computed.Clock
-                : OwnDates.AsGiven;
-        }
-
         static IEnumerable<ComparisonFilter> Bounds(QueryFilter range) => range switch
         {
             ComparisonFilter bound => [bound],
@@ -410,7 +395,7 @@ internal static class SqlFilterRenderer
 
         string Among(ValueInFilter among, NullAnswer nulls)
         {
-            switch (OwnDates.Read(among, Against, Alone(among.Value), computed.IsHeldOtherwise))
+            switch (OwnDates.Read(among, computed.Against, computed.Alone(among.Value), computed.IsHeldOtherwise))
             {
                 case ValueInFilter read:
                     among = read;

@@ -15,7 +15,7 @@ namespace eQuantic.Core.Data.ComputedFilters.Contract;
 ///     A filter that computes runs in the database, and answers as C# does, on every relational engine. No read here allows
 ///     client evaluation, so one that the store does not run whole fails.
 /// </summary>
-public abstract class ComputedFilterContract
+public abstract partial class ComputedFilterContract
 {
     private Func<IServiceScope>? _shared;
     private Func<IServiceScope>? _declared;

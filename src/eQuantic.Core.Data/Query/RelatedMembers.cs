@@ -72,9 +72,17 @@ public static class RelatedMembers
     /// <param name="selector">The selector.</param>
     /// <param name="navigations">The model's navigations: the one a member of a type is, or <c>null</c>.</param>
     /// <exception cref="NotSupportedException">The selector names a reference or a collection itself.</exception>
-    public static RelatedMember? Of(LambdaExpression selector, Func<Type, PropertyInfo, RelationNavigation?> navigations)
+    public static RelatedMember? Of(LambdaExpression selector, Func<Type, PropertyInfo, RelationNavigation?> navigations) =>
+        At(selector.Body, selector.Parameters[0], navigations);
+
+    /// <summary>The related member an expression over a row is, or <c>null</c> when it reads no reference.</summary>
+    /// <param name="expression">The expression.</param>
+    /// <param name="row">The row's parameter.</param>
+    /// <param name="navigations">The model's navigations.</param>
+    /// <exception cref="NotSupportedException">The expression is a reference or a collection itself.</exception>
+    internal static RelatedMember? At(Expression expression, ParameterExpression row, Func<Type, PropertyInfo, RelationNavigation?> navigations)
     {
-        if (Path(selector.Body, selector.Parameters[0]) is not { } path || References(path, navigations) is not { Count: > 0 } references)
+        if (Path(expression, row) is not { } path || References(path, navigations) is not { Count: > 0 } references)
         {
             return null;
         }

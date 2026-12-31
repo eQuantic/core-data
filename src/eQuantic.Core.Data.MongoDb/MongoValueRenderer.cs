@@ -23,11 +23,21 @@ internal sealed class MongoValueRenderer(Type document)
     private static readonly Func<DateTime, DateTime> ByTheDriver = BsonUtils.ToUniversalTime;
 
     private int _bound;
+    private bool _orders;
 
     /// <summary>The filter document of a test.</summary>
     /// <param name="filter">The test.</param>
     /// <exception cref="NotSupportedException">It holds something this renderer has no expression for.</exception>
     public BsonDocument Filter(QueryFilter filter) => Ranged(filter) ?? new BsonDocument("$expr", Test(filter));
+
+    /// <summary>The expression of a value the documents are ordered by.</summary>
+    /// <param name="value">The value.</param>
+    /// <exception cref="NotSupportedException">It holds something this renderer has no expression for.</exception>
+    public BsonValue Order(QueryValue value)
+    {
+        _orders = true;
+        return Value(OwnDates.Ordered(value, Beside, Alone(value)));
+    }
 
     // ---------------------------------------------------------------- ranges
 
@@ -174,6 +184,8 @@ internal sealed class MongoValueRenderer(Type document)
                 return Call("$eq", Trimmed("$trim", Call("$ifNull", Value(blank.Text), string.Empty), WhiteSpace.All), string.Empty);
             case EmptyTextFilter empty:
                 return Call("$eq", Call("$ifNull", Value(empty.Text), string.Empty), string.Empty);
+            case FunctionFilter { Arguments: [RelationPredicate relation] }:
+                throw Unsupported($"'{relation.Text}', a test of a document of another collection");
             default:
                 throw Unsupported(filter.GetType().Name);
         }
@@ -251,6 +263,8 @@ internal sealed class MongoValueRenderer(Type document)
                 return IsNatural(column.Type, serializer) ? "$" + field : throw Unsupported($"'{column.Path}', which is not stored as the value it reads as");
             case ConstantValue constant:
                 return Constant(constant.Value);
+            case RelatedValue related:
+                throw Unsupported($"'{related.Member.Text}', which is of a document of another collection");
             case NegatedValue negated:
                 return Call("$multiply", Value(negated.Operand), -1);
             case WidenedValue widened:
@@ -337,6 +351,9 @@ internal sealed class MongoValueRenderer(Type document)
         {
             case ValueFunction.Length:
                 return Of(Length);
+            // In a filter the driver has a form of its own for it.
+            case ValueFunction.Count when _orders && function.Arguments is [ColumnValue items]:
+                return "$" + Field(items.Path).Name is var list ? Unless([list], [true], BsonNull.Value, Call("$size", list)) : null!;
             case ValueFunction.Concat:
                 return Call("$concat", function.Arguments.Select(part => part is ConstantValue { Value: string text }
                     ? Literal(text)
@@ -462,7 +479,8 @@ internal sealed class MongoValueRenderer(Type document)
         return (MemberExpression)current;
     }
 
-    private (string Name, IBsonSerializer Serializer) Field(string path)
+    /// <summary>The field a member is stored in, by its path, and how the driver writes it.</summary>
+    internal (string Name, IBsonSerializer Serializer) Field(string path)
     {
         var member = Member(path);
         Expression root = member;

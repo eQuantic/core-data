@@ -86,6 +86,9 @@ internal sealed class SqlLevelRenderer<TEntity>
     /// <summary>Checks that a condition renders, throwing <see cref="NotSupportedException" /> when it does not.</summary>
     public void Check(SqlCondition condition) => Condition(condition, Quote("__eq_check"));
 
+    /// <summary>Checks that an ordering renders, throwing <see cref="NotSupportedException" /> when it does not.</summary>
+    public void Check(SqlOrdering ordering) => Term(ordering, Quote("__eq_check"));
+
     // ---------------------------------------------------------------- levels
 
     private string Statement(SqlLevel level, IReadOnlyList<string> select, bool ordered = true)
@@ -165,21 +168,17 @@ internal sealed class SqlLevelRenderer<TEntity>
     private string OrderBy(SqlLevel level, string qualifier) =>
         " ORDER BY " + string.Join(", ", _translator.TieBroken(level.Orderings).Select(ordering => Term(ordering, qualifier)));
 
-    /// <summary>One term of an ordering: a column, or a referenced row's member, by its value and with its nulls placed.</summary>
+    /// <summary>One term of an ordering: a column, a referenced row's member or a computed value, with its nulls placed.</summary>
     private string Term(SqlOrdering ordering, string qualifier, bool qualified = true)
     {
-        string key;
-        if (ordering.Related is { } related)
+        if (ordering.Value is { } value)
         {
-            key = _translator.Relations.Value(_dialect, _configuration, related, _parameters, _dialect.SortKey, qualifier);
-        }
-        else
-        {
-            var column = ColumnOf(ordering.Member);
-            key = _dialect.SortKey(column, qualified ? $"{qualifier}.{Quote(column.Name)}" : Quote(column.Name));
+            return _dialect.OrderTerm(SqlSortKey.Render(_dialect, _configuration, value, _translator.Relations, _parameters, qualifier, _context),
+                ordering.Descending, ordering.Nulls);
         }
 
-        return _dialect.OrderTerm(key, ordering.Descending, ordering.Nulls);
+        var column = ColumnOf(ordering.Member);
+        return _dialect.OrderTerm(_dialect.SortKey(column, qualified ? $"{qualifier}.{Quote(column.Name)}" : Quote(column.Name)), ordering.Descending, ordering.Nulls);
     }
 
     private string Paging(SqlLevel level)

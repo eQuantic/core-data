@@ -92,21 +92,21 @@ public static class ReadShapes
         return (skip, effective);
     }
 
-    /// <summary>The sorts of the options with where each places its nulls.</summary>
+    /// <summary>The sorts of the options with where each places its nulls, without any whose key is one for every row.</summary>
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <param name="options">The read's options.</param>
     public static IReadOnlyList<MemorySort> Sorts<TEntity>(QueryOptions<TEntity>? options) where TEntity : class =>
         options is null
             ? []
-            : options.Sortings.Where(sort => sort is not null)
+            : options.Sortings.Where(sort => sort is not null && !SortKey.OrdersNothing(sort.KeySelector))
                 .Select(sort => new MemorySort(sort.KeySelector, sort.Direction == eQuantic.Linq.Web.SortDirection.Descending,
                     options.NullsOrderOf(sort)))
                 .ToList();
 
-    /// <summary>The sorts of an include's shape.</summary>
+    /// <summary>The sorts of an include's shape, without any whose key is one for every row.</summary>
     /// <param name="shape">The include's shape.</param>
     public static IReadOnlyList<MemorySort> Sorts(IncludeShape shape) =>
-        shape.Sortings.Select(sort => new MemorySort(sort.KeySelector, sort.Descending, sort.Nulls)).ToList();
+        shape.Sortings.Where(sort => !SortKey.OrdersNothing(sort.KeySelector)).Select(sort => new MemorySort(sort.KeySelector, sort.Descending, sort.Nulls)).ToList();
 
     /// <summary>
     ///     Whether a placement is the one a store whose nulls sort as the smallest value gives anyway (MongoDB and
@@ -178,7 +178,10 @@ public static class ReadShapes
     {
         var parameter = Expression.Parameter(typeof(T), "row");
         var body = key.Inline(parameter.Type == key.Parameters[0].Type ? parameter : Expression.Convert(parameter, key.Parameters[0].Type));
-        return Expression.Lambda<Func<T, object?>>(Expression.Convert(body, typeof(object)), parameter).Compile();
+
+        // What a store computes from a null is null, where C# would throw on the row.
+        var boxed = Expression.Lambda<Func<T, object?>>(Expression.Convert(body, typeof(object)), parameter);
+        return ((Expression<Func<T, object?>>)PredicateNormalizer.NullSafe(boxed)).Compile();
     }
 
     /// <summary>

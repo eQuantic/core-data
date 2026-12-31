@@ -18,6 +18,23 @@ public sealed class PostgreSqlComputedFilterTests : ComputedFilterContract
 {
     private readonly List<IDisposable> _databases = [];
 
+    protected override bool SortsNullsLast => true;
+
+    /// <summary>PostgreSQL orders every text by its database's collation, and is asked for that order over the keys alone.</summary>
+    protected override async Task<IComparer<string>> TextOrderAsync(IServiceScope scope, IReadOnlyCollection<string> texts)
+    {
+        await using var command = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>().CreateCommand("SELECT text FROM unnest($1::text[]) AS text ORDER BY text");
+        command.Parameters.Add(new NpgsqlParameter { Value = texts.ToArray() });
+        var ranks = new Dictionary<string, int>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            ranks.Add(reader.GetString(0), ranks.Count);
+        }
+
+        return Comparer<string>.Create((left, right) => ranks[left].CompareTo(ranks[right]));
+    }
+
     /// <summary>PostgreSQL has no such operator between floating numbers.</summary>
     protected override IReadOnlySet<string> Refused { get; } = new HashSet<string> { "a remainder of doubles", "a remainder of floating numbers" };
 

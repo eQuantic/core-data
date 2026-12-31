@@ -17,6 +17,7 @@ namespace eQuantic.Core.Data.MongoDb;
 /// </summary>
 internal static class MongoStages
 {
+    private const string KeyField = "__eq_key";
     private const string NullFlag = "__eq_null";
     private const string RankField = "__eq_rank";
 
@@ -54,11 +55,55 @@ internal static class MongoStages
         sorts.All(sort => ReadShapes.IsNullsSmallest(sort.Nulls, sort.Descending));
 
     /// <summary>
-    ///     Whether a plain LINQ order says what the sorts mean: nulls where MongoDB puts them, and no key an enum stored as
-    ///     its labels, which the server would order by the labels' text where C# orders the members' values.
+    ///     Whether a plain LINQ order says what the sorts mean: nulls where MongoDB puts them, no key an enum stored as its
+    ///     labels, which the server would order by the labels' text where C# orders the members' values, and none computed,
+    ///     which the driver computes of a null in ways of its own.
     /// </summary>
     public static bool NativeOrder(IReadOnlyList<MemorySort> sorts) =>
-        NaturalNulls(sorts) && !sorts.Any(sort => SortsByLabels(sort.Key));
+        NaturalNulls(sorts) && sorts.All(sort => !SortsByLabels(sort.Key) && IsTheDrivers(sort.Key));
+
+    private static bool IsTheDrivers(LambdaExpression key)
+    {
+        try
+        {
+            return Read(key) is ColumnValue;
+        }
+        catch (NotSupportedException) when (IsOfTheRow(Unconverted(key).Body))
+        {
+            // What .NET says of a member and this library has no function for (x.PlacedAt.Millisecond), the driver may have.
+            return true;
+        }
+    }
+
+    private static bool IsOfTheRow(Expression member) => member switch
+    {
+        ParameterExpression => true,
+        MemberExpression { Expression: { } owner } access => IsOfTheRow(owner) && RelationOf(owner.Type, access.Member) is null,
+        _ => false,
+    };
+
+    private static RelationNavigation? RelationOf(Type owner, MemberInfo member) =>
+        member is PropertyInfo property ? MongoPredicates.Navigation(owner, property) : null;
+
+    /// <summary>Whether a key is computed for each document, which no index of a member serves.</summary>
+    public static bool IsComputed(LambdaExpression key) => !IsTheDrivers(key) && Read(key) is not ColumnValue;
+
+    /// <summary>What a sort orders by.</summary>
+    private static QueryValue Read(LambdaExpression key)
+    {
+        try
+        {
+            return SortKey.Read(key, new ValueRelations(MongoPredicates.Navigation, MongoPredicates.Navigation))!;
+        }
+        catch (NotSupportedException refusal)
+        {
+            throw Refused(key, refusal);
+        }
+    }
+
+    private static NotSupportedException Refused(LambdaExpression key, NotSupportedException refusal) => new(
+        $"MongoDB cannot order by '{key.Body}': {refusal.Message.TrimEnd('.')}. Store the value as a member of the document, or order " +
+        "the documents of a bounded read in the application.", refusal);
 
     /// <summary>Whether a sort key is a member whose enum is stored as its labels.</summary>
     public static bool SortsByLabels(LambdaExpression key) => MongoModeling.IsLabelEnum(Unconverted(key).Body.Type);
@@ -68,18 +113,24 @@ internal static class MongoStages
     ///     otherwise a flag per such key (<c>{ $in: [{ $type: "$f" }, ["null", "missing"]] }</c>) sorted before the key,
     ///     then removed. A key whose enum is stored as its labels sorts by the value of the member each label stands for
     ///     (<c>{ $switch: { branches: [{ case: { $eq: ["$f", "low"] }, then: 1 }, …], default: null } }</c>), as C# orders
-    ///     the enum, and that rank is removed too.
+    ///     the enum, and that rank is removed too. A computed key is a field as well, added before the sort and removed after it.
     /// </summary>
     public static IReadOnlyList<BsonDocument> Sort<T>(IReadOnlyList<MemorySort> sorts)
     {
+        var keys = new BsonDocument();
         var flags = new BsonDocument();
         var order = new BsonDocument();
         for (var index = 0; index < sorts.Count; index++)
         {
             var sort = sorts[index];
-            var field = FieldName<T>(sort.Key);
-            var key = field;
-            if (SortsByLabels(sort.Key))
+            var value = Read(sort.Key);
+            string field;
+            var key = field = value is ColumnValue column ? new MongoValueRenderer(typeof(T)).Field(column.Path).Name : KeyField + index;
+            if (value is not ColumnValue)
+            {
+                keys.Add(key, Computed<T>(sort.Key, value));
+            }
+            else if (SortsByLabels(sort.Key))
             {
                 key = RankField + index;
                 flags.Add(key, Rank(Unconverted(sort.Key).Body.Type, field));
@@ -105,17 +156,27 @@ internal static class MongoStages
             }
         }
 
-        if (flags.ElementCount == 0)
+        // A flag reads the key added before it.
+        var added = new[] { keys, flags }.Where(fields => fields.ElementCount > 0).ToList();
+        List<BsonDocument> stages = [.. added.Select(fields => new BsonDocument("$addFields", fields)), new BsonDocument("$sort", order)];
+        if (added.Count > 0)
         {
-            return [new BsonDocument("$sort", order)];
+            stages.Add(new BsonDocument("$project", new BsonDocument(added.SelectMany(fields => fields.Names).Select(name => new BsonElement(name, 0)))));
         }
 
-        return
-        [
-            new BsonDocument("$addFields", flags),
-            new BsonDocument("$sort", order),
-            new BsonDocument("$project", new BsonDocument(flags.Names.Select(name => new BsonElement(name, 0)))),
-        ];
+        return stages;
+    }
+
+    private static BsonValue Computed<T>(LambdaExpression key, QueryValue value)
+    {
+        try
+        {
+            return new MongoValueRenderer(typeof(T)).Order(value);
+        }
+        catch (NotSupportedException refusal)
+        {
+            throw Refused(key, refusal);
+        }
     }
 
     /// <summary>The value of the member each label of <paramref name="enumType" /> stands for, of the field's label; null otherwise.</summary>

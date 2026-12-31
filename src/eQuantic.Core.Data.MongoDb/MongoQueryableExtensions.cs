@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Linq.Web;
 
@@ -48,12 +49,11 @@ public static class MongoQueryableExtensions
             query = query.Where(options.Filter);
         }
 
-        if (options.Sortings.Count > 0)
+        if (ReadShapes.Sorts(options) is { Count: > 0 } sorts)
         {
             // MongoDB sorts nulls (and missing fields) as the smallest value; a placement against that order sorts on
-            // whether the field is null first, and an enum stored as its labels on the value each label stands for, as
-            // aggregation stages LINQ has no word for.
-            var sorts = eQuantic.Core.Data.Query.ReadShapes.Sorts(options);
+            // whether the field is null first, an enum stored as its labels on the value each label stands for, and a
+            // computed key on a field computed for the sort, as aggregation stages LINQ has no word for.
             query = MongoStages.NativeOrder(sorts)
                 ? ApplySortings(query, options.Sortings)
                 : MongoStages.Append(query, MongoStages.Sort<TEntity>(sorts));
@@ -73,7 +73,7 @@ public static class MongoQueryableExtensions
         var first = true;
         foreach (var sort in sortings)
         {
-            if (sort is null)
+            if (sort is null || SortKey.OrdersNothing(sort.KeySelector))
             {
                 continue;
             }

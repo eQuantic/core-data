@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using eQuantic.Linq.Expressions;
+using eQuantic.Core.Data.Query;
 using eQuantic.Core.Data.Repository.Options;
 using eQuantic.Linq.Web;
 
@@ -29,7 +30,8 @@ public static class CosmosQueryableExtensions
     /// <param name="options">The query options, or <c>null</c> for no shaping.</param>
     /// <returns>The shaped query.</returns>
     /// <exception cref="NotSupportedException">
-    ///     An order by a member stored as an enum's labels, or by an enum when the query's serializer cannot be read; or a filter
+    ///     An order whose key is computed, as Cosmos DB orders by property paths alone; one by a member stored as an enum's
+    ///     labels, or by an enum when the query's serializer cannot be read; or a filter
     ///     that computes what the SDK translates to something else than C# means (a date's year, a cast that drops a fraction).
     /// </exception>
     public static IQueryable<TEntity> ApplyQueryOptions<TEntity>(this IQueryable<TEntity> source,
@@ -78,7 +80,7 @@ public static class CosmosQueryableExtensions
 
     private static IQueryable<TEntity> Labelled<TEntity>(IQueryable<TEntity> source, IQueryable<TEntity> shaped, Labels? labels) =>
         labels?.IsLabelEnum is { } isLabelEnum && !ReferenceEquals(shaped, source)
-            ? shaped.Provider.CreateQuery<TEntity>(eQuantic.Core.Data.Query.EnumOrder.RewriteComparisons(shaped.Expression, isLabelEnum))
+            ? shaped.Provider.CreateQuery<TEntity>(EnumOrder.RewriteComparisons(shaped.Expression, isLabelEnum))
             : shaped;
 
     private static Expression Unconverted(Expression expression)
@@ -168,7 +170,7 @@ public static class CosmosQueryableExtensions
         }
 
         if (!nullsPlaced && options.Sortings.Any(sort =>
-                !eQuantic.Core.Data.Query.ReadShapes.IsNullsSmallest(options.NullsOrderOf(sort),
+                !ReadShapes.IsNullsSmallest(options.NullsOrderOf(sort),
                     sort.Direction == SortDirection.Descending)))
         {
             throw new NotSupportedException(
@@ -193,6 +195,11 @@ public static class CosmosQueryableExtensions
             query = query.Where(options.Filter);
         }
 
+        foreach (var sort in ReadShapes.Sorts(options))
+        {
+            RefuseComputed(sort.Key);
+        }
+
         if (options.Sortings.Count > 0)
         {
             query = ApplySortings(query, options.Sortings);
@@ -206,13 +213,28 @@ public static class CosmosQueryableExtensions
         return query;
     }
 
+    /// <summary>
+    ///     Refuses an order whose key is no member: Cosmos DB orders by property paths alone, and the SDK writes
+    ///     <c>x.PlacedAt.Year</c> as one no document has, which orders nothing and says nothing.
+    /// </summary>
+    private static void RefuseComputed(LambdaExpression key)
+    {
+        if (SortKey.Member(key) is null)
+        {
+            throw new NotSupportedException(
+                $"Cosmos DB orders by property paths alone, and '{key.Body}' is computed from the document. Store the value as a member of the " +
+                "document, or read a bounded set of documents and order them in the application.");
+        }
+    }
+
     private static IQueryable<TEntity> ApplySortings<TEntity>(IQueryable<TEntity> query,
         IReadOnlyList<QuerySort<TEntity>> sortings)
     {
         var first = true;
         foreach (var sort in sortings)
         {
-            if (sort is null)
+            // A key that is one for every document orders nothing, and is no path either.
+            if (sort is null || SortKey.OrdersNothing(sort.KeySelector))
             {
                 continue;
             }

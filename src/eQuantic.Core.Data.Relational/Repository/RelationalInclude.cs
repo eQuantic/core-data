@@ -3,6 +3,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using eQuantic.Core.Data.Diagnostics;
 using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Relational.Translation;
 using eQuantic.Core.Data.Repository.Options;
 using Microsoft.Extensions.Logging;
 
@@ -269,15 +270,8 @@ internal static class RelationalInclude
             SqlFilterRenderer.Render(dialect, configuration, filter, shared);
         }
 
+        Order(shared);
         var bound = shared.Count + (!ranked ? 0 : shape.TakeCount is null ? 1 : 2);
-
-        var order = shape.Sortings.Count > 0
-            ? string.Join(", ", shape.Sortings.Select(sort =>
-            {
-                var sorted = SortColumn(configuration, sort.KeySelector);
-                return dialect.OrderTerm(dialect.SortKey(sorted, dialect.Quote(sorted.Name)), sort.Descending, sort.Nulls);
-            }))
-            : string.Join(", ", configuration.Keys.Select(key => dialect.Quote(key.Name) + " ASC"));
         var columns = string.Join(", ", configuration.Columns.Select(column => dialect.Quote(column.Name)));
         var selected = dialect.Selected(configuration.Columns);
         var table = dialect.Quote(configuration.TableName);
@@ -293,6 +287,7 @@ internal static class RelationalInclude
             }
 
             string sql;
+            var order = Order(parameters);
             if (!ranked)
             {
                 sql = $"SELECT {selected} FROM {table} WHERE {where} ORDER BY {order}";
@@ -322,22 +317,26 @@ internal static class RelationalInclude
                 .SelectMany(rows => rows.Skip(shape.SkipCount ?? 0).Take(shape.TakeCount ?? int.MaxValue))
                 .ToList()
             : loaded;
-    }
 
-    /// <summary>The column a sort of a related entity names (<c>s =&gt; s.StartedAt</c>).</summary>
-    internal static RelationalColumn SortColumn(RelationalEntityConfiguration configuration, LambdaExpression selector)
-    {
-        var body = selector.Body;
-        while (body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
+        // The shape's order, or the key's when it says nothing of the rows. What it computes with is bound in each statement.
+        string Order(List<object?> parameters)
         {
-            body = unary.Operand;
+            var relations = unitOfWork.Relations;
+            var terms = shape.Sortings.Select(sort =>
+            {
+                try
+                {
+                    return SqlSortKey.Render(dialect, configuration, sort.KeySelector, relations, parameters) is { } key
+                        ? dialect.OrderTerm(key, sort.Descending, sort.Nulls)
+                        : null;
+                }
+                catch (NotSupportedException refusal)
+                {
+                    throw new NotSupportedException($"The include cannot order '{configuration.EntityType.Name}' by '{sort.KeySelector.Body}': {refusal.Message}", refusal);
+                }
+            }).OfType<string>().ToList();
+            return string.Join(", ", terms.Count > 0 ? terms : configuration.Keys.Select(key => dialect.Quote(key.Name) + " ASC"));
         }
-
-        return body is MemberExpression { Expression: ParameterExpression } member
-               && configuration.ColumnFor(member.Member.Name) is { } column
-            ? column
-            : throw new NotSupportedException(
-                $"'{configuration.EntityType.Name}' can only be ordered by a mapped member; '{selector}' is not one.");
     }
 
     /// <summary>

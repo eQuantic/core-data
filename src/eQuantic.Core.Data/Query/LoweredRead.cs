@@ -180,7 +180,7 @@ internal sealed class LoweredRead<TEntity>
                     : Expression.Lambda<Func<TEntity, bool>>(Expression.AndAlso(filter.Body, predicate.Inline(filter.Parameters[0])), filter.Parameters);
                 return true;
             case nameof(Queryable.OrderBy) or nameof(Queryable.OrderByDescending) or nameof(Queryable.ThenBy) or nameof(Queryable.ThenByDescending)
-                when Placed(lambda) is var (key, nulls) && IsMember(key):
+                when Placed(lambda) is var (key, nulls) && (IsMember(key) || (SortKey.OrdersNothing(key) && RecordedSets.In(key.Body, step, _read.Recorder).Count == 0)):
                 if (step.Method.Name.StartsWith("Order", StringComparison.Ordinal))
                 {
                     sorts.Clear();
