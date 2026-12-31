@@ -233,6 +233,9 @@ internal static class MongoStages
 
     private static RenderArgs<T> Args<T>() => new(BsonSerializer.LookupSerializer<T>(), BsonSerializer.SerializerRegistry);
 
+    /// <summary>The key the driver orders by: a member without the cast it would compute for each document, which no index serves.</summary>
+    public static LambdaExpression Native(LambdaExpression key) => SortKey.Member(key) is null ? key : Unconverted(key);
+
     private static LambdaExpression Unconverted(LambdaExpression selector)
     {
         var body = selector.Body;

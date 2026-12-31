@@ -38,6 +38,13 @@ internal static class SortKey
             return null;
         }
 
+        // A key of no type of its own (x => (object)x.Total) is what it holds.
+        while (key is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs, Method: null } held
+               && !held.Type.IsValueType && held.Type.IsAssignableFrom(held.Operand.Type))
+        {
+            key = held.Operand;
+        }
+
         var value = ValueInterpreter.Interpret(key, scope);
         while (value is WidenedValue { KeepsTheNumber: true } widened)
         {

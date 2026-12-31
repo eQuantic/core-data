@@ -178,8 +178,25 @@ internal sealed class MongoValueRenderer(Type document)
                 return Compare(Value(Native(values.Left)), CanBeNull(values.Left), values.Operator, Value(Native(values.Right)), CanBeNull(values.Right), holdsForNull);
             case ValueInFilter among:
                 return Call("$in", Present(Value(among.Value), CanBeNull(among.Value)), new BsonArray(among.Values.Select(Constant)));
+            case InFilter among:
+                var (listed, elements) = Field(among.Member);
+                return Call("$in", Present("$" + listed, CanBeNull(among.Member)),
+                    new BsonArray(among.Values.Select(value => value is null ? BsonNull.Value : Literal(Serialized(elements, value)))));
             case ValueTextFilter text:
                 return Matches(text);
+            case StringFilter text:
+                return Matches(new ValueTextFilter(Text(text.Member), text.Operator switch
+                {
+                    StringOperator.StartsWith => TextMatch.StartsWith,
+                    StringOperator.EndsWith => TextMatch.EndsWith,
+                    _ => TextMatch.Contains,
+                }, new ConstantValue(text.Value, typeof(string)), ignoresCase: false));
+            case TextFilter { CanMatch: false }:
+                return false;
+            case TextFilter text:
+                return Matches(new ValueTextFilter(
+                    text.Case == TextCase.Ignore ? Text(text.Member) : new FunctionValue(text.Case == TextCase.Lower ? ValueFunction.Lower : ValueFunction.Upper, [Text(text.Member)], typeof(string), null, null),
+                    text.Match, new ConstantValue(text.Value, typeof(string)), text.Case == TextCase.Ignore));
             case EmptyTextFilter { OrWhiteSpace: true } blank:
                 return Call("$eq", Trimmed("$trim", Call("$ifNull", Value(blank.Text), string.Empty), WhiteSpace.All), string.Empty);
             case EmptyTextFilter empty:
@@ -214,6 +231,8 @@ internal sealed class MongoValueRenderer(Type document)
                 : Call("$and", Call("$not", nulls.Count == 1 ? nulls[0] : Call("$or", [.. nulls])), compared);
         }));
     }
+
+    private static ColumnValue Text(string member) => new(member, typeof(string));
 
     private BsonValue Matches(ValueTextFilter test)
     {

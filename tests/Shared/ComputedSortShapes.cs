@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using eQuantic.Core.Data.Query;
+using eQuantic.Core.Data.Repository;
 using eQuantic.Core.Data.Repository.Options;
 
 namespace eQuantic.Core.Data.ComputedFilters.Contract;
@@ -63,6 +64,9 @@ public sealed class ComputedSort
 public static class ComputedSortShapes
 {
     private static readonly decimal Tax = 1.21m;
+    private static readonly string[] Codes = ["o1", "x-2"];
+    private static readonly List<int> Quantities = [1, 3];
+    private static readonly string?[] Carriers = [null, "c1"];
 
     /// <summary>Every shape over the row's own members.</summary>
     public static IEnumerable<ComputedSort> OwnMembers() => [.. Numbers(), .. Texts(), .. Dated()];
@@ -113,6 +117,10 @@ public static class ComputedSortShapes
         ComputedSort.By("a text added", x => x.Code + "/" + x.Quantity),
         ComputedSort.By("a default for a text", x => x.CarrierId ?? "none"),
         ComputedSort.By("whether a text begins with another", x => x.Code.StartsWith("x")),
+        ComputedSort.By("a choice by a part of a text", x => x.Code.Contains("1") ? 0 : x.Code.EndsWith("2") ? 1 : 2),
+        ComputedSort.By("a choice by a text whatever its case", x => x.Code.StartsWith("O", StringComparison.OrdinalIgnoreCase) ? 0 : x.Code.ToLower() == "x-2" ? 1 : 2),
+        ComputedSort.By("a choice by a list", x => Codes.Contains(x.Code) ? 0 : Quantities.Contains(x.Quantity) ? 1 : 2),
+        ComputedSort.By("a choice by a list that holds a null", x => Carriers.Contains(x.CarrierId) ? 0 : 1),
     ];
 
     /// <summary>Parts of a date, and dates computed.</summary>
@@ -156,5 +164,119 @@ public static class ComputedSortShapes
         return null;
 
         object? Known(Shipment row) => wanted.FirstOrDefault(other => other.Id == row.Id) is { } same ? key(same) : "?";
+    }
+}
+
+/// <summary>What a store's reads by a computed key are held to, whatever the store: the order LINQ to Objects gives the same rows.</summary>
+/// <param name="Shipments">The repository.</param>
+/// <param name="Rows">The rows in memory, their relations loaded.</param>
+/// <param name="Options">A read of the rows a filter keeps, all of them when null, with the opt-ins the store asks for.</param>
+public sealed record ComputedSortReads(IAsyncRepository<Shipment, string> Shipments, IReadOnlyList<Shipment> Rows,
+    Func<Expression<Func<Shipment, bool>>?, QueryOptions<Shipment>> Options)
+{
+    /// <summary>Whether the store puts a null after every value when it orders by one, ascending.</summary>
+    public bool SortsNullsLast { get; init; }
+
+    /// <summary>How the store orders these texts; by their characters' codes when it is not said.</summary>
+    public Func<IReadOnlyCollection<string>, Task<IComparer<string>>> Texts { get; init; } = _ => Task.FromResult<IComparer<string>>(StringComparer.Ordinal);
+
+    private Task<IComparer<string>> TextsOf(ComputedSort sort) => Texts(Rows.Select(sort.InMemory).OfType<string>().Distinct().ToList());
+
+    /// <summary>Reads by the key both ways, nulls where the store puts them.</summary>
+    public async Task AreOrderedAsync(ComputedSort sort)
+    {
+        Assert.That(Rows.Select(sort.InMemory).Distinct().Count(), Is.InRange(2, Rows.Count - 1), "a key that is one for every row, or another for each, proves nothing");
+        var texts = await TextsOf(sort);
+        foreach (var descending in new[] { false, true })
+        {
+            var read = await Shipments.GetAllAsync(sort.AddTo(Options(null), descending).ThenBy(x => x.Id));
+
+            var expected = sort.Order(Rows, descending, SortsNullsLast == descending, texts).ThenBy(row => row.Id, StringComparer.Ordinal);
+            Assert.That(ComputedSortShapes.Difference(sort.Text + (descending ? ", descending" : ""), read, expected, sort.InMemory), Is.Null);
+        }
+    }
+
+    /// <summary>Reads by each key that may be null, the nulls where the read says.</summary>
+    public async Task PlaceNullsAsync(IEnumerable<ComputedSort> sorts, bool descending, NullsOrder nulls)
+    {
+        var placed = 0;
+        foreach (var sort in sorts.Where(sort => Rows.Any(row => sort.InMemory(row) is null)))
+        {
+            var read = await Shipments.GetAllAsync(sort.AddTo(Options(null), descending, nulls).ThenBy(x => x.Id));
+
+            var expected = sort.Order(Rows, descending, nulls == NullsOrder.First, await TextsOf(sort)).ThenBy(row => row.Id, StringComparer.Ordinal);
+            Assert.That(ComputedSortShapes.Difference(sort.Text, read, expected, sort.InMemory), Is.Null);
+            placed++;
+        }
+
+        Assert.That(placed, Is.GreaterThan(3), "a key that is never null proves nothing");
+    }
+
+    /// <summary>Cuts a window, a page, the first row and a projection from a computed order.</summary>
+    public async Task CutTheOrderAsync()
+    {
+        QueryOptions<Shipment> Ordered(Expression<Func<Shipment, bool>>? filter = null) =>
+            Options(filter).OrderByDescending(x => x.Total * x.Quantity).ThenBy(x => x.Code.Length).ThenBy(x => x.Id);
+        List<Shipment> Expected(Func<Shipment, bool> filter) =>
+            [.. Rows.Where(filter).OrderByDescending(x => x.Total * x.Quantity).ThenBy(x => x.Code.Length).ThenBy(x => x.Id, StringComparer.Ordinal)];
+        var expected = Expected(_ => true).Select(x => x.Id).ToList();
+        var kept = Expected(x => x.Quantity > 0);
+
+        var window = await Shipments.GetAllAsync(Ordered().Skip(5).Take(7));
+        Assert.That(window.Select(x => x.Id), Is.EqualTo(expected.Skip(5).Take(7)));
+
+        var skipped = await Shipments.GetAllAsync(Ordered().Skip(150));
+        Assert.That(skipped.Select(x => x.Id), Is.EqualTo(expected.Skip(150)));
+
+        var page = await Shipments.GetPagedAsync(new PageRequest(3, 10), Ordered(x => x.Quantity > 0));
+        Assert.That(page.Items.Select(x => x.Id), Is.EqualTo(kept.Skip(20).Take(10).Select(x => x.Id)));
+        Assert.That(page.TotalCount, Is.EqualTo(kept.Count));
+
+        var first = await Shipments.GetFirstAsync(Ordered(x => x.Quantity > 0));
+        Assert.That(first?.Id, Is.EqualTo(kept[0].Id));
+
+        var mapped = await Shipments.GetMappedAsync(x => x.Id, Ordered().Take(4));
+        Assert.That(mapped, Is.EqualTo(expected.Take(4)));
+    }
+
+    /// <summary>Orders by keys that are one for every row beside one that is not, and by nothing else.</summary>
+    public async Task OrderByNothingAsync()
+    {
+        var none = 1;
+        var expected = Rows.OrderByDescending(x => x.Id, StringComparer.Ordinal).Select(x => x.Id).ToList();
+
+        var read = await Shipments.GetAllAsync(Options(null).OrderBy(x => 1).ThenByDescending(x => none + 1).ThenByDescending(x => x.Id).ThenBy(x => "same").Take(9));
+        Assert.That(read.Select(x => x.Id), Is.EqualTo(expected.Take(9)));
+
+        // Nothing is left to order by, which an engine that pages by an order alone needs.
+        Assert.That(await Shipments.GetAllAsync(Options(null).OrderBy(x => 1).Take(3)), Has.Exactly(3).Items);
+        Assert.That(await Shipments.GetAllAsync(Options(null).OrderBy(x => 1).Skip(2).Take(3)), Has.Exactly(3).Items);
+    }
+
+    /// <summary>Orders and cuts the related rows of an include by computed keys.</summary>
+    public async Task OrderAnIncludeAsync()
+    {
+        var ordered = await Shipments.GetAllAsync(Options(null).Include(x => x.Legs, legs => legs.OrderByDescending(leg => leg.Distance * leg.Distance).ThenBy(leg => leg.Id)));
+        var cut = await Shipments.GetAllAsync(Options(null).Include(x => x.Legs, legs => legs.OrderByDescending(leg => leg.Distance * leg.Distance).ThenBy(leg => leg.Id).Take(2)));
+        var skipped = await Shipments.GetAllAsync(Options(null).Include(x => x.Legs, legs => legs.OrderBy(leg => leg.CarrierId ?? "z").ThenBy(leg => -leg.Distance).ThenBy(leg => 1).ThenBy(leg => leg.Id).Skip(1)));
+
+        var farthest = Rows.ToDictionary(row => row.Id, row => row.Legs!.OrderByDescending(leg => leg.Distance * leg.Distance).ThenBy(leg => leg.Id, StringComparer.Ordinal).Select(leg => leg.Id).ToList());
+        var byCarrier = Rows.ToDictionary(row => row.Id, row => row.Legs!.OrderBy(leg => leg.CarrierId ?? "z", StringComparer.Ordinal).ThenBy(leg => -leg.Distance).ThenBy(leg => leg.Id, StringComparer.Ordinal).Select(leg => leg.Id).ToList());
+        Assert.That(farthest.Values.Any(legs => !legs.SequenceEqual(legs.Order(StringComparer.Ordinal))), Is.True, "legs already in the order of their ids prove nothing");
+        Assert.That(new[] { ordered.Count(), cut.Count(), skipped.Count() }, Is.All.EqualTo(Rows.Count));
+        Assert.Multiple(() =>
+        {
+            foreach (var (read, expected) in new[]
+                     {
+                         (ordered, farthest), (cut, farthest.ToDictionary(row => row.Key, row => row.Value.Take(2).ToList())),
+                         (skipped, byCarrier.ToDictionary(row => row.Key, row => row.Value.Skip(1).ToList())),
+                     })
+            {
+                foreach (var row in read)
+                {
+                    Assert.That((row.Legs ?? []).Select(leg => leg.Id), Is.EqualTo(expected[row.Id]), row.Id);
+                }
+            }
+        });
     }
 }

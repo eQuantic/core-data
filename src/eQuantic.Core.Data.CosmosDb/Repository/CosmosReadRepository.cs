@@ -455,7 +455,19 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
                       "stitched, so every row the filter keeps travels.");
         }
 
-        if (options is not null && ReadShapes.Sorts(options) is { Count: > 0 } sorts && SplitsRead(sorts[0]))
+        IReadOnlyList<MemorySort> sorts = [];
+        var ordered = true;
+        try
+        {
+            sorts = Sorts(options);
+        }
+        catch (NotSupportedException refusal)
+        {
+            ordered = false;
+            notes.Add($"The read is refused: {refusal.Message}");
+        }
+
+        if (sorts.Count > 0 && SplitsRead(sorts[0]))
         {
             notes.Add(UnitOfWork.EntityModel.IsLabelEnum(Unconverted(sorts[0].Key).Body.Type)
                 ? "An enum stored as its labels orders by the values of its members, as C# does, where an ORDER BY would order the " +
@@ -477,7 +489,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
             notes.Add("A global query filter is ANDed into this query; IgnoringQueryFilters() opts out.");
         }
 
-        var shaped = CosmosQueries.Open<TEntity>(Container, synchronous: true).ApplyQueryOptions(options, nullsPlaced: true);
+        var shaped = CosmosQueries.Open<TEntity>(Container, synchronous: true).ApplyQueryOptions(options, nullsPlaced: true, ordered);
         var filtered = global is null ? shaped : shaped.Where(global);
         notes.AddRange(CosmosPredicates.Notes(filtered.Expression, UnitOfWork));
         var definition = CosmosQueries.Definition(CosmosPredicates.Unresolved(filtered, UnitOfWork));
@@ -563,7 +575,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     private async Task<List<TResult>> SegmentsAsync<TResult>(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter,
         int? offset, int? limit, Func<IQueryable<TEntity>, IQueryable<TResult>> project, CancellationToken cancellationToken)
     {
-        var segments = Segments(ReadShapes.Sorts(options));
+        var segments = Segments(Sorts(options));
         if (segments is null)
         {
             return await MaterializeAsync(project(Window(Query(options, extraFilter), options, offset, limit)), cancellationToken)
@@ -693,7 +705,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     /// <summary>Refuses a sort that splits the read on a read that cannot split (paging by continuation, streaming).</summary>
     private void RefuseSplitNulls(QueryOptions<TEntity>? options, string read)
     {
-        if (ReadShapes.Sorts(options).Any(SplitsRead))
+        if (Sorts(options).Any(SplitsRead))
         {
             throw SplitRefusal(read);
         }
@@ -758,13 +770,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
     /// <returns>The shaped query.</returns>
     protected IQueryable<TEntity> Query(QueryOptions<TEntity>? options, Expression<Func<TEntity, bool>>? extraFilter = null)
     {
-        foreach (var sort in ReadShapes.Sorts(options))
-        {
-            RelatedMembers.Refuse(sort.Key, CosmosPredicates.Navigations(UnitOfWork), path =>
-                $"'{path}' is a member of a related entity, which lives in another container, and Cosmos DB orders by the paths of the documents it " +
-                "reads; read the entities with Include and sort them, or store the member in this container.");
-        }
-
+        _ = Sorts(options);
         var global = GlobalFilter(options);
         var query = CosmosQueries.Open<TEntity>(Container, RequestOptions(options, extraFilter, global), synchronous: true)
             .ApplyQueryOptions(options, nullsPlaced: true);
@@ -774,6 +780,21 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
         }
 
         return extraFilter is null ? query : query.Where(extraFilter);
+    }
+
+    /// <summary>The sorts of a read, refused when one is by no path of the documents it reads: Cosmos DB orders by nothing else.</summary>
+    private IReadOnlyList<MemorySort> Sorts(QueryOptions<TEntity>? options)
+    {
+        var sorts = ReadShapes.Sorts(options);
+        foreach (var sort in sorts)
+        {
+            RelatedMembers.Refuse(sort.Key, CosmosPredicates.Navigations(UnitOfWork), path =>
+                $"'{path}' is a member of a related entity, which lives in another container, and Cosmos DB orders by the paths of the documents it " +
+                "reads; read the entities with Include and sort them, or store the member in this container.");
+            CosmosQueryableExtensions.RefuseComputed(sort.Key);
+        }
+
+        return sorts;
     }
 
     /// <summary>
@@ -808,7 +829,7 @@ public abstract class CosmosReadRepository<TEntity, TKey> :
 
     private IQueryable<TEntity> Ordered(IQueryable<TEntity> query, QueryOptions<TEntity>? options)
     {
-        if (ReadShapes.Sorts(options).Count > 0)
+        if (Sorts(options).Count > 0)
         {
             return query;
         }

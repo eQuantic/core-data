@@ -1237,7 +1237,8 @@ public abstract class CassandraReadRepository<TEntity, TKey> :
     ///     orders the members' values.
     /// </summary>
     private string? NonClusteringSort(QueryOptions<TEntity>? options) =>
-        ReadShapes.Sorts(options).Select(sort => WhyNoOrderBy(sort.Key)).FirstOrDefault(why => why is not null);
+        // Every key is read, as one that no opt-in runs is refused wherever it stands.
+        ReadShapes.Sorts(options).Select(sort => WhyNoOrderBy(sort.Key)).ToList().Find(why => why is not null);
 
     /// <summary>Whether a member's enum is stored as its labels (a <c>text</c> column).</summary>
     /// <summary>The enum a column holds the labels of (a <c>text</c> column of an enum member), or <c>null</c>.</summary>

@@ -82,12 +82,13 @@ public static class MongoQueryableExtensions
                 ? (sort.Direction == SortDirection.Ascending ? nameof(Queryable.OrderBy) : nameof(Queryable.OrderByDescending))
                 : (sort.Direction == SortDirection.Ascending ? nameof(Queryable.ThenBy) : nameof(Queryable.ThenByDescending));
 
+            var key = MongoStages.Native(sort.KeySelector);
             var call = Expression.Call(
                 typeof(Queryable),
                 method,
-                new[] { typeof(TEntity), sort.KeySelector.ReturnType },
+                new[] { typeof(TEntity), key.ReturnType },
                 query.Expression,
-                Expression.Quote(sort.KeySelector));
+                Expression.Quote(key));
 
             query = query.Provider.CreateQuery<TEntity>(call);
             first = false;

@@ -18,7 +18,7 @@ namespace eQuantic.Core.Data.MongoDb.Tests;
 ///     document or not in it.
 /// </summary>
 [TestFixture]
-public sealed class MongoComputedFilterTests : MongoIntegrationTest
+public sealed partial class MongoComputedFilterTests : MongoIntegrationTest
 {
     private readonly List<MongoTestDatabase> _databases = [];
     private readonly Dictionary<bool, MongoTestDatabase> _read = [];

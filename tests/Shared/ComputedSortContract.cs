@@ -26,10 +26,12 @@ public abstract partial class ComputedFilterContract
     protected virtual Task<IComparer<string>> TextOrderAsync(IServiceScope scope, IReadOnlyCollection<string> texts) =>
         Task.FromResult<IComparer<string>>(StringComparer.Ordinal);
 
-    private Task<IComparer<string>> TextOrderAsync(IServiceScope scope, ComputedSort sort) =>
-        TextOrderAsync(scope, InMemory().Select(sort.InMemory).OfType<string>().Distinct().ToList());
-
-    private bool NullsFirst(bool descending) => SortsNullsLast == descending;
+    private ComputedSortReads Reads(IServiceScope scope) =>
+        new(Shipments(scope), InMemory(), filter => filter is null ? new QueryOptions<Shipment>() : new QueryOptions<Shipment>().Where(filter))
+        {
+            SortsNullsLast = SortsNullsLast,
+            Texts = texts => TextOrderAsync(scope, texts),
+        };
 
     /// <summary>Every order over the row's own members, and with a referenced row's.</summary>
     public static IEnumerable<ComputedSort> Sorts() => [.. ComputedSortShapes.OwnMembers(), .. ComputedSortShapes.AcrossAReference()];
@@ -38,71 +40,31 @@ public abstract partial class ComputedFilterContract
     public async Task A_computed_order_gives_the_rows_as_LINQ_to_Objects_does(ComputedSort sort)
     {
         using var scope = await ReadingAsync();
-        var rows = InMemory();
-        Assert.That(rows.Select(sort.InMemory).Distinct().Count(), Is.InRange(2, rows.Count - 1), "a key that is one for every row, or another for each, proves nothing");
-
-        var texts = await TextOrderAsync(scope, sort);
-        foreach (var descending in new[] { false, true })
-        {
-            var read = await Shipments(scope).GetAllAsync(sort.AddTo(new QueryOptions<Shipment>(), descending).ThenBy(x => x.Id));
-
-            var expected = sort.Order(rows, descending, NullsFirst(descending), texts).ThenBy(row => row.Id, StringComparer.Ordinal);
-            Assert.That(ComputedSortShapes.Difference(sort.Text + (descending ? ", descending" : ""), read, expected, sort.InMemory), Is.Null);
-        }
+        await Reads(scope).AreOrderedAsync(sort);
     }
 
     [Test]
     public async Task A_computed_order_places_its_nulls_where_it_says([Values] bool descending, [Values(NullsOrder.First, NullsOrder.Last)] NullsOrder nulls)
     {
         using var scope = await ReadingAsync();
-        foreach (var sort in Sorts().Where(sort => InMemory().Any(row => sort.InMemory(row) is null)))
-        {
-            var read = await Shipments(scope).GetAllAsync(sort.AddTo(new QueryOptions<Shipment>(), descending, nulls).ThenBy(x => x.Id));
-
-            var expected = sort.Order(InMemory(), descending, nulls == NullsOrder.First, await TextOrderAsync(scope, sort)).ThenBy(row => row.Id, StringComparer.Ordinal);
-            Assert.That(ComputedSortShapes.Difference(sort.Text, read, expected, sort.InMemory), Is.Null);
-        }
+        await Reads(scope).PlaceNullsAsync(Sorts(), descending, nulls);
     }
 
     [Test]
     public async Task A_window_and_a_page_are_cut_from_the_computed_order()
     {
         using var scope = await ReadingAsync();
-        QueryOptions<Shipment> Ordered() => new QueryOptions<Shipment>().OrderByDescending(x => x.Total * x.Quantity).ThenBy(x => x.Code.Length).ThenBy(x => x.Id);
-        var expected = InMemory().OrderByDescending(x => x.Total * x.Quantity).ThenBy(x => x.Code.Length).ThenBy(x => x.Id, StringComparer.Ordinal).Select(x => x.Id).ToList();
-
-        var window = await Shipments(scope).GetAllAsync(Ordered().Skip(5).Take(7));
-        Assert.That(window.Select(x => x.Id), Is.EqualTo(expected.Skip(5).Take(7)));
-
-        var skipped = await Shipments(scope).GetAllAsync(Ordered().Skip(150));
-        Assert.That(skipped.Select(x => x.Id), Is.EqualTo(expected.Skip(150)));
-
-        var page = await Shipments(scope).GetPagedAsync(new PageRequest(3, 10), Ordered().Where(x => x.Quantity > 0));
-        var kept = InMemory().Where(x => x.Quantity > 0).OrderByDescending(x => x.Total * x.Quantity).ThenBy(x => x.Code.Length).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
-        Assert.That(page.Items.Select(x => x.Id), Is.EqualTo(kept.Skip(20).Take(10).Select(x => x.Id)));
-        Assert.That(page.TotalCount, Is.EqualTo(kept.Count));
-
-        var first = await Shipments(scope).GetFirstAsync(Ordered().Where(x => x.Quantity > 0));
-        Assert.That(first?.Id, Is.EqualTo(kept[0].Id));
-
-        var mapped = await Shipments(scope).GetMappedAsync(x => x.Id, Ordered().Take(4));
-        Assert.That(mapped, Is.EqualTo(expected.Take(4)));
+        await Reads(scope).CutTheOrderAsync();
     }
 
     [Test]
     public async Task A_key_that_reads_nothing_of_the_row_orders_nothing()
     {
         using var scope = await ReadingAsync();
-        var none = 1;
-        var expected = InMemory().OrderByDescending(x => x.Id, StringComparer.Ordinal).Select(x => x.Id).ToList();
+        await Reads(scope).OrderByNothingAsync();
 
-        var read = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().OrderBy(x => 1).ThenByDescending(x => none + 1).ThenByDescending(x => x.Id).ThenBy(x => "same").Take(9));
-        Assert.That(read.Select(x => x.Id), Is.EqualTo(expected.Take(9)));
-
-        // Nothing is left to order by, which an engine that pages by an order alone needs.
-        Assert.That(await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().OrderBy(x => 1).Take(3)), Has.Exactly(3).Items);
         var customized = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().WithAfterCustomization(set => set.OrderBy(x => 1).ThenByDescending(x => x.Id).Take(9)));
-        Assert.That(customized.Select(x => x.Id), Is.EqualTo(expected.Take(9)));
+        Assert.That(customized.Select(x => x.Id), Is.EqualTo(InMemory().OrderByDescending(x => x.Id, StringComparer.Ordinal).Take(9).Select(x => x.Id)));
     }
 
     [Test]
@@ -119,6 +81,9 @@ public abstract partial class ComputedFilterContract
         Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => x.Total)), Is.EqualTo($"{quote.Quote("total")} ASC"));
         Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => (long)x.Quantity)), Is.EqualTo($"{quote.Quote("quantity")} ASC"));
         Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => (decimal?)x.Total)), Is.EqualTo($"{quote.Quote("total")} ASC"));
+        Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => (object)x.Total).ThenBy(x => (IComparable)x.Quantity)),
+            Is.EqualTo($"{quote.Quote("total")} ASC, {quote.Quote("quantity")} ASC"));
+        Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => (object)(x.Total * x.Quantity))), Is.EqualTo(Order(new QueryOptions<Shipment>().OrderBy(x => x.Total * x.Quantity))));
         Assert.That(Order(new QueryOptions<Shipment>().OrderByDescending(x => (int)x.State)), Is.EqualTo($"{quote.Quote("state")} DESC"));
         Assert.That(Order(new QueryOptions<Shipment>().OrderBy(x => x.ShippedAt!.Value)), Is.EqualTo($"{quote.Quote("shipped_at")} ASC"));
     }
@@ -127,31 +92,7 @@ public abstract partial class ComputedFilterContract
     public async Task A_filtered_include_is_ordered_and_cut_by_a_computed_key()
     {
         using var scope = await ReadingAsync();
-
-        var ordered = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(x => x.Legs, legs => legs.OrderByDescending(leg => leg.Distance * leg.Distance).ThenBy(leg => leg.Id)));
-        var cut = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(x => x.Legs, legs => legs.OrderByDescending(leg => leg.Distance * leg.Distance).ThenBy(leg => leg.Id).Take(2)));
-        var skipped = await Shipments(scope).GetAllAsync(new QueryOptions<Shipment>().Include(x => x.Legs, legs => legs.OrderBy(leg => leg.CarrierId ?? "z").ThenBy(leg => -leg.Distance).ThenBy(leg => 1).ThenBy(leg => leg.Id).Skip(1)));
-
-        var expected = InMemory().ToDictionary(row => row.Id, row => row.Legs!.OrderByDescending(leg => leg.Distance * leg.Distance).ThenBy(leg => leg.Id, StringComparer.Ordinal).Select(leg => leg.Id).ToList());
-        Assert.That(expected.Values.Any(legs => !legs.SequenceEqual(legs.Order(StringComparer.Ordinal))), Is.True, "legs already in the order of their ids prove nothing");
-        Assert.Multiple(() =>
-        {
-            foreach (var row in ordered)
-            {
-                Assert.That(row.Legs!.Select(leg => leg.Id), Is.EqualTo(expected[row.Id]));
-            }
-
-            foreach (var row in cut)
-            {
-                Assert.That(row.Legs!.Select(leg => leg.Id), Is.EqualTo(expected[row.Id].Take(2)));
-            }
-
-            foreach (var row in skipped)
-            {
-                Assert.That(row.Legs!.Select(leg => leg.Id), Is.EqualTo(InMemory().Single(other => other.Id == row.Id).Legs!
-                    .OrderBy(leg => leg.CarrierId ?? "z", StringComparer.Ordinal).ThenBy(leg => -leg.Distance).ThenBy(leg => leg.Id, StringComparer.Ordinal).Skip(1).Select(leg => leg.Id)));
-            }
-        });
+        await Reads(scope).OrderAnIncludeAsync();
     }
 
     /// <summary>Customizations whose order is computed, each of them whole in the store.</summary>

@@ -161,7 +161,7 @@ public static class CosmosQueryableExtensions
     ///     is refused: a <c>ORDER BY</c> cannot say it.
     /// </summary>
     internal static IQueryable<TEntity> ApplyQueryOptions<TEntity>(this IQueryable<TEntity> source,
-        QueryOptions<TEntity>? options, bool nullsPlaced)
+        QueryOptions<TEntity>? options, bool nullsPlaced, bool ordered = true)
         where TEntity : class
     {
         if (options is null)
@@ -195,13 +195,13 @@ public static class CosmosQueryableExtensions
             query = query.Where(options.Filter);
         }
 
-        foreach (var sort in ReadShapes.Sorts(options))
+        if (ordered && ReadShapes.Sorts(options) is { Count: > 0 } sorts)
         {
-            RefuseComputed(sort.Key);
-        }
+            foreach (var sort in sorts)
+            {
+                RefuseComputed(sort.Key);
+            }
 
-        if (options.Sortings.Count > 0)
-        {
             query = ApplySortings(query, options.Sortings);
         }
 
@@ -217,7 +217,7 @@ public static class CosmosQueryableExtensions
     ///     Refuses an order whose key is no member: Cosmos DB orders by property paths alone, and the SDK writes
     ///     <c>x.PlacedAt.Year</c> as one no document has, which orders nothing and says nothing.
     /// </summary>
-    private static void RefuseComputed(LambdaExpression key)
+    internal static void RefuseComputed(LambdaExpression key)
     {
         if (SortKey.Member(key) is null)
         {
